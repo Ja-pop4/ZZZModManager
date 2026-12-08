@@ -1,0 +1,19 @@
+绝区零 MOD 管理器 · 便携运行说明
+=====================================
+
+这个文件夹整个拷到任何一台 Windows 10 / 11（64 位）电脑上都能直接运行，
+不需要安装、不写注册表（只在自己文件夹里写 settings.json / 日志 / 图标缓存）。
+
+怎么运行（任选一种）：
+  1. 双击「绝区零MOD管理器.exe」       ← 推荐，带全局热键 Ctrl+F12
+  2. 双击「便携启动.bat」              ← 上面那个打不开时用这个
+  3. 右键 ZZZModManager.ps1 → 使用 PowerShell 运行
+
+第一次运行会自动生成 settings.json，并自动探测：
+  · MOD 目录（%APPDATA%\XXMI Launcher\ZZMI\Mods）
+  · 7-Zip（Program Files / Program Files (x86) / 本文件夹 / PATH）
+  · XXMI Launcher 启动器
+探测不到的，进程序「设置」里手动选一下就可以了。
+
+运行环境：Windows 10 / 11 自带 PowerShell 5.1。
+RAR / 7z 解压需要 7-Zip；视频背景和开场动画需要 ffmpeg，其余功能不依赖它们。

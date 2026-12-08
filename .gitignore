@@ -1,0 +1,37 @@
+# 构建与发布产物
+build/
+dist/
+*.exe
+*.dll
+*.zip
+
+# 用户配置与个人数据
+settings.json
+profile.json
+profile_avatar.png
+mods-catalog.local.json
+notes-cache.json
+
+# 缓存与运行状态
+icons/
+backup/
+downloads/
+scan-cache.json
+*.pid
+*.trigger
+*.log
+bg-still.png
+bg-still.txt
+
+# 测试与截图
+_*.png
+_*.jpg
+_test/
+TestResults/
+
+# 系统与编辑器
+Thumbs.db
+Desktop.ini
+.vs/
+.vscode/
+.idea/

@@ -1,0 +1,8062 @@
+﻿# ============================================================================
+#  绝区零 MOD 管理器  (ZZZ Mod Manager)
+#  ---------------------------------------------------------------------------
+#  · 全局热键 Ctrl+F12 呼出 / 隐藏置顶面板
+#  · 内置 GameBanana 下载安装：自动抓取 mod 名称、作者、预览图并记录来源
+#  · 自动识别 Mods 文件夹里的 mod（内置目录 + 包内预览图 + 手动补全）
+#  · 启用/禁用 = 文件夹名加/去 "DISABLED " 前缀（3dmigoto exclude_recursive）
+#  运行环境：Windows PowerShell 5.1（系统自带，无需安装任何东西）
+# ============================================================================
+#requires -Version 5.1
+param(
+    [switch]$SelfTest,        # 无界面自检：不弹任何窗口，打印检查结果后退出
+    [int]$AutoExit = 0,       # 启动 N 秒后自动退出（冒烟测试用）
+    [switch]$SmokeTest,       # 冒烟测试：等同于 -AutoExit 8，且所有弹窗只写日志不显示
+    [int]$TestInstall = 0,    # 自动化下载安装测试：传入 GameBanana mod 编号
+    [string]$TestOpenFolder = '',  # 自动化测试：调用打开文件夹链路并输出结果
+    [string]$TestRename = '',  # 自动化测试：对指定文件夹做改名往返测试
+    [switch]$TestLayout,      # 自动化测试：多种窗口尺寸下的布局审计
+    [switch]$PerfTest,        # 性能测试：构建界面并重复刷新，输出耗时
+    [switch]$FlickerTest,     # 闪烁取证：界面里定时切换勾选状态，配合外部连拍帧
+    [switch]$CleanupBackup,   # 只做备份清理：无界面清掉过期备份并打印结果
+    [switch]$CleanupAll,      # 只做备份清空：无界面删掉备份目录里的全部内容
+    [switch]$TestSettings,    # 只打开设置对话框并自动截图关闭（布局检查用）
+    [string]$TestRank = '',   # 排行榜自检：dl / like，启动后切到对应排序并打印结果
+    [string]$TestBrowse = '',  # 浏览页自检：分区名（如 UI）或 all，核对图标与单批 50 个并截图
+    [switch]$TestMax,         # 自检时把窗口最大化，用来验证拉大后的栅格排版
+    [switch]$TestBg,          # 自检：启动后自动打开「背景设置」对话框（截图核对用）
+    [switch]$TestCat,         # 自检：展开角色/分类下拉框并截图（核对头像）
+    [int]$TestCatIndex = 9,   # 自检时选中的下拉项下标
+    [switch]$TestXxmi,        # 自检：强制打开「一键部署 XXMI」面板（不看本机是否已装）
+    [int]$TestIntro = -1,     # 自检：只放开场动画并定格在指定毫秒后截图退出
+    [switch]$NoIntro          # 跳过开场动画（自动化/调试）
+)
+
+$ErrorActionPreference = 'Stop'
+
+# 开场动画只给"正常启动"用：任何自检/自动化/无界面模式一律不放，
+# 不然这些模式会多等两秒、还会抢占桌面（截图自检会拍到幕布）
+$script:IntroWanted = (-not $NoIntro) -and ($env:ZZZ_NOINTRO -ne '1') -and
+    (-not ($SelfTest -or $TestLayout -or $PerfTest -or $FlickerTest -or $SmokeTest -or
+            $TestSettings -or $TestBg -or $TestCat -or $TestXxmi -or $CleanupBackup -or $CleanupAll)) -and
+    ($TestBrowse -eq '') -and ($TestRank -eq '') -and ($TestOpenFolder -eq '') -and
+    ($TestRename -eq '') -and ($TestInstall -le 0) -and ($TestIntro -lt 0) -and ($AutoExit -le 0)
+
+# ----------------------------------------------------------------------------
+# 全局状态
+# ----------------------------------------------------------------------------
+$script:AppDir        = Split-Path -Parent $MyInvocation.MyCommand.Path
+$script:SettingsFile  = Join-Path $script:AppDir 'settings.json'
+$script:CatalogFile   = Join-Path $script:AppDir 'mods-catalog.json'
+$script:SelfTestMode  = [bool]$SelfTest
+$script:FlickerTestMode = [bool]$FlickerTest
+$script:SuppressDialogs = [bool]$SmokeTest
+$script:UA            = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
+$script:GBGameId      = 19567   # GameBanana 上《绝区零》的 game id
+$script:ReallyExit    = $false
+$script:Populating    = $false
+$script:PaintCount    = 0       # 自绘列表累计重画行数，用来量化“闪”的程度
+$script:HotKeyRegistered = $false
+$script:CurrentUrl    = $null
+$script:CurrentAuthorUrl = $null
+$script:CurrentPreview = $null
+$script:ImageList     = $null
+$script:InfoModItem   = $null
+$script:BrowseCards   = @()
+$script:BrowsePage    = 1
+$script:BrowseDone    = $false
+$script:BrowseGen     = 0
+$script:BrowseBusy    = $false
+$script:BrowseInitialized = $false
+$script:ConflictMap   = @{}
+$script:LastScanSig   = ''
+$script:IconPathDisk  = $null   # 封面路径落盘缓存（懒加载）
+$script:IconPathDirty = $false
+$script:ScanCacheDisk = $null   # mod 扫描结果落盘缓存（懒加载）
+$script:ScanCacheDirty = $false
+$script:BulkToggling  = $false
+$script:LastBrowseRoot = ''
+$script:R18Values     = @('all', 'sfw', 'r18')
+$script:RootCatFilter = ''
+$script:RootCatsLoaded = $false
+$script:PopulatingCats = $false
+$script:RootCatNames  = @('')
+$script:RootCatIds    = @(0)
+$script:RootCatIcons  = @{}
+$script:RootCatImgCache = @{}
+$script:BrowseFeedPage  = 1
+$script:BrowseIndexPage = 1
+$script:BrowsePendingReset = $false
+$script:BrowseCarry = @()
+$script:ImgQueue = @()
+$script:ImgTimer = $null
+$script:IconsDir = ''
+$script:BrowseHeaders = @()
+$script:HeaderSyncing = $false
+$script:CharImgCache = @{}
+$script:CatNoReload = $false
+$script:CharIconPs = $null
+$script:CharIconTimer = $null
+
+try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls11 } catch {}
+
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+try { Add-Type -AssemblyName System.IO.Compression.FileSystem } catch {}
+
+# ----------------------------------------------------------------------------
+# Win32 / C# 辅助（全局热键、前台窗口）
+# ----------------------------------------------------------------------------
+$win32Src = @'
+using System;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+
+public static class ZzzWin32
+{
+    [DllImport("user32.dll")]
+    public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+    [DllImport("user32.dll")]
+    public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+    [DllImport("user32.dll")]
+    public static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")]
+    public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+}
+
+public class HotKeyWindow : NativeWindow, IDisposable
+{
+    public const int WM_HOTKEY = 0x0312;
+    public event EventHandler HotKeyPressed;
+    public HotKeyWindow() { this.CreateHandle(new CreateParams()); }
+    protected override void WndProc(ref Message m)
+    {
+        base.WndProc(ref m);
+        if (m.Msg == WM_HOTKEY)
+        {
+            EventHandler h = HotKeyPressed;
+            if (h != null) h(this, EventArgs.Empty);
+        }
+    }
+    public void Dispose() { this.DestroyHandle(); }
+}
+
+public static class ZzzTitle
+{
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+    public static void SetDark(IntPtr hwnd, int attr)
+    {
+        int v = 1;
+        DwmSetWindowAttribute(hwnd, attr, ref v, 4);
+    }
+}
+
+public class ZzzButton : Button
+{
+    private bool hover = false;
+    public ZzzButton()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        FlatStyle = FlatStyle.Flat;
+        FlatAppearance.BorderSize = 0;
+        Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold);
+        Height = 28;
+        Cursor = Cursors.Hand;
+    }
+    protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        Color yellow = Color.FromArgb(255, 210, 30);
+        Color dark = Color.FromArgb(26, 28, 34);
+        Color gray = Color.FromArgb(90, 92, 100);
+        int skew = 7;
+        int h = Height - 1;
+        int w = Width - 1;
+        Point[] pts = new Point[] { new Point(skew, 0), new Point(w, 0), new Point(w - skew, h), new Point(0, h) };
+        bool down = (Control.MouseButtons & MouseButtons.Left) == MouseButtons.Left && ClientRectangle.Contains(PointToClient(Cursor.Position));
+        using (GraphicsPath path = new GraphicsPath())
+        {
+            path.AddPolygon(pts);
+            Color fill;
+            if (!Enabled) fill = Color.FromArgb(30, 32, 36);
+            else if (down) fill = yellow;
+            else if (hover) fill = Color.FromArgb(70, 255, 210, 30);
+            else fill = dark;
+            using (SolidBrush b = new SolidBrush(fill)) g.FillPath(b, path);
+            Color border = !Enabled ? gray : (hover || down ? yellow : Color.FromArgb(110, 255, 210, 30));
+            using (Pen pen = new Pen(border, 1.4f)) g.DrawPath(pen, path);
+        }
+        Color txt = !Enabled ? gray : ((down || hover) ? Color.Black : Color.FromArgb(242, 242, 245));
+        TextRenderer.DrawText(g, Text, Font, ClientRectangle, txt, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+    }
+}
+'@
+
+# ----------------------------------------------------------------------------
+# 日志
+# ----------------------------------------------------------------------------
+function Write-Log([string]$msg) {
+    try { Add-Content -LiteralPath (Join-Path $script:AppDir 'debug.log') -Value ('[{0}] {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $msg) -Encoding UTF8 } catch {}
+}
+
+# 性能埋点：只写 perf.log，便于量化按钮耗时
+function Write-Perf([string]$msg) {
+    try {
+        $f = Join-Path $script:AppDir 'perf.log'
+        [IO.File]::AppendAllText($f, ((Get-Date).ToString('HH:mm:ss.fff') + '  ' + $msg + [Environment]::NewLine), (New-Object Text.UTF8Encoding($false)))
+    } catch {}
+}
+
+# ----------------------------------------------------------------------------
+# 加载 C# 辅助类型：优先用随程序附带的 zzzhelpers.dll（无需运行时编译），
+# 失败时再尝试内嵌编译；两者都失败则程序仍可运行，只是没有全局热键。
+# ----------------------------------------------------------------------------
+$script:HelpersReady = $false
+$helpersDll = Join-Path $script:AppDir 'zzzhelpers.dll'
+if (Test-Path -LiteralPath $helpersDll) {
+    try {
+        # 用字节方式加载：本机对 LoadFrom/Add-Type -Path 的程序集路径加载有策略限制，字节加载不受影响
+        [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($helpersDll)) | Out-Null
+        if ('HotKeyWindow' -as [type]) { $script:HelpersReady = $true }
+    } catch {
+        Write-Log ('zzzhelpers.dll 字节加载失败: ' + $_.Exception.Message)
+    }
+}
+if (-not $script:HelpersReady) {
+    try {
+        Add-Type -TypeDefinition $win32Src -ReferencedAssemblies @('System.Windows.Forms', 'System.Drawing', 'System') -ErrorAction Stop
+        $script:HelpersReady = $true
+        Write-Log '使用内嵌 C# 编译热键辅助类型（未使用 zzzhelpers.dll）'
+    } catch {
+        Write-Log ('热键辅助类型不可用（DLL 与内嵌编译均失败）: ' + $_.Exception.Message)
+    }
+}
+
+# 绝区零观感字体工厂：-Heavy 取超粗展示体（Noto Sans SC Black），否则常规黑体
+function New-ZzzFont([float]$size, [switch]$Heavy) {
+    if ('ZzzFont' -as [type]) {
+        try { return [ZzzFont]::Get([float]$size, [bool]$Heavy) } catch {}
+    }
+    if ($Heavy) { return (New-Object System.Drawing.Font('Microsoft YaHei UI', $size, [System.Drawing.FontStyle]::Bold)) }
+    return (New-Object System.Drawing.Font('Microsoft YaHei UI', $size))
+}
+# ----------------------------------------------------------------------------
+# JSON / Hashtable 辅助
+# ----------------------------------------------------------------------------
+function ConvertTo-Hashtable($obj) {
+    if ($null -eq $obj) { return $null }
+    if ($obj -is [System.Collections.IEnumerable] -and $obj -isnot [string]) {
+        $arr = @()
+        foreach ($i in $obj) { $arr += ConvertTo-Hashtable $i }
+        return ,$arr
+    }
+    if ($obj -is [System.Management.Automation.PSCustomObject]) {
+        $h = @{}
+        foreach ($p in $obj.PSObject.Properties) { $h[$p.Name] = ConvertTo-Hashtable $p.Value }
+        return $h
+    }
+    return $obj
+}
+
+function Merge-Defaults($def, $act) {
+    if ($null -eq $act) { return $def }
+    foreach ($k in $def.Keys) {
+        if (-not $act.ContainsKey($k)) { $act[$k] = $def[$k] }
+        elseif ($def[$k] -is [hashtable] -and $act[$k] -is [hashtable]) { $act[$k] = Merge-Defaults $def[$k] $act[$k] }
+    }
+    return $act
+}
+
+function Write-Utf8NoBom([string]$path, [string]$text) {
+    [IO.File]::WriteAllText($path, $text, (New-Object System.Text.UTF8Encoding($false)))
+}
+
+# ----------------------------------------------------------------------------
+# 设置
+# ----------------------------------------------------------------------------
+# ---- 便携默认值：换台电脑也能直接跑。路径全部现场探测，绝不写死某台机器的盘符/用户名 ----
+function Get-ZzzPortableDefaults {
+    $appdata = ''
+    try { $appdata = [Environment]::GetFolderPath('ApplicationData') } catch {}
+    if (-not $appdata) { $appdata = Join-Path $env:USERPROFILE 'AppData\Roaming' }
+    $pf = $env:ProgramFiles
+    $pf86 = ${env:ProgramFiles(x86)}
+
+    # ① XXMI 的 Mods 目录（ZZMI 插件的常规位置）
+    $mods = Join-Path $appdata 'XXMI Launcher\ZZMI\Mods'
+    foreach ($c in @((Join-Path $appdata 'XXMI Launcher\ZZMI\Mods'),
+                     (Join-Path $appdata 'XXMI Launcher\ZZMI\Mods\..\Mods'),
+                     (Join-Path $appdata 'XXMI Launcher\Mods'))) {
+        if ($c -and (Test-Path -LiteralPath $c)) { $mods = $c; break }
+    }
+
+    # ② 7-Zip（安装版 / 便携版 / PATH / 本程序目录）
+    $seven = ''
+    $sc = New-Object System.Collections.ArrayList
+    if ($pf)   { [void]$sc.Add((Join-Path $pf '7-Zip\7z.exe')) }
+    if ($pf86) { [void]$sc.Add((Join-Path $pf86 '7-Zip\7z.exe')) }
+    [void]$sc.Add((Join-Path $script:AppDir '7z.exe'))
+    try { $g = Get-Command '7z.exe' -ErrorAction SilentlyContinue; if ($g) { [void]$sc.Add([string]$g.Source) } } catch {}
+    foreach ($c in @($sc)) { if ($c -and (Test-Path -LiteralPath $c)) { $seven = $c; break } }
+
+    # ③ XXMI Launcher（用于"启动游戏"）
+    $xxmi = ''
+    $xc = New-Object System.Collections.ArrayList
+    [void]$xc.Add((Join-Path $appdata 'XXMI Launcher\Resources\Bin\XXMI Launcher.exe'))
+    if ($pf)   { [void]$xc.Add((Join-Path $pf 'XXMI Launcher\XXMI Launcher.exe')) }
+    if ($pf86) { [void]$xc.Add((Join-Path $pf86 'XXMI Launcher\XXMI Launcher.exe')) }
+    $xc.Add((Join-Path $script:AppDir 'XXMI Launcher.exe'))
+    try {
+        foreach ($d in @('Desktop', 'Programs')) {
+            $dd = [Environment]::GetFolderPath($d)
+            if ($dd -and (Test-Path -LiteralPath $dd)) { [void]$xc.Add((Join-Path $dd 'XXMI Launcher.exe')) }
+        }
+    } catch {}
+    foreach ($c in @($xc)) { if ($c -and (Test-Path -LiteralPath $c)) { $xxmi = $c; break } }
+
+    return @{ modsPath = $mods; sevenZip = $seven; xxmi = $xxmi }
+}
+
+$pd = Get-ZzzPortableDefaults
+
+# 新装默认背景：使用随包的 bg-default.mp4。
+# 视频不存在时退回随包静帧，再不存在则使用橙色渐变，不依赖开发机上的绝对路径。
+$defBgKind = 'gradient'
+$defBgPath = ''
+$defVid = Join-Path $script:AppDir 'bg-default.mp4'
+$defStill = Join-Path $script:AppDir 'bg-default.png'
+if (Test-Path -LiteralPath $defVid) {
+    $defBgKind = 'video'
+    $defBgPath = $defVid
+} elseif (Test-Path -LiteralPath $defStill) {
+    $defBgKind = 'image'
+    $defBgPath = $defStill
+}
+
+$script:DefaultSettings = @{
+    modsPath    = [string]$pd.modsPath
+    hotkey      = @{ ctrl = $true; alt = $false; shift = $false; key = 'F12' }
+    alwaysOnTop = $false
+    contentFilter = 'all'
+    # 窗口适配档位：1920x1080 / 2560x1440 / 3840x2160
+    # 以 1080p 为基准，窗口、控件和文字分别按 1.0 / 1.333 / 2.0 倍显示
+    windowProfile = '1920x1080'
+    tempDir     = ''
+    backupDir   = ''
+    backupKeepDays = 7
+    sevenZip    = [string]$pd.sevenZip
+    launchGame  = @{
+        exe  = [string]$pd.xxmi
+        args = '--nogui --xxmi ZZMI'
+    }
+    # 窗口背景：gradient / image / video（桌面模糊 blur 已停用，见 archive\透明桌面-已停用）
+    # 新装默认底：随包的 fairy 静帧（bg-default.png），没有这张图才退本机壁纸视频 / 橙色渐变
+    background  = @{
+        kind  = $defBgKind
+        path  = $defBgPath
+        scrim = 15
+        motion = $true
+    }
+}
+
+$script:SettingsFileMissing = -not (Test-Path -LiteralPath $script:SettingsFile)
+
+$defHash = ConvertTo-Hashtable (($script:DefaultSettings | ConvertTo-Json -Depth 8) | ConvertFrom-Json)
+$actHash = $null
+if (Test-Path -LiteralPath $script:SettingsFile) {
+    try { $actHash = ConvertTo-Hashtable (Get-Content -LiteralPath $script:SettingsFile -Raw -Encoding UTF8 | ConvertFrom-Json) }
+    catch { Write-Log ('settings.json 解析失败：' + $_.Exception.Message) }
+}
+$script:Settings = Merge-Defaults $defHash $actHash
+# 老版本 settings.json 里没有 bgVer 标记（合并默认值会补上，所以必须看原始文件）
+$script:SettingsBgLegacy = -not ($actHash -and $actHash.ContainsKey('bgVer'))
+if ([string]::IsNullOrWhiteSpace([string]$script:Settings.modsPath)) { $script:Settings.modsPath = $defHash.modsPath }
+
+function Save-Settings {
+    Write-Utf8NoBom $script:SettingsFile (($script:Settings | ConvertTo-Json -Depth 8))
+}
+
+# ---- 窗口适配：1080p / 2K / 4K 三档，文字与控件一起缩放 ----
+function Get-WindowProfileInfo([string]$profile) {
+    switch ([string]$profile) {
+        '2560x1440' { return @{ Name = '2560x1440'; Width = 2560; Height = 1440; Scale = (4.0 / 3.0) } }
+        '3840x2160' { return @{ Name = '3840x2160'; Width = 3840; Height = 2160; Scale = 2.0 } }
+        default     { return @{ Name = '1920x1080'; Width = 1920; Height = 1080; Scale = 1.0 } }
+    }
+}
+$script:WindowProfile = [string]$script:Settings.windowProfile
+$script:WindowProfileInfo = Get-WindowProfileInfo $script:WindowProfile
+$script:WindowProfile = [string]$script:WindowProfileInfo.Name
+$script:UiScale = [double]$script:WindowProfileInfo.Scale
+$script:ApplyingUiScale = $false
+function Z([float]$value) { return [int][Math]::Round($value * $script:UiScale) }
+
+function Set-MainWindowBounds([hashtable]$info) {
+    if (-not $script:Form) { return }
+    $screen = [System.Windows.Forms.Screen]::FromControl($script:Form)
+    $wa = $screen.WorkingArea
+    $winW = [Math]::Min([int]$info.Width, [Math]::Max(960, $wa.Width - 40))
+    $winH = [Math]::Min([int]$info.Height, [Math]::Max(600, $wa.Height - 40))
+    $script:Form.MinimumSize = New-Object System.Drawing.Size([Math]::Min((Z 1000), $winW), [Math]::Min((Z 640), $winH))
+    if ($script:Form.WindowState -ne [System.Windows.Forms.FormWindowState]::Maximized) {
+        $script:Form.Width = $winW
+        $script:Form.Height = $winH
+        $script:Form.Location = New-Object System.Drawing.Point(($wa.Left + [int](($wa.Width - $winW) / 2)), ($wa.Top + [int](($wa.Height - $winH) / 2)))
+    }
+}
+
+function Update-ScaledMetrics {
+    # 不挂在 Control.Font 上的自绘字体要单独更新；Form.Scale 不会碰这些缓存
+    if ($script:DrawCache) {
+        try { if ($script:DrawCache.Bold9) { $script:DrawCache.Bold9.Dispose() } } catch {}
+        $script:DrawCache.Bold9 = New-ZzzFont (9 * $script:UiScale) -Heavy
+    }
+    try { if ($script:RootCatFont) { $script:RootCatFont.Dispose() } } catch {}
+    if ($script:AgePanel) {
+        $script:RootCatFont = New-ZzzFont (9.5 * $script:UiScale) -Heavy
+        $script:RootCatRowTop = Z 256
+        $script:RootCatRowH = Z 26
+    }
+    if ($script:SortBox) { $script:SortBox.ItemHeight = Z 22 }
+    if ($script:CatBox) { $script:CatBox.ItemHeight = Z 28 }
+    if ($script:BrowseSplit) {
+        $script:BrowseSplit.Panel1MinSize = Z 186
+        $script:BrowseSplit.SplitterWidth = Z 3
+        try { $script:BrowseSplit.SplitterDistance = Z 196 } catch {}
+    }
+    if ($script:Split) {
+        # Panel2MinSize 会立刻校验当前 SplitterDistance；缩放中宽度尚未排好，交给 Arrange-UI 统一处理
+        $script:Split.SplitterWidth = Z 4
+    }
+    if ($script:BrowseBottom) { $script:BrowseBottom.Height = Z 46 }
+    if ($script:BrowseBar) { $script:BrowseBar.Height = Z 42 }
+    if ($script:InfoBtnPanel) { $script:InfoBtnPanel.Height = Z 38 }
+    if ($script:BrowseFlow -and $script:BrowseFlow.PSObject.Properties['WheelPixels']) { $script:BrowseFlow.WheelPixels = Z 108 }
+}
+
+function Scale-ControlFontTree([System.Windows.Forms.Control]$root, [float]$ratio) {
+    if (-not $root -or [Math]::Abs($ratio - 1.0) -lt 0.001) { return }
+    $stack = New-Object System.Collections.Stack
+    $stack.Push($root)
+    while ($stack.Count -gt 0) {
+        $c = $stack.Pop()
+        try {
+            $old = $c.Font
+            if ($old) {
+                $newSize = [float][Math]::Max(6.0, $old.Size * $ratio)
+                $c.Font = New-Object System.Drawing.Font($old.FontFamily, $newSize, $old.Style)
+            }
+        } catch {}
+        foreach ($child in $c.Controls) { $stack.Push($child) }
+    }
+}
+
+function Scale-ZzzDialog([System.Windows.Forms.Form]$form) {
+    if ($form -and [Math]::Abs($script:UiScale - 1.0) -gt 0.001) {
+        $form.AutoScaleMode = [System.Windows.Forms.AutoScaleMode]::None
+        $form.Scale([float]$script:UiScale)
+        Scale-ControlFontTree $form ([float]$script:UiScale)
+    }
+}
+
+function Set-MainWindowProfile([string]$profile, [bool]$persist = $true) {
+    $info = Get-WindowProfileInfo $profile
+    $newScale = [double]$info.Scale
+    $oldScale = [double]$script:UiScale
+    if (-not $script:Form) {
+        $script:WindowProfile = [string]$info.Name
+        $script:UiScale = $newScale
+        return
+    }
+    $script:ApplyingUiScale = $true
+    try {
+        $script:Form.SuspendLayout()
+        if ([Math]::Abs($newScale - $oldScale) -gt 0.001) {
+            $ratio = [float]($newScale / $oldScale)
+            $script:Form.Scale($ratio)
+            Scale-ControlFontTree $script:Form $ratio
+        }
+        $script:UiScale = $newScale
+        $script:WindowProfile = [string]$info.Name
+        $script:WindowProfileInfo = $info
+        Set-MainWindowBounds $info
+        Update-ScaledMetrics
+        $script:ApplyingUiScale = $false
+        Arrange-UI
+        $script:Form.PerformLayout()
+        $script:Form.Invalidate($true)
+        if ($script:Form.Visible -and $script:ListView) { try { Update-List -Force -NoNotes } catch {} }
+        if ($persist) {
+            $script:Settings.windowProfile = $script:WindowProfile
+            Save-Settings
+        }
+        Write-Log ('窗口适配: ' + $script:WindowProfile + ' scale=' + $script:UiScale + ' window=' + $script:Form.Width + 'x' + $script:Form.Height)
+    } catch { Write-Log ('窗口适配失败: ' + $_.Exception.ToString()) }
+    finally {
+        $script:ApplyingUiScale = $false
+        try { $script:Form.ResumeLayout($true) } catch {}
+    }
+}
+
+# 第一次运行（没有 settings.json）：把探测结果落盘，用户随手能改，也不会每次重算
+if ($script:SettingsFileMissing) {
+    try {
+        Save-Settings
+        Write-Log ('首次运行：已生成 settings.json（Mods=' + $script:Settings.modsPath + ' 7z=' + $script:Settings.sevenZip + ' XXMI=' + $script:Settings.launchGame.exe + '）')
+    } catch { Write-Log ('写默认 settings.json 失败: ' + $_.Exception.Message) }
+}
+
+# ----------------------------------------------------------------------------
+# 物理盘定位（Mods 可能是 Junction，比如 C:\...\ZZMI\Mods -> E:\XXMI Mods）
+# 下载、解压、备份都要落在 Mods 真正所在的那块盘上，不能悄悄写到 C 盘
+# ----------------------------------------------------------------------------
+function Get-ModsVolumeRoot {
+    if ($script:ModsVolumeRoot_) { return $script:ModsVolumeRoot_ }
+    $p = [string]$script:Settings.modsPath
+    $root = ''
+    try {
+        for ($i = 0; $i -lt 12 -and $p; $i++) {
+            $it = Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
+            if (-not $it) { break }
+            $tg = @($it.Target)
+            if ($it.LinkType -and $tg.Count -gt 0 -and $tg[0]) { $p = [string]$tg[0]; continue }
+            if (-not $it.Parent) { $root = [IO.Path]::GetPathRoot($it.FullName); break }
+            $p = $it.Parent.FullName
+        }
+    } catch {}
+    if (-not $root) {
+        try { $root = [IO.Path]::GetPathRoot([IO.Path]::GetFullPath([string]$script:Settings.modsPath)) } catch { $root = 'C:\' }
+    }
+    $script:ModsVolumeRoot_ = $root
+    return $root
+}
+
+# ----------------------------------------------------------------------------
+# 内置目录（mod 名称 / 作者 / 来源）
+# ----------------------------------------------------------------------------
+$script:Catalog = @()
+if (Test-Path -LiteralPath $script:CatalogFile) {
+    try {
+        $loaded = ConvertTo-Hashtable (Get-Content -LiteralPath $script:CatalogFile -Raw -Encoding UTF8 | ConvertFrom-Json)
+        if ($null -ne $loaded) { $script:Catalog = @($loaded) }
+    } catch { Write-Log ('mods-catalog.json 解析失败：' + $_.Exception.Message) }
+}
+
+function Save-Catalog {
+    Write-Utf8NoBom $script:CatalogFile (($script:Catalog | ConvertTo-Json -Depth 8))
+}
+
+function Set-CatalogEntry($entry) {
+    $found = $false
+    for ($i = 0; $i -lt $script:Catalog.Count; $i++) {
+        if ($script:Catalog[$i].folder -eq $entry.folder) { $script:Catalog[$i] = $entry; $found = $true; break }
+    }
+    if (-not $found) { $script:Catalog += $entry }
+    Save-Catalog
+}
+
+# ----------------------------------------------------------------------------
+# 3dmigoto Mods 目录操作
+# ----------------------------------------------------------------------------
+function Get-InstalledMods {
+    $p = $script:Settings.modsPath
+    if ([string]::IsNullOrWhiteSpace($p) -or -not (Test-Path -LiteralPath $p)) { return @() }
+    @(Get-ChildItem -LiteralPath $p -Directory | Sort-Object { Get-BaseName $_.Name })
+}
+
+function Get-BaseName([string]$name) {
+    return ($name -replace '^DISABLED\s?', '')
+}
+
+function Get-ModEnabled($dirInfo) {
+    return ($dirInfo.Name -notmatch '^DISABLED')
+}
+
+function Set-ModEnabled($dirInfo, [bool]$enabled) {
+    $name   = $dirInfo.Name
+    $base   = Get-BaseName $name
+    $target = if ($enabled) { $base } else { 'DISABLED ' + $base }
+    if ($target -eq $name) { return $dirInfo }
+    $src = $dirInfo.FullName
+    $dst = Join-Path $dirInfo.Parent.FullName $target
+    $errs = @()
+    # 先直接改名：正常情况一次就成，避免每次调用都做 GC（那是点击卡顿的主因）
+    for ($round = 1; $round -le 3; $round++) {
+    if ($round -gt 1) {
+        # 只有失败后才释放本进程占用的文件句柄（缩略图/元数据），再重试
+        [GC]::Collect(); [GC]::WaitForPendingFinalizers(); [GC]::Collect()
+        Start-Sleep -Milliseconds 120
+    }
+    $errs = @()
+    try { Rename-Item -LiteralPath $src -NewName $target -ErrorAction Stop; return (Get-Item -LiteralPath $dst -Force) }
+    catch { $errs += ('Rename-Item: ' + $_.Exception.Message) }
+    # 2) .NET Directory.Move（直接系统调用，可能绕过部分拦截）
+    try { [IO.Directory]::Move($src, $dst); return (Get-Item -LiteralPath $dst -Force) }
+    catch { $errs += ('IO.Move: ' + $_.Exception.Message) }
+    # 3) FileSystemObject COM
+    try {
+        $fso = New-Object -ComObject Scripting.FileSystemObject
+        $fso.MoveFolder($src, $dst)
+        return (Get-Item -LiteralPath $dst -Force)
+    } catch { $errs += ('FSO: ' + $_.Exception.Message) }
+    Write-Log ('改名第 ' + $round + ' 轮失败：' + $target)
+    [GC]::Collect(); [GC]::WaitForPendingFinalizers(); [GC]::Collect()
+    Start-Sleep -Milliseconds 250
+    }
+    throw ('文件夹改名被系统拦截（可能被游戏或预览占用）。' + ($errs -join ' | '))
+}
+
+function Set-ItemEnabled($item, [bool]$enabled) {
+    $cur = Get-ModEnabled $item.Tag.Dir
+    if ($cur -eq $enabled) {
+        if ($item.Checked -ne $enabled) {
+            $script:Populating = $true
+            try { $item.Checked = $enabled } finally { $script:Populating = $false }
+        }
+        return $true
+    }
+    $newDir = Set-ModEnabled $item.Tag.Dir $enabled
+    $item.Tag.Dir = $newDir
+    $item.Tag.BaseName = (Get-BaseName $newDir.Name)
+    if ($item.SubItems.Count -ge 4) { $item.SubItems[3].Text = if ($enabled) { '已启用' } else { '已禁用' } }
+    $script:Populating = $true
+    try { $item.Checked = $enabled } finally { $script:Populating = $false }
+    # 勾选框是自绘的，位置在列 0 中间，必须主动失效这一行，否则旧勾/新勾会残留
+    try { $script:ListView.Invalidate($item.Bounds) } catch {}
+    return $true
+}
+
+function Copy-ModTree([string]$srcDir, [string]$dstDir) {
+    # 同一块物理盘时直接改名搬移：瞬间完成，也不会在盘上留两份占用
+    if (Test-ModsVol $srcDir) {
+        try {
+            Move-Item -Path (Join-Path $srcDir '*') -Destination $dstDir -Force -ErrorAction Stop
+            return
+        } catch { Write-Log ('同盘搬移失败，退回复制：' + $_.Exception.Message) }
+    }
+    try {
+        Copy-Item -Path (Join-Path $srcDir '*') -Destination $dstDir -Recurse -Force -ErrorAction Stop
+        return
+    } catch { Write-Log ('Copy-Item 失败，改用 robocopy: ' + $_.Exception.Message) }
+    $robocopy = Join-Path $env:SystemRoot 'System32\robocopy.exe'
+    if (Test-Path -LiteralPath $robocopy) {
+        $null = Start-Process -FilePath $robocopy -ArgumentList ('"{0}" "{1}" /E /NFL /NDL /NJH /NJS' -f $srcDir, $dstDir) -Wait -WindowStyle Hidden -ErrorAction SilentlyContinue
+        if ((Get-ChildItem -LiteralPath $dstDir -Force -ErrorAction SilentlyContinue | Measure-Object).Count -gt 0) { return }
+    }
+    throw '复制文件被系统拦截（Copy-Item 与 robocopy 均失败），请检查安全软件设置'
+}
+
+# ----------------------------------------------------------------------------
+# 元数据解析（内置目录 + 未识别兜底）
+# ----------------------------------------------------------------------------
+function Resolve-ModMeta([string]$folderName) {
+    $base = Get-BaseName $folderName
+    foreach ($c in $script:Catalog) {
+        if ($c.folder -eq $base -or $c.folder -eq $folderName) { return $c }
+    }
+    return @{ folder = $base; name = $base; author = '未知'; source = '未识别'; url = ''; category = ''; desc = '' }
+}
+
+# ----------------------------------------------------------------------------
+# 图标
+# ----------------------------------------------------------------------------
+# 封面路径落盘缓存：给每个 mod 递归找封面是启动最贵的一步（15 个 mod 要 1.4 秒），
+# 把「目录最后修改时间 → 命中的封面文件」记到 icons\iconpath-cache.json，
+# 下次启动目录没变就直接命中，不再碰磁盘枚举。
+function Get-IconPathCacheFile { return (Join-Path $script:AppDir 'icons\iconpath-cache.json') }
+
+function Read-IconPathCache {
+    if ($null -ne $script:IconPathDisk) { return $script:IconPathDisk }
+    $m = @{}
+    try {
+        $p = Get-IconPathCacheFile
+        if (Test-Path -LiteralPath $p) {
+            $o = Get-Content -LiteralPath $p -Raw -Encoding UTF8 | ConvertFrom-Json
+            foreach ($k in $o.PSObject.Properties) {
+                $st = 0L
+                try { $st = [long]$k.Value.s } catch { $st = 0L }
+                $m[[string]$k.Name] = @{ Stamp = $st; Path = [string]$k.Value.p }
+            }
+        }
+    } catch {}
+    $script:IconPathDisk = $m
+    return $m
+}
+
+function Save-IconPathCache {
+    if (-not $script:IconPathDirty) { return }
+    if ($null -eq $script:IconPathDisk) { return }
+    try {
+        $o = @{}
+        foreach ($k in @($script:IconPathDisk.Keys)) {
+            $e = $script:IconPathDisk[$k]
+            $o[$k] = @{ s = [string]$e.Stamp; p = [string]$e.Path }
+        }
+        $json = $o | ConvertTo-Json -Depth 4 -Compress
+        $f = Get-IconPathCacheFile
+        $d = Split-Path -Parent $f
+        if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
+        [IO.File]::WriteAllText($f, $json, (New-Object System.Text.UTF8Encoding($false)))
+        $script:IconPathDirty = $false
+        Write-Log ('封面路径缓存已落盘: ' + @($script:IconPathDisk.Keys).Count + ' 条')
+    } catch { Write-Log ('封面路径缓存落盘失败: ' + $_.Exception.Message) }
+}
+
+function Get-ModIconPath($meta, $folderPath) {
+    if ($meta -and $meta.icon) {
+        $abs = [string]$meta.icon
+        if (-not [IO.Path]::IsPathRooted($abs)) { $abs = Join-Path $script:AppDir $abs }
+        if (Test-Path -LiteralPath $abs) { return $abs }
+    }
+    if ([string]::IsNullOrWhiteSpace($folderPath) -or -not (Test-Path -LiteralPath $folderPath)) { return $null }
+    # 缓存：按文件夹最后修改时间做 key，避免每次刷新都递归扫一遍目录（递归扫是卡顿大户）
+    if (-not $script:IconCache) { $script:IconCache = @{} }
+    $key = $folderPath.ToLowerInvariant()
+    $stamp = 0L
+    try { $stamp = (Get-Item -LiteralPath $folderPath -Force).LastWriteTimeUtc.Ticks } catch {}
+    if ($script:IconCache.ContainsKey($key)) {
+        $e = $script:IconCache[$key]
+        if ($e.Stamp -eq $stamp) { return $e.Path }
+    }
+    # 落盘缓存命中：直接跳过下面的递归枚举（这一步是唯一的大开销）
+    $diskIco = Read-IconPathCache
+    if ($diskIco.ContainsKey($key)) {
+        $de = $diskIco[$key]
+        if ($de.Stamp -eq $stamp) {
+            $dp = [string]$de.Path
+            if (-not $dp -or (Test-Path -LiteralPath $dp)) {
+                $script:IconCache[$key] = @{ Stamp = $stamp; Path = $dp }
+                return $dp
+            }
+        }
+    }
+    # .NET 枚举 + 显式扩展名白名单：Get-ChildItem 的 -Include 会把 .dds 等大文件也带进来，
+    # 那些几十 MB 的贴图解码会抛 OutOfMemory 并白白耗掉几秒
+    $cand = @()
+    try {
+        $di = New-Object System.IO.DirectoryInfo($folderPath)
+        $cand = @($di.EnumerateFiles('*', [System.IO.SearchOption]::AllDirectories) |
+            Where-Object { $_.Extension -match '^\.(png|jpg|jpeg|bmp|gif)$' -and $_.Length -ge 20KB -and $_.Length -le 16MB -and $_.FullName -notmatch 'ShaderFixes|ShaderCache|\\Frames\\' })
+    } catch { $cand = @() }
+    $imgs = @($cand | Where-Object { $_.Length -ge 80KB } |
+        Sort-Object @{Expression = { if ($_.Name -match 'preview|cover|icon|background|menu') { 0 } else { 1 } }}, @{Expression = { $_.Length }; Descending = $true})
+    if ($imgs.Count -eq 0) {
+        $imgs = @($cand | Sort-Object Length -Descending)
+    }
+    $found = if ($imgs.Count -gt 0) { $imgs[0].FullName } else { $null }
+    $script:IconCache[$key] = @{ Stamp = $stamp; Path = $found }
+    try {
+        $diskIco2 = Read-IconPathCache
+        $diskIco2[$key] = @{ Stamp = $stamp; Path = [string]$found }
+        $script:IconPathDirty = $true
+    } catch {}
+    if ($found) { return $found }
+    return $null
+}
+
+function New-ThumbImage([string]$path, [int]$size = 44) {
+    try {
+        if (-not $script:ThumbCache) { $script:ThumbCache = @{} }
+        $stamp = 0L; $len = 0
+        try { $fi = Get-Item -LiteralPath $path -Force -ErrorAction Stop; $stamp = $fi.LastWriteTimeUtc.Ticks; $len = $fi.Length } catch { return $null }
+        $key = ($path.ToLowerInvariant() + '|' + $size + '|' + $stamp + '|' + $len)
+        # 落盘缓存：每张图缩到 44px 要 20ms 上下，十几个 mod 就是半秒；
+        # 存成 png 后下次启动直接读小图（几十年都没问题，键里带了修改时间和大小）
+        $cacheFile = ''
+        try {
+            $md5 = [System.Security.Cryptography.MD5]::Create()
+            $hash = ([BitConverter]::ToString($md5.ComputeHash([Text.Encoding]::UTF8.GetBytes($key)))).Replace('-', '').ToLowerInvariant()
+            $md5.Dispose()
+            $cacheDir = Join-Path $script:AppDir 'icons'
+            if (-not (Test-Path -LiteralPath $cacheDir)) { New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null }
+            $cacheFile = Join-Path $cacheDir ('thumb-' + $size + '-' + $hash.Substring(0, 16) + '.png')
+        } catch { $cacheFile = '' }
+        if ($cacheFile -and (Test-Path -LiteralPath $cacheFile)) {
+            try {
+                $ci = [System.Drawing.Image]::FromFile($cacheFile)
+                $cb = New-Object System.Drawing.Bitmap($ci)
+                $ci.Dispose()
+                try { $script:ThumbCache[$key] = New-Object System.Drawing.Bitmap($cb) } catch {}
+                return $cb
+            } catch {}
+        }
+        if ($script:ThumbCache.ContainsKey($key)) {
+            $c = $script:ThumbCache[$key]
+            try { return (New-Object System.Drawing.Bitmap($c)) } catch {}
+        }
+        $src = [System.Drawing.Image]::FromFile($path)
+        $t = New-Object System.Drawing.Bitmap($size, $size)
+        $g = [System.Drawing.Graphics]::FromImage($t)
+        $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+        $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+        $g.Clear([System.Drawing.Color]::FromArgb(24, 24, 32))
+        # 居中裁切铺满（cover），而不是整图缩进去留黑边：横版封面在 44px 里才不会只剩一条
+        $scale = [Math]::Max($size / $src.Width, $size / $src.Height)
+        $w = [int][Math]::Ceiling($src.Width * $scale); $h = [int][Math]::Ceiling($src.Height * $scale)
+        $x = [int](($size - $w) / 2); $y = [int](($size - $h) / 2)
+        $g.DrawImage($src, $x, $y, $w, $h)
+        $g.Dispose(); $src.Dispose()
+        # 留一份缩小后的副本做缓存，下次刷新直接复用，不再解码原图
+        try { $script:ThumbCache[$key] = New-Object System.Drawing.Bitmap($t) } catch {}
+        if ($cacheFile) { try { $t.Save($cacheFile, [System.Drawing.Imaging.ImageFormat]::Png) } catch {} }
+        return $t
+    } catch { return $null }
+}
+
+function New-ColorFromHsv([double]$h, [double]$s, [double]$v) {
+    $h = $h % 360; if ($h -lt 0) { $h += 360 }
+    $h = $h / 60.0
+    $i = [Math]::Floor($h); $f = $h - $i
+    $p = $v * (1 - $s); $q = $v * (1 - $s * $f); $t = $v * (1 - $s * (1 - $f))
+    switch ($i) {
+        0 { $r = $v; $g = $t; $b = $p }
+        1 { $r = $q; $g = $v; $b = $p }
+        2 { $r = $p; $g = $v; $b = $t }
+        3 { $r = $p; $g = $q; $b = $v }
+        4 { $r = $t; $g = $p; $b = $v }
+        default { $r = $v; $g = $p; $b = $q }
+    }
+    return [System.Drawing.Color]::FromArgb([int](255 * $r), [int](255 * $g), [int](255 * $b))
+}
+
+function New-LetterIcon([string]$name, [bool]$enabled, [int]$size = 44) {
+    $bmp = New-Object System.Drawing.Bitmap($size, $size)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAlias
+    if ($enabled) {
+        $sum = 0; foreach ($ch in $name.ToCharArray()) { $sum += [int]$ch }
+        $c = New-ColorFromHsv ($sum % 360) 0.45 0.30
+        $g.Clear([System.Drawing.Color]::FromArgb(30, 30, 42))
+        $brush = New-Object System.Drawing.SolidBrush($c)
+        $r = [Math]::Max(2, [int]($size * 0.05))
+        $g.FillEllipse($brush, $r, $r, $size - 2 * $r, $size - 2 * $r)
+        $brush.Dispose()
+    } else {
+        $g.Clear([System.Drawing.Color]::FromArgb(38, 38, 48))
+    }
+    $letters = ''
+    foreach ($ch in $name.ToCharArray()) {
+        if ($letters.Length -lt 2 -and [char]::IsLetterOrDigit($ch)) { $letters += $ch }
+    }
+    if ($letters -eq '') { $letters = 'M' }
+    $letters = $letters.ToUpper()
+    $font = New-ZzzFont ([float]($size * 0.32)) -Heavy
+    $fg = if ($enabled) { [System.Drawing.Color]::White } else { [System.Drawing.Color]::FromArgb(150, 150, 160) }
+    $brushFg = New-Object System.Drawing.SolidBrush($fg)
+    $sf = New-Object System.Drawing.StringFormat
+    $sf.Alignment = [System.Drawing.StringAlignment]::Center
+    $sf.LineAlignment = [System.Drawing.StringAlignment]::Center
+    $g.DrawString($letters, $font, $brushFg, (New-Object System.Drawing.RectangleF(0, [float]($size * 0.04), $size, $size)), $sf)
+    $sf.Dispose(); $brushFg.Dispose(); $font.Dispose(); $g.Dispose()
+    return $bmp
+}
+
+function Get-ModThumbnail($dirInfo, $meta, $on) {
+    $swIco = [Diagnostics.Stopwatch]::StartNew()
+    $p = Get-ModIconPath $meta $dirInfo.FullName
+    $script:PerfIconMs = [int]$script:PerfIconMs + [int]$swIco.ElapsedMilliseconds
+    if ($p) {
+        $swDec = [Diagnostics.Stopwatch]::StartNew()
+        $t = New-ThumbImage $p
+        $script:PerfDecodeMs = [int]$script:PerfDecodeMs + [int]$swDec.ElapsedMilliseconds
+        if ($t) { return $t }
+    }
+    return New-LetterIcon $dirInfo.Name $on
+}
+
+function New-AppIcon([int]$size = 32) {
+    $bmp = New-Object System.Drawing.Bitmap($size, $size)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $g.Clear([System.Drawing.Color]::FromArgb(24, 24, 34))
+    $brush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(230, 180, 30))
+    $g.FillEllipse($brush, 1, 1, $size - 2, $size - 2)
+    $brush.Dispose()
+    $font = New-ZzzFont ([float]($size * 0.5)) -Heavy
+    $wb = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(20, 20, 28))
+    $sf = New-Object System.Drawing.StringFormat
+    $sf.Alignment = [System.Drawing.StringAlignment]::Center
+    $sf.LineAlignment = [System.Drawing.StringAlignment]::Center
+    $g.DrawString('Z', $font, $wb, (New-Object System.Drawing.RectangleF(0, 0, $size, $size)), $sf)
+    $sf.Dispose(); $wb.Dispose(); $font.Dispose(); $g.Dispose()
+    $ico = [System.Drawing.Icon]::FromHandle($bmp.GetHicon())
+    return $ico
+}
+
+# ----------------------------------------------------------------------------
+# 消息框（SelfTest 模式下只打印）
+# ----------------------------------------------------------------------------
+function Show-InfoBox([string]$text, [string]$title = '提示', [string]$icon = 'Information') {
+    if ($script:SelfTestMode) { Write-Output ('[MSG:{0}] {1} :: {2}' -f $icon, $title, $text); return }
+    if ($script:SuppressDialogs) { Write-Log ('[MSG:{0}] {1} :: {2}' -f $icon, $title, $text); return }
+    $ic = switch ($icon) {
+        'Warning' { [System.Windows.Forms.MessageBoxIcon]::Warning }
+        'Error'   { [System.Windows.Forms.MessageBoxIcon]::Error }
+        'Question'{ [System.Windows.Forms.MessageBoxIcon]::Question }
+        default   { [System.Windows.Forms.MessageBoxIcon]::Information }
+    }
+    [System.Windows.Forms.MessageBox]::Show($text, $title, [System.Windows.Forms.MessageBoxButtons]::OK, $ic) | Out-Null
+}
+
+function Confirm-Box([string]$text, [string]$title = '确认') {
+    if ($script:SelfTestMode) { Write-Output ('[ASK] ' + $text + ' => auto:No'); return $false }
+    if ($script:SuppressDialogs) { Write-Log ('[ASK] ' + $text + ' => auto:No'); return $false }
+    $r = [System.Windows.Forms.MessageBox]::Show($text, $title, [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Question)
+    return ($r -eq [System.Windows.Forms.DialogResult]::Yes)
+}
+
+# ----------------------------------------------------------------------------
+# 热键
+# ----------------------------------------------------------------------------
+$script:VkMap = @{}
+for ($i = 1; $i -le 12; $i++) { $script:VkMap['F' + $i] = 0x6F + $i }
+for ($i = 0; $i -le 9; $i++)  { $script:VkMap[('' + $i)] = 0x30 + $i }
+for ($i = 65; $i -le 90; $i++) { $script:VkMap[([string][char]$i)] = $i }
+$script:VkMap['SPACE'] = 0x20; $script:VkMap['TAB'] = 0x09
+$script:VkMap['HOME'] = 0x24; $script:VkMap['END'] = 0x23
+$script:VkMap['PGUP'] = 0x21; $script:VkMap['PGDN'] = 0x22
+$script:VkMap['INSERT'] = 0x2D; $script:VkMap['DELETE'] = 0x2E
+
+function Get-VkCode([string]$k) {
+    $k = $k.ToUpper()
+    if ($script:VkMap.ContainsKey($k)) { return $script:VkMap[$k] }
+    return 0
+}
+
+function Get-HotkeyLabel {
+    $hk = $script:Settings.hotkey
+    $parts = @()
+    if ($hk.ctrl)  { $parts += 'Ctrl' }
+    if ($hk.alt)   { $parts += 'Alt' }
+    if ($hk.shift) { $parts += 'Shift' }
+    $parts += [string]$hk.key
+    return ($parts -join '+')
+}
+
+function Register-Hotkey {
+    if (-not $script:HelpersReady) {
+        Write-Log '热键不可用（辅助类型未加载），请用托盘图标或重启快捷方式打开面板'
+        return $false
+    }
+    if ($script:HotKeyRegistered -and $script:HotKeyWin) {
+        try { [ZzzWin32]::UnregisterHotKey($script:HotKeyWin.Handle, 1) | Out-Null } catch {}
+        $script:HotKeyRegistered = $false
+    }
+    if (-not $script:HotKeyWin) { $script:HotKeyWin = New-Object HotKeyWindow }
+    $hk = $script:Settings.hotkey
+    $mods = [uint32]0
+    if ($hk.ctrl)  { $mods = $mods -bor 2 }
+    if ($hk.alt)   { $mods = $mods -bor 1 }
+    if ($hk.shift) { $mods = $mods -bor 4 }
+    $mods = $mods -bor 0x4000   # MOD_NOREPEAT
+    $vk = Get-VkCode ([string]$hk.key)
+    if ($vk -eq 0) { $vk = 0x7B }
+    $ok = [ZzzWin32]::RegisterHotKey($script:HotKeyWin.Handle, 1, [uint32]$mods, [uint32]$vk)
+    $script:HotKeyRegistered = [bool]$ok
+    return [bool]$ok
+}
+
+function Unregister-Hotkey {
+    if ($script:HotKeyRegistered -and $script:HotKeyWin) {
+        try { [ZzzWin32]::UnregisterHotKey($script:HotKeyWin.Handle, 1) | Out-Null } catch {}
+        $script:HotKeyRegistered = $false
+    }
+}
+
+# ----------------------------------------------------------------------------
+# GameBanana
+# ----------------------------------------------------------------------------
+function Save-GBFile([string]$url, [string]$outFile, [int]$timeoutSec = 15) {
+    try {
+        Invoke-WebRequest -Uri $url -OutFile $outFile -UserAgent $script:UA -UseBasicParsing -TimeoutSec $timeoutSec -ErrorAction Stop
+        if ((Test-Path -LiteralPath $outFile) -and (Get-Item -LiteralPath $outFile).Length -gt 0) { return $true }
+    } catch {}
+    try {
+        $wc = New-Object System.Net.WebClient
+        $wc.Headers.Add('User-Agent', $script:UA)
+        $wc.DownloadFile($url, $outFile)
+        if ((Test-Path -LiteralPath $outFile) -and (Get-Item -LiteralPath $outFile).Length -gt 0) { return $true }
+    } catch {}
+    try {
+        $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+        if (-not (Test-Path -LiteralPath $curl)) { $curl = 'curl.exe' }
+        $null = Start-Process -FilePath $curl -ArgumentList '-s', '-L', '--max-time', ('' + $timeoutSec), '-A', $script:UA, '-o', ('"{0}"' -f $outFile), ('"{0}"' -f $url) -Wait -WindowStyle Hidden -ErrorAction Stop
+        if ((Test-Path -LiteralPath $outFile) -and (Get-Item -LiteralPath $outFile).Length -gt 0) { return $true }
+    } catch {}
+    return $false
+}
+
+function Get-GBProfile([int]$id) {
+    $u = ('https://gamebanana.com/apiv11/Mod/{0}/ProfilePage' -f $id)
+    try { return Invoke-RestMethod -Uri $u -UserAgent $script:UA -TimeoutSec 15 -ErrorAction Stop } catch {}
+    try {
+        $wc = New-Object System.Net.WebClient
+        $wc.Headers.Add('User-Agent', $script:UA)
+        return ($wc.DownloadString($u) | ConvertFrom-Json)
+    } catch {}
+    $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+    if (-not (Test-Path -LiteralPath $curl)) { $curl = 'curl.exe' }
+    $tmp = Join-Path $env:TEMP ('gbcurl_' + [guid]::NewGuid().ToString('N') + '.json')
+    $null = Start-Process -FilePath $curl -ArgumentList '-s', '-L', '--max-time', '15', '-A', $script:UA, '-o', ('"{0}"' -f $tmp), ('"{0}"' -f $u) -Wait -WindowStyle Hidden -ErrorAction SilentlyContinue
+    if ((Test-Path -LiteralPath $tmp) -and (Get-Item -LiteralPath $tmp).Length -gt 0) {
+        $j = [IO.File]::ReadAllText($tmp)
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        if ($j) { return ($j | ConvertFrom-Json) }
+    }
+    throw '无法连接 GameBanana（PowerShell / WebClient / curl 均失败），请检查网络或代理设置'
+}
+
+function Get-GBProfileFast([int]$id) {
+    return Get-GBProfile $id
+}
+
+function Invoke-GBWithPump([scriptblock]$script, [hashtable]$params, [int]$maxSeconds) {
+    $ps = [powershell]::Create()
+    $null = $ps.AddScript($script)
+    if ($params) { $null = $ps.AddParameters($params) }
+    $h = $ps.BeginInvoke()
+    $t0 = Get-Date
+    while (-not $h.IsCompleted) {
+        [System.Windows.Forms.Application]::DoEvents()
+        Start-Sleep -Milliseconds 100
+        if (((Get-Date) - $t0).TotalSeconds -gt $maxSeconds) {
+            try { $ps.Stop() } catch {}
+            $ps.Dispose()
+            throw ('请求超时（{0} 秒）' -f $maxSeconds)
+        }
+    }
+    try { $out = $ps.EndInvoke($h) } catch { $ps.Dispose(); throw }
+    $ps.Dispose()
+    # EndInvoke 返回集合，取第一个元素（真正的返回对象）
+    $out = @($out) | Select-Object -First 1
+    return $out
+}
+
+function ConvertFrom-Html([string]$s) {
+    if (-not $s) { return '' }
+    $s = $s -replace '<br\s*/?>', "
+" -replace '</p>', "
+" -replace '</h1>', "
+" -replace '<[^>]+>', ''
+    $s = $s -replace '&amp;', '&' -replace '&lt;', '<' -replace '&gt;', '>' -replace '&quot;', '"' -replace '&#39;', "'" -replace '&nbsp;', ' '
+    return $s.Trim()
+}
+
+function Truncate-Text([string]$s, [int]$max) {
+    if (-not $s) { return '' }
+    if ($s.Length -le $max) { return $s }
+    return $s.Substring(0, $max) + '…'
+}
+
+function Sanitize-Name([string]$s) {
+    $bad = [IO.Path]::GetInvalidFileNameChars() -join ''
+    $r = ($s -replace ("[{0}]" -f [regex]::Escape($bad)), '').Trim()
+    $r = $r.TrimEnd('.')
+    if ([string]::IsNullOrWhiteSpace($r)) { $r = 'Mod' }
+    return $r
+}
+
+function Test-IsHtmlFile([string]$path) {
+    try {
+        $fs = [IO.File]::OpenRead($path)
+        $buf = New-Object byte[] 256
+        $n = $fs.Read($buf, 0, 256)
+        $fs.Close()
+        $s = [Text.Encoding]::ASCII.GetString($buf, 0, $n)
+        return ($s -match '^\s*<!DOCTYPE|^\s*<html|^\s*<head|^\s*<body')
+    } catch { return $false }
+}
+
+function Save-GBIcon($profile, [int]$id) {
+    try {
+        $imgs = @($profile._aPreviewMedia._aImages)
+        if ($imgs.Count -eq 0) { return $null }
+        $url = [string]$imgs[0]._sBaseUrl + '/' + [string]$imgs[0]._sFile
+        $iconsDir = Join-Path $script:AppDir 'icons'
+        if (-not (Test-Path -LiteralPath $iconsDir)) { New-Item -ItemType Directory -Path $iconsDir -Force | Out-Null }
+        $ext = [IO.Path]::GetExtension($url)
+        if (-not $ext -or $ext.Length -gt 5) { $ext = '.jpg' }
+        $rel = ('icons/gb-' + $id + $ext)
+        if (Save-GBFile $url (Join-Path $script:AppDir $rel) 20) { return $rel }
+        return $null
+    } catch { Write-Log ('图标下载失败: ' + $_.Exception.Message); return $null }
+}
+
+# ----------------------------------------------------------------------------
+# GameBanana 浏览（列表 / 搜索 / 分类 / 卡片）
+# ----------------------------------------------------------------------------
+function Get-GBFeed([int]$page, [string]$sort, [string]$search) {
+    $qs = '_nPage={0}&_sSort={1}' -f $page, $sort
+    if ($search) { $qs += '&_sName=' + [uri]::EscapeDataString($search) }
+    return Invoke-RestMethod -Uri ('https://gamebanana.com/apiv11/Game/{0}/Subfeed?{1}' -f $script:GBGameId, $qs) -UserAgent $script:UA -TimeoutSec 40 -ErrorAction Stop
+}
+
+function Get-GBImageUrl($record) {
+    $imgs = @($record._aPreviewMedia._aImages)
+    if ($imgs.Count -eq 0) { return $null }
+    $i = $imgs[0]
+    $base = [string]$i._sBaseUrl
+    if ($base -eq '') { return $null }
+    $file = ''
+    if ($i._sFile530) { $file = [string]$i._sFile530 }
+    if ($file -eq '') { $file = [string]$i._sFile }
+    if ($file -eq '') { return $null }
+    return ($base + '/' + $file)
+}
+
+function Format-UnixDate($ts) {
+    try { return [DateTimeOffset]::FromUnixTimeSeconds([double]$ts).LocalDateTime.ToString('yyyy-MM-dd') } catch { return '' }
+}
+
+function Test-ModFolderInstalled([int]$modId) {
+    foreach ($c in $script:Catalog) {
+        if ([string]$c.modId -eq [string]$modId -and $c.folder) {
+            $p = Join-Path $script:Settings.modsPath ([string]$c.folder)
+            if (Test-Path -LiteralPath $p) { return $true }
+        }
+    }
+    return $false
+}
+
+function Get-ComboValue($box, $values) {
+    if ($box -and $box.SelectedIndex -ge 0 -and $box.SelectedIndex -lt $values.Count) {
+        return [string]$values[$box.SelectedIndex]
+    }
+    return ''
+}
+
+function Get-R18FilterValue {
+    if ($script:RbR18 -and $script:RbR18.Checked) { return 'r18' }
+    if ($script:RbSfw -and $script:RbSfw.Checked) { return 'sfw' }
+    return 'all'
+}
+
+function Set-R18Filter([string]$v) {
+    $script:Settings.contentFilter = $v
+    Save-Settings
+    Load-BrowsePage $true
+}
+
+function Get-RootCatLabel([string]$en) {
+    switch ($en) {
+        'Character Skins' { return '角色皮肤' }
+        'UI'              { return '用户界面' }
+        'Other/Misc'      { return '其他杂项' }
+        'Bangboo Skins'   { return '邦布皮肤' }
+        default           { return $en }
+    }
+}
+
+function Get-CharCn([string]$en) {
+    # 角色英文名 -> 中文，取自顶部「角色」下拉里那张中英对照表（CatDefs）
+    if (-not $en) { return '' }
+    $k = $en.Trim()
+    if (-not $k) { return '' }
+    if (-not $script:CharCnMap) {
+        $m = @{}
+        try {
+            foreach ($d in $script:CatDefs) {
+                $lab = [string]$d[0]
+                $key = [string]$d[1]
+                if ($lab -match '^(.+?)\s+[A-Za-z]') { $m[$key] = ([string]$Matches[1]).Trim() }
+            }
+        } catch {}
+        $script:CharCnMap = $m
+    }
+    if ($script:CharCnMap.Count -eq 0) { return '' }
+    if ($script:CharCnMap.ContainsKey($k)) { return [string]$script:CharCnMap[$k] }
+    foreach ($kk in $script:CharCnMap.Keys) {
+        if ($k -like ('*' + $kk + '*')) { return [string]$script:CharCnMap[$kk] }
+    }
+    return ''
+}
+
+function Get-RootCatIconPath([string]$name, [string]$url) {
+    if (-not $url) { return '' }
+    $dir = Join-Path $PSScriptRoot 'icons'
+    if (-not (Test-Path -LiteralPath $dir)) { try { New-Item -ItemType Directory -Path $dir -Force | Out-Null } catch { return '' } }
+    $safe = ($name -replace '[^A-Za-z0-9]+', '_').Trim('_')
+    if (-not $safe) { $safe = 'cat' }
+    $ext = '.png'
+    try {
+        $u = [Uri]$url
+        $e = [IO.Path]::GetExtension($u.AbsolutePath)
+        if ($e -and $e.Length -le 5) { $ext = $e.ToLower() }
+    } catch {}
+    $p = Join-Path $dir ('cat-' + $safe + $ext)
+    if ((Test-Path -LiteralPath $p) -and (Get-Item -LiteralPath $p).Length -gt 0) { return $p }
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls11
+        $wc = New-Object System.Net.WebClient
+        $wc.Headers.Add('User-Agent', $script:UA)
+        $bytes = $wc.DownloadData($url)
+        if ($bytes -and $bytes.Length -gt 0) {
+            [IO.File]::WriteAllBytes($p, $bytes)
+            Write-Log ('分区图标: ' + $name + ' -> ' + (Split-Path -Leaf $p))
+            return $p
+        }
+    } catch {
+        Write-Log ('分区图标下载失败 ' + $name + ': ' + $_.Exception.Message)
+    }
+    return ''
+}
+
+# ----------------------------------------------------------------------------
+# 角色头像：GameBanana 角色分类图标（_sIconUrl），缓存到 icons\char-*.png
+# ----------------------------------------------------------------------------
+$script:CharIconUrls = @{
+    'Anby'       = 'https://images.gamebanana.com/img/ico/ModCategory/68801f9677d60.png'
+    'Nicole'     = 'https://images.gamebanana.com/img/ico/ModCategory/688021b432ccd.png'
+    'Nekomata'   = 'https://images.gamebanana.com/img/ico/ModCategory/688021a8820be.png'
+    'Koleda'     = 'https://images.gamebanana.com/img/ico/ModCategory/6880218e23b76.png'
+    'Corin'      = 'https://images.gamebanana.com/img/ico/ModCategory/68802042411e5.png'
+    'Rina'       = 'https://images.gamebanana.com/img/ico/ModCategory/68801f7c58e90.png'
+    'Ellen'      = 'https://images.gamebanana.com/img/ico/ModCategory/68802045acf1f.png'
+    'Lycaon'     = 'https://images.gamebanana.com/img/ico/ModCategory/68802109702bf.png'
+    'Lucy'       = 'https://images.gamebanana.com/img/ico/ModCategory/6880219faadde.png'
+    'Piper'      = 'https://images.gamebanana.com/img/ico/ModCategory/68802260a03a1.png'
+    'Grace'      = 'https://images.gamebanana.com/img/ico/ModCategory/6880204e4ab41.png'
+    'Jane'       = 'https://images.gamebanana.com/img/ico/ModCategory/6880216d8ef4e.png'
+    'Qingyi'     = 'https://images.gamebanana.com/img/ico/ModCategory/688022732c334.png'
+    'Zhu Yuan'   = 'https://images.gamebanana.com/img/ico/ModCategory/6880215c7dd3d.png'
+    'Caesar'     = 'https://images.gamebanana.com/img/ico/ModCategory/6880203cc8387.png'
+    'Burnice'    = 'https://images.gamebanana.com/img/ico/ModCategory/6880203460d5d.png'
+    'Yanagi'     = 'https://images.gamebanana.com/img/ico/ModCategory/688021362ae6a.png'
+    'Harumasa'   = 'https://images.gamebanana.com/img/ico/ModCategory/68801f84a739f.png'
+    'Miyabi'     = 'https://images.gamebanana.com/img/ico/ModCategory/688020525e72e.png'
+    'Astra'      = 'https://images.gamebanana.com/img/ico/ModCategory/6880201ac98e0.png'
+    'Evelyn'     = 'https://images.gamebanana.com/img/ico/ModCategory/68802049b9df6.png'
+    'Trigger'    = 'https://images.gamebanana.com/img/ico/ModCategory/688020e4257b1.png'
+    'Pulchra'    = 'https://images.gamebanana.com/img/ico/ModCategory/68802267199f2.png'
+    'Vivian'     = 'https://images.gamebanana.com/img/ico/ModCategory/688020fed3d80.png'
+    'Yixuan'     = 'https://images.gamebanana.com/img/ico/ModCategory/6880212c0ae1e.png'
+    'Ju Fufu'    = 'https://images.gamebanana.com/img/ico/ModCategory/6880218846023.png'
+    'Lucia'      = 'https://images.gamebanana.com/img/ico/ModCategory/68efc6a1177c8.png'
+    'Alice'      = 'https://images.gamebanana.com/img/ico/ModCategory/68801f9b72225.png'
+    'Yuzuha'     = 'https://images.gamebanana.com/img/ico/ModCategory/688020f7c4ca0.png'
+    'Sunbringer' = 'https://images.gamebanana.com/img/ico/ModCategory/6b0c83ece1a4c.png'
+    'Dracaene'   = 'https://images.gamebanana.com/img/ico/ModCategory/6b0c84f1becf8.png'
+    'Eldreda'    = 'https://images.gamebanana.com/img/ico/ModCategory/6b0c8458e5825.png'
+    'Lindverne'  = 'https://images.gamebanana.com/img/ico/ModCategory/6b0c84bad5bc5.png'
+    'Robin'      = 'https://images.gamebanana.com/img/ico/ModCategory/6b0c85837acce.png'
+    'Kafka'      = 'https://images.gamebanana.com/img/ico/ModCategory/6b0c85e7061e2.png'
+    'Sigrid'     = 'https://images.gamebanana.com/img/ico/ModCategory/6a68e57e738cd.png'
+    'Dialyn'     = 'https://images.gamebanana.com/img/ico/ModCategory/6927284c29db9.png'
+    'Yidhari'    = 'https://images.gamebanana.com/img/ico/ModCategory/690b8e4d43c77.png'
+}
+
+# 前 5 项（全部 / 角色皮肤 / 界面 / 邦布 / 其他）沿用左侧分区图标
+$script:CatLocalIcons = @{
+    'Character Skins' = 'cat-Character_Skins.gif'
+    'UI'              = 'cat-UI.png'
+    'Bangboo'         = 'cat-Bangboo_Skins.png'
+    'Other'           = 'cat-Other_Misc.png'
+}
+
+# 角色小类 → GameBanana 子分类名（用于精确匹配，避免 Sunbringer 把 Dracaene/Eldreda/Lindverne 也算进来）
+$script:CatSubNames = @{
+    'Anby'       = 'Anby Demara'
+    'Nicole'     = 'Nicole Demara'
+    'Nekomata'   = 'Nekomiya Mana'
+    'Koleda'     = 'Koleda Belobog'
+    'Corin'      = 'Corin Wickes'
+    'Rina'       = 'Alexandrina Sebastiane'
+    'Ellen'      = 'Ellen Joe'
+    'Lycaon'     = 'Von Lycaon'
+    'Lucy'       = 'Luciana de Montefio'
+    'Piper'      = 'Piper Wheel'
+    'Grace'      = 'Grace Howard'
+    'Jane'       = 'Jane Doe'
+    'Qingyi'     = 'Qingyi'
+    'Zhu Yuan'   = 'Zhu Yuan'
+    'Caesar'     = 'Caesar King'
+    'Burnice'    = 'Burnice White'
+    'Yanagi'     = 'Yanagi Tsukishiro'
+    'Harumasa'   = 'Asaba Harumasa'
+    'Miyabi'     = 'Hoshimi Miyabi'
+    'Astra'      = 'Astra Yao'
+    'Evelyn'     = 'Evelyn Chevalier'
+    'Trigger'    = 'Trigger'
+    'Pulchra'    = 'Pulchra Fellini'
+    'Vivian'     = 'Vivian Banshee'
+    'Yixuan'     = 'Yixuan'
+    'Ju Fufu'    = 'Ju Fufu'
+    'Lucia'      = 'Lucia Elowen'
+    'Alice'      = 'Alice Thymefield'
+    'Yuzuha'     = 'Yuzuha Ukinami'
+    'Sunbringer' = 'Sunbringer'
+    'Dracaene'   = 'Dracaene Sunbringer'
+    'Eldreda'    = 'Eldreda Sunbringer'
+    'Lindverne'  = 'Lindverne Sunbringer'
+    'Robin'      = 'Robin'
+    'Kafka'      = 'Kafka'
+    'Sigrid'     = "Sigrid de L'Azur"
+    'Dialyn'     = 'Dialyn'
+    'Yidhari'    = 'Yidhari Murphy'
+}
+
+# 角色小类 → GameBanana 子分类 id（选中角色时直接走服务端过滤，一页 50 条）
+$script:CatSubIds = @{
+    'Anby'       = 30336
+    'Nicole'     = 30346
+    'Nekomata'   = 30345
+    'Koleda'     = 30343
+    'Corin'      = 30340
+    'Rina'       = 30335
+    'Ellen'      = 30341
+    'Lycaon'     = 30309
+    'Lucy'       = 30344
+    'Piper'      = 30347
+    'Grace'      = 30342
+    'Jane'       = 30580
+    'Qingyi'     = 30578
+    'Zhu Yuan'   = 30350
+    'Caesar'     = 32164
+    'Burnice'    = 32531
+    'Yanagi'     = 33018
+    'Harumasa'   = 34036
+    'Miyabi'     = 30579
+    'Astra'      = 34740
+    'Evelyn'     = 35123
+    'Trigger'    = 36133
+    'Pulchra'    = 35673
+    'Vivian'     = 36560
+    'Yixuan'     = 37289
+    'Ju Fufu'    = 37309
+    'Lucia'      = 40361
+    'Alice'      = 38196
+    'Yuzuha'     = 38177
+    'Sunbringer' = 52084
+    'Dracaene'   = 52087
+    'Eldreda'    = 52085
+    'Lindverne'  = 52086
+    'Robin'      = 52088
+    'Kafka'      = 52089
+    'Sigrid'     = 47715
+    'Dialyn'     = 41303
+    'Yidhari'    = 40880
+}
+
+function Get-CharIconFile([string]$key) {
+    if (-not $key) { return '' }
+    $icons = Join-Path $script:AppDir 'icons'
+    if ($script:CharIconUrls.ContainsKey($key)) {
+        $safe = ($key -replace '[^A-Za-z0-9]', '_')
+        return (Join-Path $icons ('char-' + $safe + '.png'))
+    }
+    if ($script:CatLocalIcons.ContainsKey($key)) {
+        $p = Join-Path $icons ([string]$script:CatLocalIcons[$key])
+        if (Test-Path -LiteralPath $p) { return $p }
+    }
+    return ''
+}
+
+function Start-CharIconFetch {
+    if ($script:CharIconPs) { return }
+    $icons = Join-Path $script:AppDir 'icons'
+    if (-not (Test-Path -LiteralPath $icons)) { New-Item -ItemType Directory -Path $icons -Force | Out-Null }
+    $map = @{}
+    foreach ($k in $script:CharIconUrls.Keys) { $map[$k] = $script:CharIconUrls[$k] }
+    try {
+        $ps = [PowerShell]::Create()
+        $null = $ps.AddScript({
+            param($map, $dir, $ua)
+            foreach ($k in $map.Keys) {
+                $out = Join-Path $dir ('char-' + ($k -replace '[^A-Za-z0-9]', '_') + '.png')
+                try { if ((Test-Path -LiteralPath $out) -and (Get-Item -LiteralPath $out).Length -gt 0) { continue } } catch {}
+                try {
+                    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls11
+                    $wc = New-Object System.Net.WebClient
+                    $wc.Headers.Add('User-Agent', $ua)
+                    $wc.DownloadFile([string]$map[$k], $out)
+                } catch {}
+            }
+        }).AddArgument($map).AddArgument($icons).AddArgument($script:UA)
+        $null = $ps.BeginInvoke()
+        $script:CharIconPs = $ps
+        Write-Log '角色头像开始下载'
+    } catch { Write-Log ('角色头像下载启动失败: ' + $_.Exception.Message) }
+}
+
+function Load-RootCategories {
+    if ($script:RootCatsLoaded) { return }
+    $script:RootCatsLoaded = $true
+    $list = $script:RootCatItems
+    if ($null -eq $list) { return }
+    $script:PopulatingCats = $true
+    try {
+        $list.Clear()
+        $script:RootCatNames = @('')
+        $script:RootCatIds = @(0)
+        $script:RootCatIcons = @{}
+        $list.Add('全部 mod') | Out-Null
+        $cats = Invoke-GBWithPump {
+            param($ua)
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls11
+            $u = 'https://gamebanana.com/apiv11/Game/19567/ProfilePage'
+            try { return Invoke-RestMethod -Uri $u -UserAgent $ua -TimeoutSec 12 -ErrorAction Stop } catch {}
+            try {
+                $wc = New-Object System.Net.WebClient
+                $wc.Headers.Add('User-Agent', $ua)
+                return ($wc.DownloadString($u) | ConvertFrom-Json)
+            } catch {}
+            return $null
+        } @{ ua = $script:UA } 30
+        $added = 0
+        if ($cats -and $cats._aModRootCategories) {
+            foreach ($c in $cats._aModRootCategories) {
+                $cn = [string]$c._sName
+                $label = Get-RootCatLabel $cn
+                # 分类栏跟着 GameBanana 的根分类走：角色皮肤 / 邦布皮肤 / 用户界面 / 其他杂项 全都在
+                $n = [int]$c._nItemCount
+                $disp = if ($n -ge 1000) { ('{0} ({1}k)' -f $label, [math]::Round($n / 1000, 1)) } else { ('{0} ({1})' -f $label, $n) }
+                $list.Add($disp) | Out-Null
+                $script:RootCatNames += $cn
+                $script:RootCatIds += [int]$c._idRow
+                $ip = Get-RootCatIconPath $cn ([string]$c._sIconUrl)
+                if ($ip) { $script:RootCatIcons[$cn] = $ip }
+                $added++
+            }
+        }
+        if ($added -eq 0) {
+            foreach ($cn in @('Character Skins', 'Bangboo Skins', 'UI', 'Other/Misc')) {
+                $list.Add((Get-RootCatLabel $cn)) | Out-Null
+                $script:RootCatNames += $cn
+                $script:RootCatIds += 0
+            }
+        }
+        Write-Log ('分区加载: ' + ($list.Count - 1) + ' 个分类')
+    } catch {
+        Write-Log ('分区加载失败: ' + $_.Exception.Message)
+    } finally {
+        Select-RootCat 0
+        $script:PopulatingCats = $false
+    }
+}
+
+function Test-RecordIsR18($r) {
+    if ($r._bHasContentRatings) { return $true }
+    $v = [string]$r._sInitialVisibility
+    if ($v -eq 'hide' -or $v -eq 'warn') { return $true }
+    return $false
+}
+
+function Apply-BrowseFilters($records) {
+    $out = @($records)
+    $cat = Get-ComboValue $script:CatBox $script:CatValues
+    $search = ''
+    if ($script:SearchBox) { $search = $script:SearchBox.Text.Trim() }
+    if ($cat -and $cat -ne '*') {
+        $pat = [regex]::Escape($cat)
+        $subName = ''
+        if ($script:CatSubNames -and $script:CatSubNames.ContainsKey($cat)) { $subName = [string]$script:CatSubNames[$cat] }
+        $out = @($out | Where-Object {
+            $sub = ''; $root = ''; $nm = [string]$_._sName
+            if ($_._aSubCategory) { $sub = [string]$_._aSubCategory._sName }
+            if ($_._aRootCategory) { $root = [string]$_._aRootCategory._sName }
+            # 已知角色：只认它自己的子分类（Sunbringer ≠ Dracaene/Eldreda/Lindverne）
+            if ($subName -and $sub) { return ($sub -eq $subName) }
+            ($nm -match $pat) -or ($sub -match $pat) -or ($root -match $pat)
+        })
+    }
+    if ($search) {
+        $pat = [regex]::Escape($search)
+        $out = @($out | Where-Object {
+            $author = ''
+            if ($_._aSubmitter) { $author = [string]$_._aSubmitter._sName }
+            (([string]$_._sName + ' ' + $author) -match $pat)
+        })
+    }
+    # mod 分区过滤（左侧栏选择根分类）
+    if ($script:RootCatFilter) {
+        $rootF = $script:RootCatFilter
+        $out = @($out | Where-Object {
+            $rn = ''
+            if ($_._aRootCategory -and $_._aRootCategory._sName) { $rn = [string]$_._aRootCategory._sName }
+            ($rn -eq $rootF)
+        })
+    }
+    # 年龄分级过滤：all=全部 / sfw=仅全年龄 / r18=仅成人内容
+    $r18 = Get-R18FilterValue
+    if (-not $r18) { $r18 = 'all' }
+    if ($r18 -eq 'sfw') {
+        $out = @($out | Where-Object { -not (Test-RecordIsR18 $_) })
+    } elseif ($r18 -eq 'r18') {
+        $out = @($out | Where-Object { Test-RecordIsR18 $_ })
+    }
+    return $out
+}
+
+function Clear-BrowseCards {
+    foreach ($c in $script:BrowseCards) {
+        if ($c.Tag -and $c.Tag.KeepImage) { try { $c.Tag.KeepImage.Dispose() } catch {} }
+        try { $c.Dispose() } catch {}
+    }
+    $script:BrowseCards = @()
+    $script:BrowseHeaders = @()
+    $script:BrowseFlow.Controls.Clear()
+    Set-PageDirty 0
+}
+
+# 分区标题（按根分类划分区域）：宽度跟随列表实际宽度，窗口拉大/缩小时同步
+# 注意：改宽度会触发布局 → 可能再次引发 ClientSizeChanged，必须做阈值+重入保护，否则会死循环
+function Update-BrowseHeaderWidths {
+    if (-not $script:BrowseFlow -or $script:HeaderSyncing) { return }
+    $w = [Math]::Max((Z 200), $script:BrowseFlow.ClientSize.Width - (Z 40))
+    $script:HeaderSyncing = $true
+    try {
+        foreach ($h in @($script:BrowseHeaders)) {
+            if ($h -and -not $h.IsDisposed -and [Math]::Abs($h.Width - $w) -gt (Z 24)) { $h.Width = $w }
+        }
+    } finally { $script:HeaderSyncing = $false }
+}
+
+function Add-BrowseHeader([string]$text) {
+    $disp = Get-RootCatLabel $text
+    if ($disp -eq $text -and $text -notmatch '[\u4e00-\u9fa5]') { $disp = $text.ToUpper() }
+    $lbl = $null
+    if ('ZzzSectionHeader' -as [type]) {
+        $lbl = New-Object ZzzSectionHeader
+        $lbl.Accent = $script:C_ACCENT
+        $lbl.Ink = $script:C_INK
+        $lbl.LineColor = $script:C_LINE
+        $lbl.BackColor = $script:C_BG
+        $lbl.Height = 30
+        $lbl.Text = $disp
+    } else {
+        $lbl = New-Object System.Windows.Forms.Label
+        $lbl.Text = '▰ ' + $text
+        $lbl.Font = New-ZzzFont (11) -Heavy
+        $lbl.ForeColor = $script:C_ACCENT
+        $lbl.Height = 30
+    }
+    $lbl.AutoSize = $false
+    $baseHeaderW = [Math]::Max(200, [int](($script:BrowseFlow.ClientSize.Width - (Z 68)) / $script:UiScale))
+    $lbl.Width = $baseHeaderW
+    $lbl.Margin = New-Object System.Windows.Forms.Padding(6, 12, 6, 4)
+    if ([Math]::Abs($script:UiScale - 1.0) -gt 0.001) {
+        $lbl.Scale([float]$script:UiScale)
+        Scale-ControlFontTree $lbl ([float]$script:UiScale)
+    }
+    $lbl.Margin = New-Object System.Windows.Forms.Padding((Z 6), (Z 12), (Z 6), (Z 4))
+    $lbl.Tag = 'browseheader'
+    $script:BrowseHeaders += $lbl
+    $script:BrowseFlow.Controls.Add($lbl)
+}
+
+function Start-BrowseImageLoad([int]$gen) {
+    $iconsDir = Join-Path $script:AppDir 'icons'
+    if (-not (Test-Path -LiteralPath $iconsDir)) { New-Item -ItemType Directory -Path $iconsDir -Force | Out-Null }
+    $script:IconsDir = $iconsDir
+    if (-not $script:ImgTimer) {
+        # 缩略图走排队定时器：每拍只下载 1 张（命中缓存可多张），50 张卡也不会卡界面
+        $script:ImgTimer = New-Object System.Windows.Forms.Timer
+        $script:ImgTimer.Interval = 60
+        $script:ImgTimer.Add_Tick({
+            if (-not $script:ImgQueue -or @($script:ImgQueue).Count -eq 0) { $script:ImgTimer.Stop(); return }
+            $dl = 0
+            $n = 0
+            while (@($script:ImgQueue).Count -gt 0 -and $n -lt 12 -and $dl -lt 1) {
+                $job = @($script:ImgQueue)[0]
+                $script:ImgQueue = @(@($script:ImgQueue) | Select-Object -Skip 1)
+                $n++
+                if (-not $job) { continue }
+                if ($job.Gen -ne $script:BrowseGen) { continue }
+                $card = $job.Card
+                $info = $job.Info
+                if (-not $card -or -not $info) { continue }
+                if ($info.KeepImage) { continue }
+                try {
+                    $cache = Join-Path $script:IconsDir ('browse-' + $info.Id + '.jpg')
+                    if (-not (Test-Path -LiteralPath $cache)) {
+                        if (-not (Save-GBFile ([string]$info.PreviewUrl) $cache 8)) { continue }
+                        $dl++
+                    }
+                    if (Test-Path -LiteralPath $cache) {
+                        $pic = $card.Controls['pic']
+                        $tw = 246; $th = 140
+                        if ($pic -and $pic.Width -gt 8 -and $pic.Height -gt 8) { $tw = [int]$pic.Width; $th = [int]$pic.Height }
+                        # 先按显示尺寸缩好再交给 PictureBox：直接塞原图进去，
+                        # 等于每次重画都做一遍高质量缩放，这是上下翻列表时最贵的一步
+                        $img = $null
+                        try {
+                            $src = [System.Drawing.Image]::FromFile($cache)
+                            try {
+                                $sc = [Math]::Min(($tw / $src.Width), ($th / $src.Height))
+                                $dw = [Math]::Max(1, [int][Math]::Round($src.Width * $sc))
+                                $dh = [Math]::Max(1, [int][Math]::Round($src.Height * $sc))
+                                $bmp = New-Object System.Drawing.Bitmap($tw, $th)
+                                $g2 = [System.Drawing.Graphics]::FromImage($bmp)
+                                $g2.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+                                $g2.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+                                $g2.Clear([System.Drawing.Color]::FromArgb(10, 10, 12))
+                                $g2.DrawImage($src, [int](($tw - $dw) / 2), [int](($th - $dh) / 2), $dw, $dh)
+                                $g2.Dispose()
+                                $img = $bmp
+                            } finally { $src.Dispose() }
+                        } catch { $img = $null }
+                        if ($img) {
+                            $info.KeepImage = $img
+                            if ($pic) { $pic.Image = $img }
+                        }
+                    }
+                } catch {}
+            }
+        })
+    }
+    $script:ImgQueue = @()
+    foreach ($card in $script:BrowseCards) {
+        $info = $card.Tag
+        if (-not $info -or -not $info.PreviewUrl) { continue }
+        if ($info.KeepImage) { continue }
+        $script:ImgQueue += @{ Card = $card; Info = $info; Gen = $gen }
+    }
+    if (@($script:ImgQueue).Count -gt 0 -and -not $script:ImgTimer.Enabled) { $script:ImgTimer.Start() }
+}
+
+function Add-BrowseCard($r) {
+    $id = [int]$r._idRow
+    $name = [string]$r._sName
+    $author = ''
+    if ($r._aSubmitter -and $r._aSubmitter._sName) { $author = [string]$r._aSubmitter._sName }
+    $sub = ''
+    if ($r._aSubCategory -and $r._aSubCategory._sName) { $sub = [string]$r._aSubCategory._sName }
+    $root = ''
+    if ($r._aRootCategory -and $r._aRootCategory._sName) { $root = [string]$r._aRootCategory._sName }
+    $likes = 0
+    if ($null -ne $r._nLikeCount) { $likes = [int]$r._nLikeCount }
+    $views = $null
+    if ($null -ne $r._nViewCount) { $views = [int]$r._nViewCount }
+    $viewsTxt = if ($null -ne $views) { [string](Format-Count $views) } else { '—' }
+    $date = Format-UnixDate $(if ($r._tsDateUpdated) { $r._tsDateUpdated } else { $r._tsDateAdded })
+    $obsolete = [bool]$r._bIsObsolete
+    $nsfw = Test-RecordIsR18 $r
+    $imgUrl = Get-GBImageUrl $r
+    $installed = Test-ModFolderInstalled $id
+    $pageUrl = [string]$r._sProfileUrl
+
+    $cw = 262; $ch = 306
+    $card = $null
+    if ('ZzzCard' -as [type]) { $card = New-Object ZzzCard }
+    if (-not $card) { $card = New-Object System.Windows.Forms.Panel }
+    $card.Width = $cw; $card.Height = $ch
+    $card.BackColor = $script:C_PANEL
+    $card.Margin = New-Object System.Windows.Forms.Padding(8)
+    $card.Tag = @{ Id = $id; Name = $name; Url = $pageUrl; PreviewUrl = $imgUrl; KeepImage = $null; Installed = $installed }
+
+    if ('ZzzImageBox' -as [type]) {
+        $pic = New-Object ZzzImageBox
+    } else {
+        $pic = New-Object System.Windows.Forms.PictureBox
+        $pic.SizeMode = [System.Windows.Forms.PictureBoxSizeMode]::Zoom
+    }
+    $pic.Name = 'pic'
+    $pic.SetBounds(12, 12, $cw - 24, 132)
+    $pic.BackColor = $script:C_BG
+    $pic.Tag = $card.Tag
+    $card.Controls.Add($pic)
+
+    # 已安装标记（左上角，压在预览图上）
+    $lblInst = $null
+    if ($installed) {
+        $lblInst = New-Object System.Windows.Forms.Label
+        $lblInst.Text = '✓ 已安装'
+        $lblInst.AutoSize = $false
+        # 角标要缩进到缩略图圆角里面，否则方角会压在卡片的圆弧上，看着像被切了一刀
+        $lblInst.Size = New-Object System.Drawing.Size(74, 21)
+        $lblInst.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
+        $lblInst.Left = 22; $lblInst.Top = 20
+        $lblInst.Font = New-ZzzFont (8.5) -Heavy
+        $lblInst.ForeColor = $script:C_ACCENT
+        $lblInst.BackColor = [System.Drawing.Color]::FromArgb(13, 14, 17)
+        $lblInst.Padding = New-Object System.Windows.Forms.Padding(0)
+        try {
+            $gpI = [ZzzButton]::RoundRect((New-Object System.Drawing.Rectangle(0, 0, 74, 21)), 5)
+            $lblInst.Region = New-Object System.Drawing.Region($gpI)
+        } catch {}
+        $lblInst.Tag = $card.Tag
+        $card.Controls.Add($lblInst)
+        $lblInst.BringToFront()
+    }
+
+    # 18+ 红色角标（右上角）
+    $lblR18 = $null
+    if ($nsfw) {
+        $lblR18 = New-Object System.Windows.Forms.Label
+        $lblR18.Text = '18+'
+        $lblR18.AutoSize = $false
+        $lblR18.Size = New-Object System.Drawing.Size(38, 21)
+        $lblR18.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
+        $lblR18.Font = New-ZzzFont (9) -Heavy
+        $lblR18.ForeColor = [System.Drawing.Color]::White
+        $lblR18.BackColor = [System.Drawing.Color]::FromArgb(205, 40, 40)
+        $lblR18.Padding = New-Object System.Windows.Forms.Padding(0)
+        try {
+            $gpR = [ZzzButton]::RoundRect((New-Object System.Drawing.Rectangle(0, 0, 38, 21)), 5)
+            $lblR18.Region = New-Object System.Drawing.Region($gpR)
+        } catch {}
+        $lblR18.Left = $cw - 60; $lblR18.Top = 20
+        $lblR18.Tag = $card.Tag
+        $card.Controls.Add($lblR18)
+        $lblR18.BringToFront()
+    }
+
+    # 卡片文案汉化：分类行给中文根分类 + 中文角色名（没有对照就保留英文原名），
+    # 作者行把 "by" 换成「作者」，统计行把图标换成「下载 / 浏览」这种看得懂的字
+    $cnRoot = ''
+    if ($root) { $cnRoot = [string](Get-RootCatLabel $root) }
+    $cnChar = Get-CharCn $sub
+    $subShow = if ($cnChar) { $cnChar } else { $sub }
+    $catText = ''
+    if ($subShow -and $cnRoot -and $cnRoot -ne $subShow) { $catText = $cnRoot + ' · ' + $subShow }
+    elseif ($subShow) { $catText = $subShow }
+    elseif ($cnRoot) { $catText = $cnRoot }
+    if ($obsolete) { $catText = $catText + '  ⚠ 已失效' }
+
+    # 排行榜模式下会带上真实下载量（⬇），普通列表还是点赞/浏览/更新日期
+    $dlc = $null
+    if ($r.PSObject.Properties['_zzzDownloads']) { $dlc = $r._zzzDownloads }
+    if ($dlc -ne $null) {
+        $metaText = ('下载 {0}   ·   ♥ {1}   ·   浏览 {2}' -f (Format-Count $dlc), (Format-Count $likes), $viewsTxt)
+    } else {
+        $metaText = ('♥ {0}   ·   浏览 {1}   ·   {2}' -f (Format-Count $likes), $viewsTxt, $date)
+    }
+
+    # 四行字交给 ZzzCard 自己画：每张卡少 4 个 Label 子窗口，
+    # 50 张卡就是 200 个 HWND 的绘制开销，翻列表/切页时省下的全是这个
+    $lblCat = $null; $lblName = $null; $lblAuthor = $null; $lblMeta = $null
+    $selfDraw = $false
+    if (('ZzzCard' -as [type]) -and ($card -is [ZzzCard])) {
+        if (-not $script:CardFontCat) {
+            $script:CardFontCat = New-ZzzFont (8.5)
+            $script:CardFontName = New-ZzzFont (9.5) -Heavy
+        }
+        $card.CatText = $catText
+        $card.NameText = $name
+        $card.AuthorText = '作者 ' + $author
+        $card.MetaText = $metaText
+        $card.CatFont = $script:CardFontCat
+        $card.NameFont = $script:CardFontName
+        $card.AuthorFont = $script:CardFontCat
+        $card.MetaFont = $script:CardFontCat
+        $card.CatColor = if ($obsolete) { [System.Drawing.Color]::FromArgb(255, 96, 96) } else { $script:C_ACCENT }
+        $card.NameColor = if ($obsolete) { [System.Drawing.Color]::FromArgb(255, 100, 100) } else { $script:C_FG }
+        $card.AuthorColor = $script:C_DIM
+        $card.MetaColor = $script:C_DIM
+        $selfDraw = $true
+    }
+
+    if (-not $selfDraw) {
+        $lblCat = New-Object System.Windows.Forms.Label
+        $lblCat.SetBounds(12, 158, $cw - 24, 18)
+        $lblCat.AutoSize = $false
+        $lblCat.AutoEllipsis = $true
+        $lblCat.Text = $catText
+        $lblCat.ForeColor = if ($obsolete) { [System.Drawing.Color]::FromArgb(255, 96, 96) } else { $script:C_ACCENT }
+        $lblCat.Font = New-ZzzFont (8.5)
+        $lblCat.Tag = $card.Tag
+        $card.Controls.Add($lblCat)
+
+        $lblName = New-Object System.Windows.Forms.Label
+        $lblName.SetBounds(12, 178, $cw - 24, 40)
+        $lblName.AutoSize = $false
+        $lblName.AutoEllipsis = $true
+        $lblName.Text = $name
+        $lblName.Font = New-ZzzFont (9.5) -Heavy
+        $lblName.ForeColor = if ($obsolete) { [System.Drawing.Color]::FromArgb(255, 100, 100) } else { $script:C_FG }
+        $lblName.Tag = $card.Tag
+        $card.Controls.Add($lblName)
+
+        $lblAuthor = New-Object System.Windows.Forms.Label
+        $lblAuthor.SetBounds(12, 222, $cw - 24, 18)
+        $lblAuthor.AutoSize = $false
+        $lblAuthor.AutoEllipsis = $true
+        $lblAuthor.Text = '作者 ' + $author
+        $lblAuthor.ForeColor = $script:C_DIM
+        $lblAuthor.Font = New-ZzzFont (8.5)
+        $lblAuthor.Tag = $card.Tag
+        $card.Controls.Add($lblAuthor)
+
+        $lblMeta = New-Object System.Windows.Forms.Label
+        $lblMeta.SetBounds(12, 242, $cw - 24, 18)
+        $lblMeta.AutoSize = $false
+        $lblMeta.AutoEllipsis = $true
+        $lblMeta.Text = $metaText
+        $lblMeta.ForeColor = $script:C_DIM
+        $lblMeta.Font = New-ZzzFont (8.5)
+        $lblMeta.Tag = $card.Tag
+        $card.Controls.Add($lblMeta)
+    }
+
+    $btnDl = New-FlatButton $(if ($installed) { '✓ 已安装' } else { '下载并安装' }) 146
+    $btnDl.Left = 12; $btnDl.Top = 266
+    $btnDl.Tag = $card.Tag
+    if ($installed) { $btnDl.Enabled = $false }
+
+    $btnPage = New-FlatButton '打开页面' 86
+    $btnPage.Left = 164; $btnPage.Top = 266
+    $btnPage.Tag = $card.Tag
+
+    $card.Controls.Add($btnDl)
+    $card.Controls.Add($btnPage)
+    if ([Math]::Abs($script:UiScale - 1.0) -gt 0.001) {
+        $card.Scale([float]$script:UiScale)
+        Scale-ControlFontTree $card ([float]$script:UiScale)
+    }
+    $card.Margin = New-Object System.Windows.Forms.Padding((Z 8))
+    $script:BrowseFlow.Controls.Add($card)
+    $script:BrowseCards += $card
+
+    $openPage = { $t = $this.Tag; if ($t -and $t.Url) { Start-Process ([string]$t.Url) } }
+    $pic.Add_DoubleClick($openPage)
+    $card.Add_DoubleClick($openPage)
+    if ($lblName) { $lblName.Add_DoubleClick($openPage) }
+    if ($lblAuthor) { $lblAuthor.Add_DoubleClick($openPage) }
+    if ($lblMeta) { $lblMeta.Add_DoubleClick($openPage) }
+    if ($lblCat) { $lblCat.Add_DoubleClick($openPage) }
+    if ($lblR18) { $lblR18.Add_DoubleClick($openPage) }
+    if ($lblInst) { $lblInst.Add_DoubleClick($openPage) }
+    $btnPage.Add_Click($openPage)
+    $btnDl.Add_Click({
+        $t = $this.Tag
+        if (-not $t) { return }
+        try {
+            $ok = Install-FromGameBanana ([string]$t.Id) -Auto
+            if ($ok) { $this.Text = '✓ 已安装'; $this.Enabled = $false }
+        } catch { Show-InfoBox ('下载失败：' + $_.Exception.Message) '错误' 'Error' }
+    })
+}
+
+function Format-Count($n) {
+    $v = [double]$n
+    if ($v -ge 1000000) { return ('{0:0.#}M' -f ($v / 1000000)) }
+    if ($v -ge 10000) { return ('{0:0}k' -f ($v / 1000)) }
+    if ($v -ge 1000) { return ('{0:0.#}k' -f ($v / 1000)) }
+    return [string][int]$v
+}
+
+# ---------------------------- 排行榜（下载量 / 点赞） ----------------------------
+# GameBanana 的 Subfeed 接口只支持 default / new 两种排序，下载量也不在列表里。
+# 所以排行榜 = 抓若干页候选 → 批量补下载量 → 本地按指标排序。
+function Get-GBStatsBatch([string[]]$ids, [int]$maxSeconds = 30) {
+    if (-not $script:StatCache) { $script:StatCache = @{} }
+    $need = @($ids | Where-Object { $_ } | Select-Object -Unique | Where-Object { -not $script:StatCache.ContainsKey($_) })
+    if ($need.Count -eq 0) { return }
+    $workers = [Math]::Min(6, $need.Count)
+    $chunks = @{}
+    for ($i = 0; $i -lt $need.Count; $i++) {
+        $k = $i % $workers
+        if (-not $chunks.ContainsKey($k)) { $chunks[$k] = New-Object System.Collections.ArrayList }
+        $null = $chunks[$k].Add($need[$i])
+    }
+    $jobs = @()
+    foreach ($k in @($chunks.Keys)) {
+        $ps = [powershell]::Create()
+        $null = $ps.AddScript({
+            param($ids, $ua)
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls11
+            $res = @{}
+            foreach ($id in $ids) {
+                try {
+                    $p = Invoke-RestMethod -Uri ('https://gamebanana.com/apiv11/Mod/{0}/ProfilePage' -f $id) -UserAgent $ua -TimeoutSec 12 -ErrorAction Stop
+                    $res[[string]$id] = @{ dl = [int]$p._nDownloadCount; like = [int]$p._nLikeCount }
+                } catch { $res[[string]$id] = $null }
+            }
+            return $res
+        }).AddParameters(@{ ids = @($chunks[$k]); ua = $script:UA })
+        $jobs += @{ ps = $ps; h = $ps.BeginInvoke() }
+    }
+    $t0 = Get-Date
+    while ($true) {
+        $allDone = $true
+        foreach ($j in $jobs) { if (-not $j.h.IsCompleted) { $allDone = $false; break } }
+        if ($allDone) { break }
+        if (((Get-Date) - $t0).TotalSeconds -gt $maxSeconds) { break }
+        [System.Windows.Forms.Application]::DoEvents()
+        Start-Sleep -Milliseconds 60
+    }
+    foreach ($j in $jobs) {
+        try {
+            $out = $j.ps.EndInvoke($j.h)
+            foreach ($o in @($out)) {
+                if ($o -is [hashtable]) {
+                    foreach ($kk in @($o.Keys)) { $script:StatCache[[string]$kk] = $o[$kk] }
+                }
+            }
+        } catch { Write-Log ('下载量统计失败: ' + $_.Exception.Message) }
+        try { $j.ps.Dispose() } catch {}
+    }
+}
+
+function Get-RankMetric($r, [string]$sort) {
+    $id = [string]$r._idRow
+    if ($sort -eq 'dl') {
+        if ($script:StatCache -and $script:StatCache.ContainsKey($id) -and $script:StatCache[$id]) { return [int]$script:StatCache[$id].dl }
+        return 0
+    }
+    return [int]$r._nLikeCount
+}
+
+# 并发抓多页 Subfeed（4 个 worker），用来一次凑满 50 个，避免串行等 8 次
+function Get-GBFeedBatch([int[]]$pages, [string]$sortKey, [string]$searchText, [int]$workers = 4, [int]$maxSeconds = 25) {
+    $res = @{}
+    if (-not $pages -or $pages.Count -eq 0) { return $res }
+    $w = [Math]::Max(1, [Math]::Min($workers, $pages.Count))
+    $chunks = @{}
+    for ($i = 0; $i -lt $pages.Count; $i++) {
+        $k = $i % $w
+        if (-not $chunks.ContainsKey($k)) { $chunks[$k] = New-Object System.Collections.ArrayList }
+        $null = $chunks[$k].Add([int]$pages[$i])
+    }
+    $jobs = @()
+    foreach ($k in @($chunks.Keys)) {
+        $ps = [powershell]::Create()
+        $null = $ps.AddScript({
+            param($pgList, $sortKey, $searchText, $ua)
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls11
+            $out = @{}
+            foreach ($pg in $pgList) {
+                $qs = '_nPage={0}&_sSort={1}' -f [int]$pg, $sortKey
+                if ($searchText) { $qs += '&_sName=' + [uri]::EscapeDataString($searchText) }
+                $u = 'https://gamebanana.com/apiv11/Game/19567/Subfeed?' + $qs
+                $out[[int]$pg] = $null
+                try { $out[[int]$pg] = Invoke-RestMethod -Uri $u -UserAgent $ua -TimeoutSec 14 -ErrorAction Stop }
+                catch {
+                    try {
+                        $wc = New-Object System.Net.WebClient
+                        $wc.Headers.Add('User-Agent', $ua)
+                        $out[[int]$pg] = ($wc.DownloadString($u) | ConvertFrom-Json)
+                    } catch { $out[[int]$pg] = $null }
+                }
+            }
+            return $out
+        }).AddParameters(@{ pgList = @($chunks[$k]); sortKey = $sortKey; searchText = $searchText; ua = $script:UA })
+        $jobs += @{ ps = $ps; h = $ps.BeginInvoke() }
+    }
+    $t0 = Get-Date
+    while ($true) {
+        $allDone = $true
+        foreach ($j in $jobs) { if (-not $j.h.IsCompleted) { $allDone = $false; break } }
+        if ($allDone) { break }
+        if (((Get-Date) - $t0).TotalSeconds -gt $maxSeconds) { break }
+        [System.Windows.Forms.Application]::DoEvents()
+        Start-Sleep -Milliseconds 50
+    }
+    foreach ($j in $jobs) {
+        try {
+            foreach ($o in @($j.ps.EndInvoke($j.h))) {
+                if ($o -is [hashtable]) {
+                    foreach ($kk in @($o.Keys)) { $res[[int]$kk] = $o[$kk] }
+                }
+            }
+        } catch { Write-Log ('批量抓页失败: ' + $_.Exception.Message) }
+        try { $j.ps.Dispose() } catch {}
+    }
+    return $res
+}
+
+# 抓一页 Subfeed（后台线程 + 消息泵，界面不假死）
+function Get-GBFeedPumped([int]$page, [string]$sortKey, [string]$searchText, [int]$timeoutSec = 40) {
+    return Invoke-GBWithPump {
+        param($page, $sortKey, $searchText, $ua)
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls11
+        $qs = '_nPage={0}&_sSort={1}' -f $page, $sortKey
+        if ($searchText) { $qs += '&_sName=' + [uri]::EscapeDataString($searchText) }
+        $u = 'https://gamebanana.com/apiv11/Game/19567/Subfeed?' + $qs
+        try { return Invoke-RestMethod -Uri $u -UserAgent $ua -TimeoutSec 15 -ErrorAction Stop } catch {}
+        try {
+            $wc = New-Object System.Net.WebClient
+            $wc.Headers.Add('User-Agent', $ua)
+            return ($wc.DownloadString($u) | ConvertFrom-Json)
+        } catch {}
+        $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+        if (-not (Test-Path -LiteralPath $curl)) { $curl = 'curl.exe' }
+        $tmp = Join-Path (Get-WorkTempDir) ('gbcurl_' + [guid]::NewGuid().ToString('N') + '.json')
+        try {
+            $null = Start-Process -FilePath $curl -ArgumentList '-s', '-L', '--max-time', '15', '-A', $ua, '-o', ('"{0}"' -f $tmp), ('"{0}"' -f $u) -Wait -WindowStyle Hidden -ErrorAction Stop
+            if ((Test-Path -LiteralPath $tmp) -and (Get-Item -LiteralPath $tmp).Length -gt 0) {
+                $j = [IO.File]::ReadAllText($tmp)
+                Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+                if ($j) { return ($j | ConvertFrom-Json) }
+            }
+        } catch {}
+        throw '网络请求全部失败'
+    } @{ page = $page; sortKey = $sortKey; searchText = $searchText; ua = $script:UA } $timeoutSec
+}
+
+# 按"根分区（Category）"取模组列表：Subfeed 不支持按分区过滤，Mod/Index 支持，且能一次 50 条
+function Get-GBIndexPumped([int]$page, [int]$catId, [int]$perPage = 50) {
+    return Invoke-GBWithPump {
+        param($page, $catId, $perPage, $ua)
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls11
+        $u = ('https://gamebanana.com/apiv11/Mod/Index?_nPage={0}&_nPerpage={1}&_aFilters%5BGeneric_Category%5D={2}' -f $page, $perPage, $catId)
+        try { return Invoke-RestMethod -Uri $u -UserAgent $ua -TimeoutSec 15 -ErrorAction Stop } catch {}
+        try {
+            $wc = New-Object System.Net.WebClient
+            $wc.Headers.Add('User-Agent', $ua)
+            return ($wc.DownloadString($u) | ConvertFrom-Json)
+        } catch {}
+        $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+        if (-not (Test-Path -LiteralPath $curl)) { $curl = 'curl.exe' }
+        $tmp = Join-Path (Get-WorkTempDir) ('gbcurl_' + [guid]::NewGuid().ToString('N') + '.json')
+        try {
+            $null = Start-Process -FilePath $curl -ArgumentList '-s', '-L', '--max-time', '15', '-A', $ua, '-o', ('"{0}"' -f $tmp), ('"{0}"' -f $u) -Wait -WindowStyle Hidden -ErrorAction Stop
+            if ((Test-Path -LiteralPath $tmp) -and (Get-Item -LiteralPath $tmp).Length -gt 0) {
+                $j = [IO.File]::ReadAllText($tmp)
+                Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+                if ($j) { return ($j | ConvertFrom-Json) }
+            }
+        } catch {}
+        throw '网络请求全部失败'
+    } @{ page = $page; catId = $catId; perPage = $perPage; ua = $script:UA } 40
+}
+
+function Load-RankBrowse([string]$sort, [string]$search, [bool]$reset) {    if (-not $script:StatCache) { $script:StatCache = @{} }
+    $key = $sort + '|' + $search + '|' + (Get-R18FilterValue) + '|' + [string](Get-ComboValue $script:CatBox $script:CatValues) + '|' + [string]$script:RootCatFilter
+    if ($reset -or $key -ne $script:RankKey) {
+        $script:RankKey = $key
+        $script:RankPool = @()
+        $script:RankShown = @{}
+        $script:RankPages = 0
+        Clear-BrowseCards
+        $script:LastBrowseRoot = ''
+        $script:BtnMore.Enabled = $true
+        $script:BtnMore.Text = '加载更多 ↓'
+        $script:BrowseDone = $false
+    }
+
+    $title = if ($sort -eq 'dl') { '总下载排行' } else { '最受喜爱' }
+    $want = $script:RankShown.Count + 50
+
+    # 池子不够就一次多抓 3 页候选
+    $round = 0
+    while (@($script:RankPool).Count -lt $want -and $round -lt 3) {
+        $round++
+        $p0 = $script:RankPages + 1
+        $nPages = if ($script:RankPages -eq 0) { 4 } else { 3 }
+        $script:BrowseStatus.Text = ('正在抓取候选（第 {0} 页起）…' -f $p0)
+        $got = @()
+        for ($pg = $p0; $pg -lt ($p0 + $nPages); $pg++) {
+            $feed = Get-GBFeedPumped $pg 'default' $search 40
+            $script:RankPages = $pg
+            $script:BrowseStatus.Text = ('正在抓取候选（第 {0} 页）…' -f $pg)
+            $recs = @($feed._aRecords | Where-Object { $_._sModelName -eq 'Mod' -and $_._bHasFiles })
+            $pas = @(Apply-BrowseFilters $recs)
+            $got += $pas
+            if ($feed._aMetadata._bIsComplete) { $script:BrowseDone = $true; break }
+        }
+        $have = @{}
+        foreach ($r in $script:RankPool) { $have[[string]$r._idRow] = $true }
+        foreach ($r in $got) {
+            $id = [string]$r._idRow
+            if (-not $have.ContainsKey($id)) { $script:RankPool += $r; $have[$id] = $true }
+        }
+        if ($sort -eq 'dl') {
+            $ids = @($script:RankPool | ForEach-Object { [string]$_._idRow } | Where-Object { -not $script:StatCache.ContainsKey($_) })
+            if ($ids.Count -gt 0) {
+                $script:BrowseStatus.Text = ('正在统计下载量（{0} 个 mod）…' -f $ids.Count)
+                Get-GBStatsBatch $ids
+            }
+        }
+        $script:RankPool = @($script:RankPool | Sort-Object `
+            @{Expression = { Get-RankMetric $_ $sort }; Descending = $true}, `
+            @{Expression = { [int]$_._nLikeCount }; Descending = $true})
+        if ($got.Count -eq 0) { $script:BrowseDone = $true; break }
+    }
+
+    # 只追加还没画过的（保持已显示的排行顺序，不重排整屏）
+    $shownNow = 0
+    $script:BrowseFlow.SuspendLayout()
+    try {
+    foreach ($r in @($script:RankPool)) {
+        if ($script:RankShown.Count -ge $want) { break }
+        $id = [string]$r._idRow
+        if ($script:RankShown.ContainsKey($id)) { continue }
+        if ($sort -eq 'dl' -and $script:StatCache.ContainsKey($id) -and $script:StatCache[$id]) {
+            $r | Add-Member -NotePropertyName _zzzDownloads -NotePropertyValue ([int]$script:StatCache[$id].dl) -Force
+        }
+        Add-BrowseCard $r
+        $script:RankShown[$id] = $true
+        $shownNow++
+    }
+    } finally { $script:BrowseFlow.ResumeLayout($true); $script:BrowseFlow.PerformLayout() }
+
+    $n = $script:RankShown.Count
+    $pool = @($script:RankPool).Count
+    $script:BrowseStatus.Text = ('{0} · 已显示 {1} 个 · 候选池 {2} 个' -f $title, $n, $pool)
+    if ($script:BrowseDone -and $n -ge $pool) { $script:BtnMore.Text = '已到底部'; $script:BtnMore.Enabled = $false }
+    Write-Log ('{0}: 显示 {1} 个 / 池 {2} 个 / 本次新增 {3}' -f $title, $n, $pool, $shownNow)
+}
+
+function Load-BrowsePage([bool]$reset) {
+    # 正在加载时再点筛选：记一个待办，等本次结束后自动按新条件重跑，不丢点击
+    if ($script:BrowseBusy) { $script:BrowsePendingReset = $true; return }
+    $script:BrowseBusy = $true
+    $script:BrowseGen++
+    $gen = $script:BrowseGen
+    try {
+        if ($reset) {
+            Clear-BrowseCards
+            $script:BrowsePage = 1
+            $script:BrowseFeedPage = 1
+            $script:BrowseIndexPage = 1
+            $script:BrowseDone = $false
+            $script:LastBrowseRoot = ''
+            $script:BrowseCarry = @()
+            $script:BtnMore.Enabled = $true
+            $script:BtnMore.Text = '加载更多 ↓'
+        }
+        $sort = Get-ComboValue $script:SortBox $script:SortValues
+        if (-not $sort) { $sort = 'default' }
+        $search = $script:SearchBox.Text.Trim()
+        # 排行榜：接口不支持按下载量/点赞排序，改走"抓候选池 + 本地排序"
+        if ($sort -eq 'dl' -or $sort -eq 'like') {
+            if ($reset) { $script:BrowsePage = 1 }
+            $script:BrowseStatus.Text = '正在整理排行榜…'
+            Load-RankBrowse $sort $search $reset
+            Start-BrowseImageLoad $gen
+            return
+        }
+        $script:BrowseStatus.Text = '正在加载 GameBanana…'
+
+        # 分区过滤：Subfeed 不支持按分区筛，走 Mod/Index（能一次给 50 条）
+        # 角色小类优先（角色皮肤下的子分区），其次是左侧选中的大区分类
+        $catId = 0
+        $catSel = ''
+        if ($script:CatBox) { $catSel = [string](Get-ComboValue $script:CatBox $script:CatValues) }
+        if ($catSel -and $catSel -ne '*' -and $script:CatSubIds -and $script:CatSubIds.ContainsKey($catSel)) {
+            $catId = [int]$script:CatSubIds[$catSel]
+        } elseif ($script:RootCatFilter) {
+            $ci = [array]::IndexOf($script:RootCatNames, $script:RootCatFilter)
+            if ($ci -ge 0 -and $ci -lt $script:RootCatIds.Count) { $catId = [int]$script:RootCatIds[$ci] }
+        }
+
+        $target = 50
+        $records = @($script:BrowseCarry)
+        $script:BrowseCarry = @()
+        $total = -1
+        $round = 0
+        $seen = @{}
+        foreach ($r in $records) { $seen[[string]$r._idRow] = $true }
+        while (@($records).Count -lt $target -and $round -lt 10 -and -not $script:BrowseDone) {
+            $round++
+            $batch = @()
+            if ($catId -gt 0) {
+                # 分区模式：Mod/Index 一页 50 条，最多两页就够
+                $batch = @($script:BrowseIndexPage)
+                $script:BrowseIndexPage++
+                $feeds = @{}
+                $feeds[$batch[0]] = Get-GBIndexPumped $batch[0] $catId 50
+            } else {
+                # 全部模式：Subfeed 固定 15 条/页，直接并发抓 8 页（约 120 条）再筛
+                for ($b = 0; $b -lt 8; $b++) { $batch += ($script:BrowseFeedPage + $b) }
+                $script:BrowseFeedPage += 8
+                $feeds = Get-GBFeedBatch $batch $sort $search
+            }
+            $gotAny = $false
+            foreach ($pgNo in $batch) {
+                if (@($records).Count -ge $target) { break }
+                $feed = $feeds[$pgNo]
+                if (-not $feed) { continue }
+                $gotAny = $true
+                if ($total -lt 0) { $total = [int]$feed._aMetadata._nRecordCount }
+                $raw = @($feed._aRecords)
+                $pageMods = @($raw | Where-Object { $_._sModelName -eq 'Mod' -and $_._bHasFiles })
+                foreach ($r in @(Apply-BrowseFilters $pageMods)) {
+                    $rid = [string]$r._idRow
+                    if ($seen.ContainsKey($rid)) { continue }
+                    $seen[$rid] = $true
+                    $records += $r
+                    if (@($records).Count -ge $target) { break }
+                }
+                if ($feed._aMetadata._bIsComplete -or $raw.Count -eq 0) { $script:BrowseDone = $true; break }
+            }
+            if (-not $gotAny) { $script:BrowseDone = $true; break }
+            if (-not $script:BrowseDone -and @($records).Count -lt $target) {
+                $script:BrowseStatus.Text = ('已载入 {0} 个，继续补齐到 {1}…' -f @($records).Count, $target)
+            }
+        }
+
+        # 单批最多 50 个：多出来的顺延到下一批，不丢
+        if (@($records).Count -gt $target) {
+            $script:BrowseCarry = @($records[$target..(@($records).Count - 1)])
+            $records = @($records[0..($target - 1)])
+        }
+        if ($script:R18CountLabel) {
+            $script:R18CountLabel.Text = ('本页 18+：{0} / {1}' -f @($records | Where-Object { Test-RecordIsR18 $_ }).Count, @($records).Count)
+        }
+
+        # 卡片仍按根分类排在一起（同类挨着），但不再插「邦布皮肤／角色皮肤」这种分区标题：
+        # 分区靠左侧「mod 分区」和顶部「人物名称」这类筛选，界面上不再出现大横条
+        if ($sort -eq 'new') {
+            $records = @($records | Sort-Object @{Expression = { [double]$(if ($_._tsDateAdded) { $_._tsDateAdded } else { 0 }) }; Descending = $true})
+        } else {
+            $records = @($records | Sort-Object @{Expression = { if ($_._aRootCategory -and $_._aRootCategory._sName) { [string]$_._aRootCategory._sName } else { '其他' } }}, @{Expression = { if ($_._aSubCategory -and $_._aSubCategory._sName) { [string]$_._aSubCategory._sName } else { '' } }})
+        }
+        $script:BrowseFlow.SuspendLayout()
+        try {
+            foreach ($r in $records) {
+                Add-BrowseCard $r
+            }
+        } finally { $script:BrowseFlow.ResumeLayout($true); $script:BrowseFlow.PerformLayout() }
+        Write-Log ('浏览加载成功: 本页 ' + @($records).Count + ' 个 mod，共 ' + $total + ' 个 (cat=' + $catId + ' round=' + $round + ')')
+        Set-PageDirty 0
+        $script:BrowseStatus.Text = ('第 {0} 批 · 本页 {1} 个 · 共 {2} 个' -f $script:BrowsePage, @($records).Count, $total)
+        if (@($records).Count -eq 0) { $script:BrowseDone = $true }
+        if ($script:BrowseDone) { $script:BtnMore.Text = '已到底部'; $script:BtnMore.Enabled = $false }
+        $script:BrowsePage++
+        Start-BrowseImageLoad $gen
+        if ($env:ZZZ_PROBE -eq '1' -and -not $script:ProbeDone) {
+            $script:ProbeDone = $true
+            $script:ProbeTimer = New-Object System.Windows.Forms.Timer
+            $script:ProbeTimer.Interval = 7000
+            $script:ProbeTimer.Add_Tick({
+                try { $script:ProbeTimer.Stop() } catch {}
+                try {
+                    $f = $script:BrowseFlow
+                    $oc = $f.Controls.Count
+                    $sw1 = [Diagnostics.Stopwatch]::StartNew()
+                    for ($i = 0; $i -lt 8; $i++) { $f.Invalidate($true); $f.Update() }
+                    $rep = [int]($sw1.ElapsedMilliseconds / 8)
+                    $sw2 = [Diagnostics.Stopwatch]::StartNew()
+                    for ($i = 0; $i -lt 20; $i++) {
+                        $p0 = -$f.AutoScrollPosition.Y
+                        $f.AutoScrollPosition = New-Object System.Drawing.Point(0, ($p0 + 60))
+                        $f.Update()
+                    }
+                    $scr = [int]($sw2.ElapsedMilliseconds / 20)
+                    $pg = $script:PageBrowse
+                    $sw3 = [Diagnostics.Stopwatch]::StartNew()
+                    for ($i = 0; $i -lt 5; $i++) { $pg.Invalidate($true); $pg.Update() }
+                    $pgMs = [int]($sw3.ElapsedMilliseconds / 5)
+                    $sw4 = [Diagnostics.Stopwatch]::StartNew()
+                    for ($i = 0; $i -lt 5; $i++) { $script:AgePanel.Invalidate($true); $script:AgePanel.Update() }
+                    $ageMs = [int]($sw4.ElapsedMilliseconds / 5)
+                    $sw5 = [Diagnostics.Stopwatch]::StartNew()
+                    for ($i = 0; $i -lt 5; $i++) { $script:Form.Invalidate($true); $script:Form.Update() }
+                    $formMs = [int]($sw5.ElapsedMilliseconds / 5)
+                    $sw6 = [Diagnostics.Stopwatch]::StartNew()
+                    for ($i = 0; $i -lt 5; $i++) { $pg.PerformLayout() }
+                    $layMs = [int]($sw6.ElapsedMilliseconds / 5)
+                    $sw7 = [Diagnostics.Stopwatch]::StartNew()
+                    for ($i = 0; $i -lt 5; $i++) { $pg.Invalidate($false); $pg.Update() }
+                    $pgBg = [int]($sw7.ElapsedMilliseconds / 5)
+                    $sw8 = [Diagnostics.Stopwatch]::StartNew()
+                    for ($i = 0; $i -lt 5; $i++) { $f.Invalidate($false); $f.Update() }
+                    $flowBg = [int]($sw8.ElapsedMilliseconds / 5)
+                    $sw9 = [Diagnostics.Stopwatch]::StartNew()
+                    for ($i = 0; $i -lt 5; $i++) { $script:AgePanel.Invalidate($false); $script:AgePanel.Update() }
+                    $ageBg = [int]($sw9.ElapsedMilliseconds / 5)
+                    Write-Perf ('PROBE controls=' + $oc + ' flowRepaint=' + $rep + 'ms scroll60=' + $scr + 'ms pageRepaint=' + $pgMs + 'ms pageBgOnly=' + $pgBg + 'ms agePanel=' + $ageMs + 'ms ageBgOnly=' + $ageBg + 'ms flowBgOnly=' + $flowBg + 'ms formRepaint=' + $formMs + 'ms performLayout=' + $layMs + 'ms')
+                } catch {}
+            })
+            $script:ProbeTimer.Start()
+        }
+    } catch {
+        $script:BrowseStatus.Text = ('加载失败：' + $_.Exception.Message + '（可点「搜索」或切换筛选重试）')
+        Write-Log ('浏览加载失败: ' + $_.Exception.Message + ' @ ' + $_.InvocationInfo.PositionMessage)
+    } finally {
+        $script:BrowseBusy = $false
+        if ($script:BrowsePendingReset) {
+            $script:BrowsePendingReset = $false
+            try { Load-BrowsePage $true } catch { Write-Log ('待办重载失败: ' + $_.Exception.Message) }
+        }
+    }
+}
+
+function Enrich-CatalogIcons {
+    foreach ($c in $script:Catalog) {
+        if (-not $c.modId -or $c.icon) { continue }
+        $rel = 'icons/gb-' + $c.modId + '.jpg'
+        $abs = Join-Path $script:AppDir $rel
+        if (Test-Path -LiteralPath $abs) { $c.icon = $rel; continue }
+        try {
+            $ok = Invoke-GBWithPump {
+                param($id, $ua, $outAbs)
+                [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls11
+                $pu = ('https://gamebanana.com/apiv11/Mod/{0}/ProfilePage' -f $id)
+                $p = $null
+                try { $p = Invoke-RestMethod -Uri $pu -UserAgent $ua -TimeoutSec 12 -ErrorAction Stop } catch {}
+                if (-not $p) {
+                    try {
+                        $wc = New-Object System.Net.WebClient
+                        $wc.Headers.Add('User-Agent', $ua)
+                        $p = ($wc.DownloadString($pu) | ConvertFrom-Json)
+                    } catch {}
+                }
+                if (-not $p) { return $false }
+                $imgs = @($p._aPreviewMedia._aImages)
+                if ($imgs.Count -gt 0) {
+                    $url = [string]$imgs[0]._sBaseUrl + '/' + [string]$imgs[0]._sFile
+                    $got = $false
+                    try { Invoke-WebRequest -Uri $url -OutFile $outAbs -UserAgent $ua -UseBasicParsing -TimeoutSec 20 -ErrorAction Stop; $got = $true } catch {}
+                    if (-not $got) {
+                        try {
+                            $wc2 = New-Object System.Net.WebClient
+                            $wc2.Headers.Add('User-Agent', $ua)
+                            $wc2.DownloadFile($url, $outAbs)
+                            $got = $true
+                        } catch {}
+                    }
+                    return $got
+                }
+                return $false
+            } @{ id = [int]$c.modId; ua = $script:UA; outAbs = $abs } 30
+            if ($ok -and (Test-Path -LiteralPath $abs)) { $c.icon = $rel; Save-Catalog }
+        } catch { Write-Log ('enrich icon fail #' + $c.modId + ': ' + $_.Exception.Message) }
+        [System.Windows.Forms.Application]::DoEvents()
+    }
+    Update-List -NoNotes
+    Start-NotesTimer
+}
+
+# ----------------------------------------------------------------------------
+# 冲突 / 可用性检测（每个 mod 只扫描一次，边扫边泵消息保持界面响应）
+# ----------------------------------------------------------------------------
+# 扫描结果也要落盘：一套几百个 mod 的 Mods 目录第一次扫要二十多秒，
+# 之前只有内存缓存，重启一次等于白扫。键还是"路径+目录修改时间"，
+# 目录没变就直接复用上次的结果，只重扫刚装/刚改的那几个。
+function Get-ScanCacheFile { return (Join-Path $script:AppDir 'scan-cache.json') }
+
+function Read-ScanCacheDisk {
+    if ($null -ne $script:ScanCacheDisk) { return $script:ScanCacheDisk }
+    $m = @{}
+    try {
+        $p = Get-ScanCacheFile
+        if (Test-Path -LiteralPath $p) {
+            $o = Get-Content -LiteralPath $p -Raw -Encoding UTF8 | ConvertFrom-Json
+            foreach ($k in $o.PSObject.Properties) {
+                $st = 0L
+                try { $st = [long]$k.Value.s } catch { $st = 0L }
+                $m[[string]$k.Name] = @{ s = $st; h = @($k.Value.h); c = [int]$k.Value.c; a = [string]$k.Value.a }
+            }
+        }
+    } catch {}
+    $script:ScanCacheDisk = $m
+    return $m
+}
+
+function Save-ScanCacheDisk {
+    if (-not $script:ScanCacheDirty) { return }
+    if ($null -eq $script:ScanCacheDisk) { return }
+    try {
+        $json = $script:ScanCacheDisk | ConvertTo-Json -Depth 6 -Compress
+        [IO.File]::WriteAllText((Get-ScanCacheFile), $json, (New-Object System.Text.UTF8Encoding($false)))
+        $script:ScanCacheDirty = $false
+    } catch {}
+}
+
+function Get-ModScanInfo($dirInfo) {
+    # 缓存：键用"物理路径（去掉 DISABLED 前缀）"，改名不改内容 → 点启用/禁用后无需重扫磁盘
+    if (-not $script:ScanCache) { $script:ScanCache = @{} }
+    $baseKey = (Join-Path $dirInfo.Parent.FullName (Get-BaseName $dirInfo.Name)).ToLowerInvariant()
+    $stamp = 0L
+    try { $stamp = $dirInfo.LastWriteTimeUtc.Ticks } catch {}
+    if ($script:ScanCache.ContainsKey($baseKey)) {
+        $c = $script:ScanCache[$baseKey]
+        if ($c.Stamp -eq $stamp) { return $c.Info }
+    } else {
+        $sd = Read-ScanCacheDisk
+        if ($sd.ContainsKey($baseKey) -and [long]$sd[$baseKey].s -eq $stamp) {
+            $h = @{}
+            foreach ($x in @($sd[$baseKey].h)) { if ($x) { $h[[string]$x] = $true } }
+            $cached = @{ Hashes = $h; ResourceCount = [int]$sd[$baseKey].c; ArchiveName = [string]$sd[$baseKey].a; Texts = @() }
+            $script:ScanCache[$baseKey] = @{ Stamp = $stamp; Info = $cached }
+            return $cached
+        }
+    }
+    $info = @{ Hashes = @{}; ResourceCount = 0; ArchiveName = ''; Texts = @() }
+    # 用 .NET 枚举替代 Get-ChildItem：几千个 .dds 时快一个数量级
+    $files = @()
+    try {
+        $di = New-Object System.IO.DirectoryInfo($dirInfo.FullName)
+        $files = @($di.EnumerateFiles('*', [System.IO.SearchOption]::AllDirectories))
+    } catch {
+        try { $files = @(Get-ChildItem -LiteralPath $dirInfo.FullName -Recurse -File -ErrorAction SilentlyContinue) } catch { $files = @() }
+    }
+    foreach ($f in $files) {
+        $ext = $f.Extension.ToLower()
+        if ($ext -match '^\.(dds|ib|vb|buf|bin|ini|hlsl|mp4|wav|png|json)$') { $info.ResourceCount++ }
+        if ($ext -match '^\.(dds|ib|vb|buf|bin|hlsl|json|ini)$') {
+            if ($f.Name -match '^([0-9a-fA-F]{8,16})([^0-9a-zA-Z]|$)') { $info.Hashes[$Matches[1].ToLower()] = $true }
+        }
+        if ($ext -eq '.ini' -or $ext -eq '.txt') {
+            if ($f.Length -lt 512KB -and $f.Name -notmatch 'readme|说明|help|license' -and $info.Texts.Count -lt 80) {
+                $info.Texts += $f
+            }
+        }
+        if ($f.DirectoryName -eq $dirInfo.FullName -and $ext -match '^\.(zip|rar|7z)$' -and -not $info.ArchiveName) {
+            $info.ArchiveName = $f.Name
+        }
+    }
+    foreach ($t in $info.Texts) {
+        try {
+            $c = Get-Content -LiteralPath $t.FullName -Raw -ErrorAction SilentlyContinue
+            if (-not $c) { continue }
+            foreach ($m in [regex]::Matches($c, '(?m)^[^\r\n;]*[0-9a-fA-F]{12,16}\s*=')) {
+                $h = [regex]::Match($m.Value, '([0-9a-fA-F]{12,16})\s*=')
+                if ($h.Success) { $info.Hashes[$h.Groups[1].Value.ToLower()] = $true }
+            }
+            foreach ($m in [regex]::Matches($c, 'Override[0-9a-fA-F]{8,16}')) {
+                $h = [regex]::Match($m.Value, '([0-9a-fA-F]{8,16})$')
+                if ($h.Success) { $info.Hashes[$h.Groups[1].Value.ToLower()] = $true }
+            }
+        } catch {}
+    }
+    $info.Texts = @()
+    $script:ScanCache[$baseKey] = @{ Stamp = $stamp; Info = $info }
+    try {
+        $sd2 = Read-ScanCacheDisk
+        $sd2[$baseKey] = @{ s = $stamp; h = @($info.Hashes.Keys); c = [int]$info.ResourceCount; a = [string]$info.ArchiveName }
+        $script:ScanCacheDirty = $true
+    } catch {}
+    return $info
+}
+
+function Get-ScanSignature($dirs) {
+    $sig = ''
+    foreach ($d in $dirs) {
+        try { $sig += $d.Name + '|' + $d.LastWriteTimeUtc.Ticks.ToString() + ';' } catch {}
+    }
+    return $sig
+}
+
+function Get-AllModNotes($dirs) {
+    $scan = @{}
+    foreach ($d in $dirs) {
+        $scan[$d.Name] = Get-ModScanInfo $d
+        [System.Windows.Forms.Application]::DoEvents()
+    }
+    $notes = @{}
+    foreach ($name in $scan.Keys) {
+        $s = $scan[$name]
+        if ($s.ResourceCount -eq 0) { $notes[$name] = '不可用：未检测到模组文件（压缩包未解压？）'; continue }
+        if ($s.ArchiveName) { $notes[$name] = '含未解压压缩包：' + $s.ArchiveName }
+    }
+    $hashToMods = @{}
+    $enabledNames = @($scan.Keys | Where-Object { $_ -notmatch '^DISABLED' })
+    foreach ($name in $enabledNames) {
+        foreach ($h in $scan[$name].Hashes.Keys) {
+            if (-not $hashToMods.ContainsKey($h)) { $hashToMods[$h] = @() }
+            $hashToMods[$h] += $name
+        }
+    }
+    $conf = @{}
+    foreach ($h in $hashToMods.Keys) {
+        $mods = @($hashToMods[$h] | Select-Object -Unique)
+        if ($mods.Count -gt 1) {
+            foreach ($m in $mods) {
+                if (-not $conf.ContainsKey($m)) { $conf[$m] = @{} }
+                foreach ($o in $mods) { if ($o -ne $m) { $conf[$m][$o] = $true } }
+            }
+        }
+    }
+    foreach ($m in $conf.Keys) {
+        if (-not $notes.ContainsKey($m)) {
+            $others = @($conf[$m].Keys | Sort-Object)
+            $notes[$m] = ('与 ' + (($others | Select-Object -First 3) -join '、') + ' 资源重叠')
+        }
+    }
+    try { Save-ScanCacheDisk } catch {}
+    return $notes
+}
+
+# ----------------------------------------------------------------------------
+# 压缩包 / 安装
+# ----------------------------------------------------------------------------
+function Expand-ArchiveFile([string]$archive, [string]$dest) {
+    $ext = [IO.Path]::GetExtension($archive).ToLower()
+    $seven = [string]$script:Settings.sevenZip
+    if ($seven -and (Test-Path -LiteralPath $seven)) {
+        $out = & $seven x $archive ("-o" + $dest) -y 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            throw ('7z 解压失败：' + (($out | Select-Object -Last 5) -join ' '))
+        }
+        return
+    }
+    if ($ext -eq '.zip') {
+        [System.IO.Compression.ZipFile]::ExtractToDirectory($archive, $dest)
+        return
+    }
+    throw ('需要 7-Zip 才能解压 {0} 格式（请检查 settings.json 的 sevenZip 路径）' -f $ext)
+}
+
+function Get-ModRoot([string]$dir) {
+    $children = @(Get-ChildItem -LiteralPath $dir -Force)
+    if ($children.Count -eq 1 -and $children[0].PSIsContainer) { return $children[0].FullName }
+    return $dir
+}
+
+function Move-ToBackup([string]$path) {
+    $bak = Join-Path (Get-ModBackupRoot) (Get-Date -Format 'yyyyMMdd_HHmmss')
+    New-Item -ItemType Directory -Path $bak -Force | Out-Null
+    Move-Item -LiteralPath $path -Destination (Join-Path $bak (Split-Path -Leaf $path)) -Force
+    # 顺手清一次过期备份（通常只有几项，开销可忽略）
+    try { $null = Invoke-BackupCleanup } catch { Write-Log ('备份清理异常: ' + $_.Exception.Message) }
+}
+
+function Ensure-DestFolder([string]$name) {
+    $modsDir = $script:Settings.modsPath
+    if (-not (Test-Path -LiteralPath $modsDir)) { New-Item -ItemType Directory -Path $modsDir -Force | Out-Null }
+    $dest = Join-Path $modsDir $name
+    if (-not (Test-Path -LiteralPath $dest)) {
+        # 必须先创建目录：否则压缩包内是散文件时 Copy-Item 会把目标当成文件名
+        New-Item -ItemType Directory -Path $dest -Force | Out-Null
+        return $dest
+    }
+    if ($script:SelfTestMode -or $script:SuppressDialogs) { return $dest }
+    $r = [System.Windows.Forms.MessageBox]::Show(
+        ('Mods 文件夹中已存在「{0}」。' + "
+" + '  是 = 覆盖（旧版本移到备份）' + "
+" + '  否 = 自动改名安装' + "
+" + '  取消 = 中止') -f $name,
+        '目标已存在', [System.Windows.Forms.MessageBoxButtons]::YesNoCancel, [System.Windows.Forms.MessageBoxIcon]::Warning)
+    switch ($r.ToString()) {
+        'Yes' { Move-ToBackup $dest; New-Item -ItemType Directory -Path $dest -Force | Out-Null; return $dest }
+        'No' {
+            $i = 2
+            while ($true) {
+                $cand = Join-Path $modsDir ('{0} ({1})' -f $name, $i)
+                if (-not (Test-Path -LiteralPath $cand)) { New-Item -ItemType Directory -Path $cand -Force | Out-Null; return $cand }
+                $i++
+            }
+        }
+        default { throw '已取消安装' }
+    }
+}
+
+function Install-ArchiveFile([string]$archive, [string]$modName, [string]$author, [string]$source, [string]$url) {
+    $name = Sanitize-Name $modName
+    if ([string]::IsNullOrWhiteSpace($name)) { $name = Sanitize-Name ([IO.Path]::GetFileNameWithoutExtension($archive)) }
+    $extract = Join-Path (Get-WorkTempDir) ('zzzmod_ext_' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $extract -Force | Out-Null
+    try {
+        Expand-ArchiveFile $archive $extract
+        $root = Get-ModRoot $extract
+        $dest = Ensure-DestFolder $name
+        Copy-ModTree $root $dest
+    } catch {
+        Remove-Item -LiteralPath $extract -Recurse -Force -ErrorAction SilentlyContinue
+        throw
+    }
+    Remove-Item -LiteralPath $extract -Recurse -Force -ErrorAction SilentlyContinue
+    $meta = @{
+        folder      = (Split-Path -Leaf $dest)
+        name        = $modName
+        author      = if ($author) { $author } else { '未知' }
+        authorUrl   = ''
+        source      = if ($source) { $source } else { '手动导入' }
+        url         = $url
+        category    = ''
+        desc        = ''
+        installedAt = (Get-Date -Format 'yyyy-MM-dd HH:mm')
+    }
+    Set-CatalogEntry $meta
+    Update-List
+    Show-InfoBox ('已安装：' + $modName + "
+" + '列表里可以看到它的名称、作者与来源。游戏内按 F10 重新加载生效。') '导入完成' 'Information'
+}
+
+function New-ProgressForm([string]$text) {
+    $f = New-Object System.Windows.Forms.Form
+    $f.Text = '请稍候'
+    $f.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
+    $f.ControlBox = $false
+    $f.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
+    $f.Width = 420; $f.Height = 130
+    $f.TopMost = $true
+    $f.BackColor = [System.Drawing.Color]::FromArgb(24, 24, 34)
+    $lbl = New-Object System.Windows.Forms.Label
+    $lbl.Text = $text
+    $lbl.ForeColor = [System.Drawing.Color]::White
+    $lbl.AutoSize = $false
+    $lbl.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $lbl.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
+    $lbl.Font = New-ZzzFont (9.5)
+    $f.Controls.Add($lbl)
+    $f.Tag = $lbl
+    return $f
+}
+
+function Download-GBFile([string]$url, [string]$outFile, [string]$referer, $dlForm) {
+    $script:DownloadCancelled = $false
+    $ps = [powershell]::Create()
+    $null = $ps.AddScript({
+        param($u, $o, $ua, $ref)
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls11
+        $e1 = ''; $e2 = ''
+        try {
+            Invoke-WebRequest -Uri $u -OutFile $o -UserAgent $ua -Headers @{ Referer = $ref } -MaximumRedirection 10 -TimeoutSec 1800 -UseBasicParsing -ErrorAction Stop
+            if ((Get-Item -LiteralPath $o -ErrorAction SilentlyContinue).Length -gt 0) { return }
+        } catch { $e1 = $_.Exception.Message }
+        try {
+            $wc = New-Object System.Net.WebClient
+            $wc.Headers.Add('User-Agent', $ua)
+            $wc.Headers.Add('Referer', $ref)
+            $wc.DownloadFile($u, $o)
+            if ((Get-Item -LiteralPath $o -ErrorAction SilentlyContinue).Length -gt 0) { return }
+        } catch { $e2 = $_.Exception.Message }
+        $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+        if (-not (Test-Path -LiteralPath $curl)) { $curl = 'curl.exe' }
+        $null = Start-Process -FilePath $curl -ArgumentList '-s', '-L', '--max-time', '1800', '-A', $ua, '-e', $ref, '-o', ('"{0}"' -f $o), ('"{0}"' -f $u) -Wait -WindowStyle Hidden -ErrorAction SilentlyContinue
+        if ((Get-Item -LiteralPath $o -ErrorAction SilentlyContinue).Length -gt 0) { return }
+        throw ('下载失败 | PowerShell: ' + $e1 + ' | WebClient: ' + $e2 + ' | curl: 无输出')
+    }).AddParameters(@{ u = $url; o = $outFile; ua = $script:UA; ref = $referer })
+    $h = $ps.BeginInvoke()
+    $t0 = Get-Date
+    while (-not $h.IsCompleted) {
+        [System.Windows.Forms.Application]::DoEvents()
+        Start-Sleep -Milliseconds 120
+        if ($script:DownloadCancelled) {
+            $script:DownloadCancelled = $false
+            try { $ps.Stop() } catch {}
+            $ps.Dispose()
+            throw '已取消下载'
+        }
+        try {
+            if ($dlForm -and $dlForm.Tag) {
+                $dlForm.Tag.Text = ('正在下载 … 已用 {0:0} 秒（请勿关闭）' -f ((Get-Date) - $t0).TotalSeconds)
+            }
+        } catch {}
+    }
+    try { $ps.EndInvoke($h) } catch { $ps.Dispose(); throw }
+    $ps.Dispose()
+}
+
+function Select-GBFile($files) {
+    $f = New-Object System.Windows.Forms.Form
+    $f.Text = '该 mod 有多个文件，请选择要下载的版本'
+    $f.Width = 460; $f.Height = 320
+    $f.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterParent
+    $f.TopMost = $true
+    $f.BackColor = [System.Drawing.Color]::FromArgb(24, 24, 34)
+    $list = New-Object System.Windows.Forms.ListBox
+    $list.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $list.BackColor = [System.Drawing.Color]::FromArgb(32, 32, 44)
+    $list.ForeColor = [System.Drawing.Color]::White
+    $list.Font = New-ZzzFont (9.5)
+    foreach ($fl in $files) {
+        $mb = [Math]::Round([double]$fl._nFilesize / 1MB, 1)
+        $list.Items.Add(('{0}   （{1} MB，下载 {2} 次）' -f $fl._sFile, $mb, $fl._nDownloadCount)) | Out-Null
+    }
+    $list.SelectedIndex = 0
+    $panel = New-Object System.Windows.Forms.Panel
+    $panel.Dock = [System.Windows.Forms.DockStyle]::Bottom
+    $panel.Height = 46
+    $btnOk = New-Object System.Windows.Forms.Button
+    $btnOk.Text = '确定'; $btnOk.Width = 90; $btnOk.Height = 28
+    $btnOk.Left = ($f.Width - 200) / 2 + 4; $btnOk.Top = 9
+    $btnOk.DialogResult = [System.Windows.Forms.DialogResult]::OK
+    $btnCancel = New-Object System.Windows.Forms.Button
+    $btnCancel.Text = '取消'; $btnCancel.Width = 90; $btnCancel.Height = 28
+    $btnCancel.Left = $btnOk.Right + 12; $btnCancel.Top = 9
+    $btnCancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    $panel.Controls.Add($btnOk); $panel.Controls.Add($btnCancel)
+    $f.Controls.Add($list); $f.Controls.Add($panel)
+    $f.AcceptButton = $btnOk; $f.CancelButton = $btnCancel
+    Scale-ZzzDialog $f
+    if ($f.ShowDialog($script:Form) -ne [System.Windows.Forms.DialogResult]::OK) { return $null }
+    if ($list.SelectedIndex -lt 0) { return $null }
+    return $files[$list.SelectedIndex]
+}
+
+function Install-FromGameBanana([string]$inputText, [switch]$Auto) {
+    if ([string]::IsNullOrWhiteSpace($inputText)) { throw '请先粘贴 GameBanana mod 链接或编号' }
+    $id = $null
+    if ($inputText -match '^\s*(\d+)\s*$') { $id = [int]$Matches[1] }
+    elseif ($inputText -match 'gamebanana\.com/mods/(\d+)') { $id = [int]$Matches[1] }
+    elseif ($inputText -match 'gamebanana\.com/(?:apiv11/Mod/)?(\d+)') { $id = [int]$Matches[1] }
+    if (-not $id) { throw '无法识别链接。请粘贴类似 https://gamebanana.com/mods/533514 的地址或纯数字编号' }
+
+    $dlForm = New-ProgressForm ('正在读取 mod 信息 #' + $id + ' …')
+    $dlForm.Show()
+    [System.Windows.Forms.Application]::DoEvents()
+    try { $p = Get-GBProfile $id } finally { $dlForm.Close() }
+    if (-not $p -or -not $p._sName) { throw ('未获取到 mod 信息（编号 ' + $id + ' 可能不存在或网络异常）') }
+
+    if ($p._aGame -and $p._aGame._idRow -ne $script:GBGameId) {
+        $gname = if ($p._aGame._sName) { [string]$p._aGame._sName } else { '未知游戏' }
+        if (-not (Confirm-Box ('注意：该 mod 属于《{0}》，不是绝区零的 mod，确定仍要安装？' -f $gname))) { return $false }
+    }
+
+    if ($p._bIsObsolete -and -not $Auto) {
+        if (-not (Confirm-Box '作者已标记该 mod 失效/停更，游戏更新后可能无法使用。仍要下载？')) { return $false }
+    }
+
+    $isR18 = $false
+    if ($p._aContentRatings -and $p._aContentRatings.PSObject.Properties.Count -gt 0) { $isR18 = $true }
+    if ($isR18 -and -not $Auto) {
+        if (-not (Confirm-Box '该 mod 含成人内容（18+）。确定下载？')) { return $false }
+    }
+
+    $files = @($p._aFiles)
+    if ($files.Count -eq 0) { throw '该 mod 没有可下载的文件' }
+    $file = $files[0]
+    if ($files.Count -gt 1) {
+        $file = Select-GBFile $files
+        if (-not $file) { return }
+    }
+
+    $sizeMb = [Math]::Round([double]$file._nFilesize / 1MB, 1)
+    $author = if ($p._aSubmitter -and $p._aSubmitter._sName) { [string]$p._aSubmitter._sName } else { '未知' }
+    $cat = ''
+    if ($p._aSuperCategory -and $p._aSuperCategory._sName) { $cat = [string]$p._aSuperCategory._sName }
+    if ($p._aCategory -and $p._aCategory._sName) { $cat = $cat + ' / ' + [string]$p._aCategory._sName }
+    $msg = ('名称：{0}' + "
+" + '作者：{1}' + "
+" + '大小：{2} MB' + "
+" + '分类：{3}' + "
+
+" + '下载并安装到 Mods 文件夹？') -f $p._sName, $author, $sizeMb, $cat
+    if (-not $Auto) {
+        if (-not (Confirm-Box $msg '确认下载')) { return $false }
+    }
+
+    $name = Sanitize-Name ([string]$p._sName)
+    $ext = [IO.Path]::GetExtension([string]$file._sFile)
+    if (-not $ext) { $ext = '.zip' }
+    $tmp = Join-Path (Get-WorkTempDir) ('zzzmod_' + $id + '_' + [guid]::NewGuid().ToString('N') + $ext)
+
+    $dlForm = New-ProgressForm ('正在下载：' + [string]$p._sName)
+    $dlForm.Show()
+    [System.Windows.Forms.Application]::DoEvents()
+    $dlErr = $null
+    try {
+        Download-GBFile ([string]$file._sDownloadUrl) $tmp ([string]$p._sProfileUrl) $dlForm
+    } catch { $dlErr = $_ } finally { $dlForm.Close() }
+
+    if ($dlErr) {
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        if (Confirm-Box ('自动下载失败：' + $dlErr.Exception.Message + "
+
+" + '是否改用浏览器打开下载页面手动下载？（下载完成后可用「导入压缩包」安装）')) {
+            Start-Process ([string]$file._sDownloadUrl)
+        }
+        return
+    }
+
+    if (Test-IsHtmlFile $tmp) {
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        if (Confirm-Box '下载到的是网页而不是压缩包（可能需要登录或人工验证）。是否用浏览器打开下载页面？') {
+            Start-Process ([string]$file._sDownloadUrl)
+        }
+        return
+    }
+
+    $extract = $null
+    try {
+        $extract = Join-Path (Get-WorkTempDir) ('zzzmod_ext_' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $extract -Force | Out-Null
+        Expand-ArchiveFile $tmp $extract
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        $root = Get-ModRoot $extract
+        $dest = Ensure-DestFolder $name
+        Copy-ModTree $root $dest
+        Remove-Item -LiteralPath $extract -Recurse -Force -ErrorAction SilentlyContinue
+    } catch {
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        if ($extract) { Remove-Item -LiteralPath $extract -Recurse -Force -ErrorAction SilentlyContinue }
+        throw
+    }
+
+    $iconRel = Save-GBIcon $p $id
+    $meta = @{
+        folder      = (Split-Path -Leaf $dest)
+        name        = [string]$p._sName
+        author      = $author
+        authorUrl   = if ($p._aSubmitter -and $p._aSubmitter._sProfileUrl) { [string]$p._aSubmitter._sProfileUrl } else { '' }
+        source      = 'GameBanana'
+        url         = [string]$p._sProfileUrl
+        modId       = [string]$id
+        icon        = $iconRel
+        category    = $cat
+        likes       = $p._nLikeCount
+        obsolete    = [bool]$p._bIsObsolete
+        r18         = $isR18
+        desc        = (Truncate-Text (ConvertFrom-Html ([string]$p._sText)) 2000)
+        installedAt = (Get-Date -Format 'yyyy-MM-dd HH:mm')
+    }
+    Set-CatalogEntry $meta
+    Update-List
+    Show-InfoBox ('安装完成：' + $p._sName + "
+" + '列表里已能看到它的名称、作者与来源（GameBanana 页面）。游戏内按 F10 重新加载生效。') '下载完成' 'Information'
+    return $true
+}
+
+function Extract-InnerArchives($dirInfo) {
+    $archives = @(Get-ChildItem -LiteralPath $dirInfo.FullName -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -match '^\.(zip|rar|7z)$' })
+    if ($archives.Count -eq 0) { Show-InfoBox '该 mod 文件夹内没有压缩包。' '提示' 'Information'; return }
+    if (-not (Confirm-Box ('找到 {0} 个压缩包，解压到该 mod 文件夹内（同名文件覆盖）？' -f $archives.Count))) { return }
+    foreach ($a in $archives) { Expand-ArchiveFile $a.FullName $dirInfo.FullName }
+    Update-List
+    Show-InfoBox ('已解压 {0} 个压缩包。请在游戏内按 F10 重新加载。' -f $archives.Count) '完成' 'Information'
+}
+
+# ----------------------------------------------------------------------------
+# 界面构建
+# ----------------------------------------------------------------------------
+$script:C_BG     = [System.Drawing.Color]::FromArgb(10, 10, 12)
+$script:C_PANEL  = [System.Drawing.Color]::FromArgb(16, 16, 19)
+$script:C_INPUT  = [System.Drawing.Color]::FromArgb(26, 26, 31)
+$script:C_FG     = [System.Drawing.Color]::FromArgb(255, 255, 255)
+$script:C_DIM    = [System.Drawing.Color]::FromArgb(140, 144, 152)
+$script:C_ACCENT = [System.Drawing.Color]::FromArgb(243, 227, 0)
+$script:C_BTN    = [System.Drawing.Color]::FromArgb(23, 23, 27)
+$script:C_LINE   = [System.Drawing.Color]::FromArgb(44, 44, 52)
+$script:C_HOVER  = [System.Drawing.Color]::FromArgb(36, 36, 42)
+$script:C_INK    = [System.Drawing.Color]::FromArgb(10, 10, 12)
+
+# 按文字实测宽度算按钮宽，避免出现「打开Mods文…」这种被截断的字
+function Get-BtnWidth([string]$text, [int]$min = 76, [int]$pad = 34) {
+    try {
+        $f = New-ZzzFont (9) -Heavy
+        $sz = [System.Windows.Forms.TextRenderer]::MeasureText($text, $f)
+        $f.Dispose()
+        return [int][Math]::Max($min, $sz.Width + $pad)
+    } catch { return $min }
+}
+
+function New-FlatButton([string]$text, [int]$w = 0, [switch]$Primary) {
+    if ('ZzzButton' -as [type]) {
+        $b = New-Object ZzzButton
+    } else {
+        $b = New-Object System.Windows.Forms.Button
+        $b.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
+        $b.BackColor = $script:C_BTN
+        $b.ForeColor = $script:C_FG
+        $b.FlatAppearance.BorderColor = [System.Drawing.Color]::FromArgb(110, 255, 210, 30)
+        $b.Font = New-ZzzFont (9) -Heavy
+    }
+    $b.Text = $text
+    $b.Height = 30
+    if ($w -le 0) { $w = Get-BtnWidth $text }
+    $b.Width = $w
+    if ($Primary -and ('ZzzButton' -as [type])) { $b.Primary = $true }
+    return $b
+}
+
+# 下拉框边框自绘：原生 Flat 下拉框会画一圈浅灰边，用 1px 面板盖成深灰
+function New-ComboFrame($cmb, $parent) {
+    $h = $cmb.Height
+    $w = $cmb.Width
+    $defs = @(
+        @($cmb.Left, $cmb.Top, $w, 1),
+        @($cmb.Left, ($cmb.Top + $h - 1), $w, 1),
+        @($cmb.Left, $cmb.Top, 1, $h),
+        @(($cmb.Left + $w - 1), $cmb.Top, 1, $h)
+    )
+    foreach ($d in $defs) {
+        $pl = New-Object System.Windows.Forms.Panel
+        $pl.Left = [int]$d[0]; $pl.Top = [int]$d[1]; $pl.Width = [int]$d[2]; $pl.Height = [int]$d[3]
+        $pl.BackColor = $script:C_LINE
+        $parent.Controls.Add($pl)
+        $pl.BringToFront()
+    }
+}
+
+# 下拉框右侧箭头自绘：原生 Flat 下拉箭头在暗底上是一块浅灰，和整套风格不搭
+function New-ComboArrow($cmb, $parent) {
+    $p = New-Object System.Windows.Forms.Panel
+    $p.Width = 24
+    $p.Height = [Math]::Max(10, $cmb.Height - 2)
+    $p.Left = $cmb.Left + $cmb.Width - $p.Width - 1
+    $p.Top = $cmb.Top + 1
+    $p.BackColor = $script:C_INPUT
+    $p.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $p.Tag = $cmb
+    $p.Add_Paint({
+        $g = $_.Graphics
+        $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+        $br = New-Object System.Drawing.SolidBrush($script:C_INPUT)
+        $g.FillRectangle($br, $this.ClientRectangle)
+        $br.Dispose()
+        $pen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(60, 60, 72), 1)
+        $g.DrawLine($pen, 0, 4, 0, ($this.Height - 5))
+        $pen.Dispose()
+        $cx = [int]($this.Width / 2) + 1
+        $cy = [int]($this.Height / 2)
+        $pts = New-Object 'System.Drawing.Point[]' 3
+        $pts[0] = New-Object System.Drawing.Point(($cx - 4), ($cy - 2))
+        $pts[1] = New-Object System.Drawing.Point(($cx + 4), ($cy - 2))
+        $pts[2] = New-Object System.Drawing.Point($cx, ($cy + 3))
+        $b2 = New-Object System.Drawing.SolidBrush($script:C_ACCENT)
+        $g.FillPolygon($b2, $pts)
+        $b2.Dispose()
+    })
+    $p.Add_Click({
+        $c = $this.Tag
+        if (-not $c) { return }
+        try { [ZzzWin32]::SendMessage($c.Handle, 0x014F, [IntPtr]1, [IntPtr]::Zero) | Out-Null } catch {}
+    })
+    $parent.Controls.Add($p)
+    $p.BringToFront()
+    return $p
+}
+
+# 分隔线（工具栏分组用）
+function New-ToolSeparator {
+    $sep = New-Object System.Windows.Forms.Panel
+    $sep.Width = 1
+    $sep.Height = 18
+    $sep.BackColor = $script:C_LINE
+    $sep.Margin = New-Object System.Windows.Forms.Padding(9, 6, 9, 6)
+    return $sep
+}
+
+function Update-List([switch]$NoNotes, [switch]$Force) {
+    if (-not $script:ListView) { return }
+    $swAll = [Diagnostics.Stopwatch]::StartNew()
+    $thumbMs = 0
+    $script:PerfIconMs = 0
+    $script:PerfDecodeMs = 0
+    $script:Populating = $true
+    $lv = $script:ListView
+    try {
+        # 内容没变就什么都不做：切页、点刷新、重复刷新都不该再“重建整张表”
+        $dirsPre = @(Get-InstalledMods)
+        $sigPre = ''
+        foreach ($d in $dirsPre) { try { $sigPre += $d.Name + '@' + $d.LastWriteTimeUtc.Ticks + ';' } catch {} }
+        try { $sigPre += 'C' + (Get-Item -LiteralPath (Join-Path $script:AppDir 'mods-catalog.json') -Force).LastWriteTimeUtc.Ticks } catch {}
+        if (-not $Force -and $sigPre -eq $script:LastListSig -and $lv.Items.Count -eq $dirsPre.Count) {
+            $script:Populating = $false
+            Update-StatusCount
+            Write-Perf 'Update-List skipped(内容未变，不重建列表)'
+            return
+        }
+        $script:LastListSig = $sigPre
+    } catch {}
+
+    # 重建前记下滚动位置与选中行，重建后原样还原，避免列表“跳回顶部/清空重画”的观感
+    $keepTop = -1
+    $keepSel = @()
+    try {
+        if ($lv.TopItem) { $keepTop = $lv.TopItem.Index }
+        foreach ($i in $lv.SelectedIndices) { $keepSel += [int]$i }
+    } catch {}
+
+    # 整表重填期间暂停重绘（BeginUpdate/EndUpdate 成对使用，结束时再统一重画，
+    # 只画一次；注意不能在循环里 DoEvents，否则每加一行都要重画整个可见区）
+    try { $lv.BeginUpdate() } catch {}
+    try {
+        $lv.SmallImageList = $null
+        $lv.LargeImageList = $null
+        if ($script:ImageList) {
+            foreach ($img in $script:ImageList.Images) { try { $img.Dispose() } catch {} }
+            try { $script:ImageList.Dispose() } catch {}
+            $script:ImageList = $null
+        }
+        $lv.Items.Clear()
+        # 列表被清空/重填时先整片擦一次：屏幕层已屏蔽背景擦除，行数变少会留下旧行残影
+        if ($lv.PSObject.Methods['HardClear']) { try { $lv.HardClear() } catch {} }
+        $imgList = New-Object System.Windows.Forms.ImageList
+        $imgList.ImageSize = New-Object System.Drawing.Size((Z 44), (Z 44))
+        $imgList.ColorDepth = [System.Windows.Forms.ColorDepth]::Depth32Bit
+        # 必须在建 item 之前挂上 SmallImageList：等到加完 item 再赋值，ListView 会把
+        # 每个 item 的 ImageIndex 重置成 -1，缩略图列就永远是空的（这就是那一列一直空着的真正原因）
+        $lv.SmallImageList = $imgList
+
+        $swp = [Diagnostics.Stopwatch]::StartNew()
+        $dirs = @(Get-InstalledMods)
+        $msDirs = $swp.ElapsedMilliseconds
+        $sig = Get-ScanSignature $dirs
+        $msSig = $swp.ElapsedMilliseconds - $msDirs
+        if ($NoNotes) {
+            # 首屏不等冲突扫描（十几万文件要 1~2 秒），先出列表，稍后由定时器补算
+            $script:NotesPending = $true
+        } elseif ($sig -ne $script:LastScanSig -or $null -eq $script:ConflictMap) {
+            $script:ConflictMap = Get-ModNotesCached $dirs $sig
+            $script:LastScanSig = $sig
+            $script:NotesPending = $false
+        }
+        $msNotes = $swp.ElapsedMilliseconds - $msDirs - $msSig
+        $swItems = [Diagnostics.Stopwatch]::StartNew()
+        foreach ($d in $dirs) {
+            $on = Get-ModEnabled $d
+            $meta = Resolve-ModMeta $d.Name
+            $note = ''
+            if ($script:ConflictMap.ContainsKey($d.Name)) { $note = $script:ConflictMap[$d.Name] }
+            elseif ($script:ConflictMap.ContainsKey((Get-BaseName $d.Name))) { $note = $script:ConflictMap[(Get-BaseName $d.Name)] }
+            if (-not $note -and $meta.obsolete) { $note = '作者标记已失效' }
+            $display = if ($meta.name) { [string]$meta.name } else { $d.Name }
+            $swThumb = [Diagnostics.Stopwatch]::StartNew()
+            $thumb = Get-ModThumbnail $d $meta $on
+            $thumbMs += $swThumb.ElapsedMilliseconds
+            # 注意：PowerShell 调 ImageList.Images.Add(Image) 拿不到返回值（返回 null），
+            # 只能自己用 Count-1 推算索引，否则 item.ImageIndex 一直是 -1，缩略图列永远空白
+            $null = $imgList.Images.Add($thumb)
+            $idx = [int]$imgList.Images.Count - 1
+            $item = New-Object System.Windows.Forms.ListViewItem($display, $idx)
+            $item.SubItems.Add([string]$meta.author) | Out-Null
+            $item.SubItems.Add([string]$meta.source) | Out-Null
+            $statusText = if ($on) { '已启用' } else { '已禁用' }
+            $item.SubItems.Add($statusText) | Out-Null
+            $item.SubItems.Add($note) | Out-Null
+            $item.Tag = @{ Dir = $d; Meta = $meta; BaseName = (Get-BaseName $d.Name); Note = $note }
+            $lv.Items.Add($item) | Out-Null
+            $item.Checked = $on
+            if ($note) {
+                $item.ForeColor = [System.Drawing.Color]::FromArgb(255, 92, 92)
+                $item.ToolTipText = $note
+            } elseif (-not $on) {
+                $item.ForeColor = $script:C_DIM
+            }
+        }
+        $script:ImageList = $imgList
+        $script:InfoModItem = $null
+        $script:PreviewBox.Image = $null
+        Update-StatusCount
+        Write-Perf ('Update-List items=' + $dirs.Count + ' total=' + $swAll.ElapsedMilliseconds + 'ms thumb=' + $thumbMs + 'ms ico=' + $script:PerfIconMs + 'ms decode=' + $script:PerfDecodeMs + 'ms dirs=' + $msDirs + 'ms sig=' + $msSig + 'ms notes=' + $msNotes + 'ms rows=' + $swItems.ElapsedMilliseconds + 'ms')
+        Set-PageDirty 1
+    } finally {
+        $script:Populating = $false
+        try { $lv.EndUpdate() } catch {}
+        # 还原滚动位置与选中行
+        try {
+            if ($keepSel.Count -gt 0) {
+                try { $lv.BeginUpdate() } catch {}
+                try {
+                    foreach ($it in $lv.Items) { if ($it.Selected) { $it.Selected = $false } }
+                    foreach ($idx in $keepSel) { if ($idx -ge 0 -and $idx -lt $lv.Items.Count) { $lv.Items[$idx].Selected = $true } }
+                } finally { try { $lv.EndUpdate() } catch {} }
+            }
+            if ($keepTop -ge 0 -and $keepTop -lt $lv.Items.Count) { try { $lv.TopItem = $lv.Items[$keepTop] } catch {} }
+        } catch {}
+        try { $lv.Invalidate($true) } catch {}
+        # 封面路径缓存攒够一轮再落盘一次，不在循环里写文件
+        try { Save-IconPathCache } catch {}
+    }
+}
+
+function Update-StatusCount {
+    $on = 0; $conf = 0
+    foreach ($i in $script:ListView.Items) {
+        if ($i.Checked) { $on++ }
+        if ($i.Tag.Note) { $conf++ }
+    }
+    $txt = ('已启用 {0} / {1} 个 mod' -f $on, $script:ListView.Items.Count)
+    if ($conf -gt 0) { $txt += ('    ·    ⚠ 冲突/问题 {0} 个（红色）' -f $conf) }
+    $script:StatusLabel.Text = $txt
+}
+
+# 重新检测冲突并原位更新列表颜色/备注（勾选开关 mod 后调用，冲突自动消除）
+# 冲突备注落盘缓存：签名（各 mod 目录名+修改时间）没变就直接读上次的结果，
+# 省掉每次启动都把十几万文件重扫一遍（那是启动后最明显的一次"卡"）
+function Get-NotesCachePath { return (Join-Path $script:AppDir 'notes-cache.json') }
+
+function Read-NotesCache([string]$sig) {
+    try {
+        if (-not $sig) { return $null }
+        $p = Get-NotesCachePath
+        if (-not (Test-Path -LiteralPath $p)) { return $null }
+        $o = Get-Content -LiteralPath $p -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ([string]$o.sig -ne $sig) { return $null }
+        $m = @{}
+        foreach ($k in $o.notes.PSObject.Properties) { $m[$k.Name] = [string]$k.Value }
+        return $m
+    } catch { return $null }
+}
+
+function Save-NotesCache([string]$sig, $map) {
+    try {
+        $o = @{ sig = $sig; notes = @{} }
+        foreach ($k in @($map.Keys)) { $o.notes[$k] = [string]$map[$k] }
+        $json = $o | ConvertTo-Json -Depth 4 -Compress
+        [IO.File]::WriteAllText((Get-NotesCachePath), $json, (New-Object System.Text.UTF8Encoding($false)))
+    } catch {}
+}
+
+function Get-ModNotesCached($dirs, [string]$sig) {
+    $c = Read-NotesCache $sig
+    if ($null -ne $c) { return $c }
+    $m = Get-AllModNotes $dirs
+    Save-NotesCache $sig $m
+    return $m
+}
+
+function Refresh-NotesInPlace {
+    $swR = [Diagnostics.Stopwatch]::StartNew()
+    $script:NotesChangedRows = 0
+    $dirs = @(Get-InstalledMods)
+    $sig = Get-ScanSignature $dirs
+    if ($sig -ne $script:LastScanSig -or $null -eq $script:ConflictMap) {
+        $script:ConflictMap = Get-ModNotesCached $dirs $sig
+        $script:LastScanSig = $sig
+    }
+    $lvH = [IntPtr]::Zero
+    foreach ($item in $script:ListView.Items) {
+        $d = $item.Tag.Dir
+        $note = ''
+        if ($script:ConflictMap.ContainsKey($d.Name)) { $note = $script:ConflictMap[$d.Name] }
+        elseif ($script:ConflictMap.ContainsKey((Get-BaseName $d.Name))) { $note = $script:ConflictMap[(Get-BaseName $d.Name)] }
+        if (-not $note -and $item.Tag.Meta.obsolete) { $note = '作者标记已失效' }
+        $color = if ($note) { [System.Drawing.Color]::FromArgb(255, 92, 92) }
+                 elseif ($item.Checked) { $script:C_FG }
+                 else { $script:C_DIM }
+        # 只在真正有变化时才改控件：无条件重写每一行的文字/颜色会让整张表都重画（就是看到的“闪一下”）
+        $changed = $false
+        if ([string]$item.Tag.Note -ne $note) { $item.Tag.Note = $note; $changed = $true }
+        if ([string]$item.SubItems[4].Text -ne $note) { $item.SubItems[4].Text = $note }
+        if ($item.ForeColor -ne $color) { $item.ForeColor = $color; $changed = $true }
+        if ([string]$item.ToolTipText -ne $note) { $item.ToolTipText = $note }
+        if ($changed) {
+            $script:NotesChangedRows = [int]$script:NotesChangedRows + 1
+            try { $script:ListView.Invalidate($item.Bounds) } catch {}
+        }
+    }
+    Update-StatusCount
+    Write-Perf ('Refresh-Notes total=' + $swR.ElapsedMilliseconds + 'ms changedRows=' + [int]$script:NotesChangedRows)
+}
+
+function Show-InfoPanel($item) {
+    if (-not $item) { return }
+    $script:InfoModItem = $item
+    $meta = $item.Tag.Meta
+    $script:InfoName.Text = $item.Text
+    $script:InfoAuthor.Text = '作者：' + [string]$meta.author
+    if ($meta.authorUrl) {
+        $script:CurrentAuthorUrl = [string]$meta.authorUrl
+        $script:InfoAuthorLink.Text = '作者主页（点击打开）'
+        $script:InfoAuthorLink.Enabled = $true
+    } else {
+        $script:CurrentAuthorUrl = $null
+        $script:InfoAuthorLink.Text = ''
+        $script:InfoAuthorLink.Enabled = $false
+    }
+    if ($meta.url) {
+        $script:CurrentUrl = [string]$meta.url
+        $script:InfoSource.Text = ('来源：{0} · 点击打开 mod 页面' -f [string]$meta.source)
+        $script:InfoSource.Enabled = $true
+    } else {
+        $script:CurrentUrl = $null
+        $script:InfoSource.Text = ('来源：{0}（右键 mod → 编辑信息 可补全）' -f [string]$meta.source)
+        $script:InfoSource.Enabled = $false
+    }
+    $extra = ''
+    if ($meta.likes) { $extra += ' · ♥ ' + [string]$meta.likes }
+    if ($meta.r18) { $extra += ' · 🔞 18+' }
+    if ($meta.installedAt) { $extra += ' · 安装于 ' + [string]$meta.installedAt }
+    $script:InfoCat.Text = ('分类：{0}{1}' -f [string]$meta.category, $extra)
+    $desc = if ($meta.desc) { [string]$meta.desc } else { '（无说明）' }
+    if ($item.Tag.Note) { $desc = ('⚠ ' + [string]$item.Tag.Note + "
+
+" + $desc) }
+    $script:InfoDesc.Text = $desc
+    $p = Get-ModIconPath $meta $item.Tag.Dir.FullName
+    if ($p) {
+        try {
+            $img = [System.Drawing.Image]::FromFile($p)
+            if ($script:CurrentPreview) { try { $script:CurrentPreview.Dispose() } catch {} }
+            $script:CurrentPreview = $img
+            $script:PreviewBox.Image = $img
+            return
+        } catch {}
+    }
+    if ($script:CurrentPreview) { try { $script:CurrentPreview.Dispose() } catch {}; $script:CurrentPreview = $null }
+    $script:PreviewBox.Image = $null
+}
+
+function Toggle-Panel {
+    if ($script:Form.Visible) {
+        $script:Form.Hide()
+        Focus-GameWindow
+    } else {
+        Show-Panel
+    }
+}
+
+function Apply-DarkTitle {
+    try {
+        if (-not $script:Form) { return }
+        $h = $script:Form.Handle
+        if ($h -eq [IntPtr]::Zero) { return }
+        if ('ZzzTitle' -as [type]) {
+            try { [ZzzTitle]::SetDark($h, 20) | Out-Null } catch {}
+            try { [ZzzTitle]::SetDark($h, 19) | Out-Null } catch {}
+            # 绝区零配色：标题栏近黑，窗口外框暗黄
+            try { [ZzzTitle]::SetCaptionColor($h, [System.Drawing.Color]::FromArgb(30, 30, 28)) | Out-Null } catch {}
+            try { [ZzzTitle]::SetBorderColor($h, [System.Drawing.Color]::FromArgb(96, 90, 0)) | Out-Null } catch {}
+        }
+    } catch {}
+}
+
+function Start-NotesTimer {
+    # 冲突备注后台补算：只在窗口已经显示、且确实还没算过时启动一次
+    if (-not $script:NotesPending) { return }
+    if ($script:NotesTimer) { return }
+    try {
+        $script:NotesTimer = New-Object System.Windows.Forms.Timer
+        $script:NotesTimer.Interval = 300
+        $script:NotesTimer.Add_Tick({
+            try { $script:NotesTimer.Stop() } catch {}
+            $swN = [Diagnostics.Stopwatch]::StartNew()
+            # 只有“第一次扫”且人正看着已安装页时才提示：缓存命中是几十毫秒，闪一下反而扰人
+            $needHint = $true
+            try {
+                if ($script:ConflictMap -and $script:ConflictMap.Count -gt 0) { $needHint = $false }
+                if (-not ($script:PageInstalled -and $script:PageInstalled.Visible)) { $needHint = $false }
+            } catch { $needHint = $false }
+            if ($needHint) { try { $script:StatusLabel.Text = '正在检测 mod 冲突…（列表可以照常操作）' } catch {} }
+            try { Refresh-NotesInPlace } catch { Write-Log ('补算备注失败：' + $_.Exception.Message) }
+            if ($needHint) { try { Update-StatusCount } catch {} }
+            Write-Perf ('NotesTimer(后台补算) total=' + $swN.ElapsedMilliseconds + 'ms')
+            $script:NotesPending = $false
+        })
+        $script:NotesTimer.Start()
+    } catch { Write-Log ('启动备注定时器失败：' + $_.Exception.Message) }
+}
+
+function Show-Panel {
+    $script:Form.Show()
+    try { Apply-DarkTitle } catch {}
+    $script:Form.BringToFront()
+    $script:Form.Activate()
+    Update-List -NoNotes   # 先显示再刷新，保证热键呼出即时响应
+    Start-NotesTimer
+}
+
+function Show-ZzzIntro {
+    # 开场视频已经在自己的线程上播完了，这里只负责"掀幕布"：
+    # 主窗体此刻已经显示并画好，淡出才是往真实界面上化开，而不是先露半张再补齐
+    if (-not ('ZzzVideoIntro' -as [type])) { return }
+    try {
+        $swI = [Diagnostics.Stopwatch]::StartNew()
+        [ZzzVideoIntro]::Reveal()
+        $ok = [ZzzVideoIntro]::WaitClosed(6000)
+        Write-Perf ('Intro 淡出 closed=' + $ok + ' ' + $swI.ElapsedMilliseconds + 'ms')
+    } catch { Write-Log ('开场收尾失败: ' + $_.Exception.Message) }
+}
+
+function Focus-GameWindow {
+    try {
+        $p = Get-Process -Name 'ZenlessZoneZero' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+        if ($p) { [ZzzWin32]::SetForegroundWindow($p.MainWindowHandle) | Out-Null }
+    } catch {}
+}
+
+function Get-ExplorerLocations {
+    try {
+        $sh = New-Object -ComObject Shell.Application
+        return @($sh.Windows() | ForEach-Object { [uri]::UnescapeDataString([string]$_.LocationURL) })
+    } catch { return @() }
+}
+
+function Test-FolderWindowOpen([string]$path) {
+    $expected = 'file:///' + ($path -replace '\\', '/')
+    foreach ($loc in @(Get-ExplorerLocations)) {
+        if ($loc -eq $expected -or $loc -eq ($expected + '/')) { return $true }
+    }
+    return $false
+}
+
+function Focus-FolderWindow([string]$path) {
+    if (-not $script:HelpersReady) { return }
+    $expected = 'file:///' + ($path -replace '\\', '/')
+    try {
+        $sh = New-Object -ComObject Shell.Application
+        foreach ($w in @($sh.Windows())) {
+            $loc = [uri]::UnescapeDataString([string]$w.LocationURL)
+            if ($loc -eq $expected -or $loc -eq ($expected + '/')) {
+                try { [ZzzWin32]::SetForegroundWindow([IntPtr]$w.HWND) | Out-Null } catch {}
+                return
+            }
+        }
+    } catch {}
+}
+
+function Open-FolderPath([string]$path) {
+    if ([string]::IsNullOrWhiteSpace($path)) { return }
+    if (-not (Test-Path -LiteralPath $path)) { Show-InfoBox ('文件夹不存在：' + $path) '提示' 'Warning'; return }
+    $opened = $false
+    try {
+        # 1) /n 强制新窗口直连
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = (Join-Path $env:SystemRoot 'explorer.exe')
+        $psi.Arguments = ('/n,"{0}"' -f $path)
+        $psi.UseShellExecute = $false
+        $psi.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Normal
+        $null = [System.Diagnostics.Process]::Start($psi)
+        Write-Log ('打开文件夹: 方式1(/n) ' + $path)
+        for ($i = 0; $i -lt 7; $i++) {
+            Start-Sleep -Milliseconds 500
+            [System.Windows.Forms.Application]::DoEvents()
+            if (Test-FolderWindowOpen $path) { $opened = $true; break }
+        }
+    } catch { Write-Log ('打开文件夹 方式1 失败: ' + $_.Exception.Message) }
+    if (-not $opened) {
+        try {
+            # 2) 普通路径直连
+            $psi2 = New-Object System.Diagnostics.ProcessStartInfo
+            $psi2.FileName = (Join-Path $env:SystemRoot 'explorer.exe')
+            $psi2.Arguments = ('"{0}"' -f $path)
+            $psi2.UseShellExecute = $false
+            $psi2.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Normal
+            $null = [System.Diagnostics.Process]::Start($psi2)
+            Write-Log '打开文件夹: 方式2(直连)'
+            for ($i = 0; $i -lt 7; $i++) {
+                Start-Sleep -Milliseconds 500
+                [System.Windows.Forms.Application]::DoEvents()
+                if (Test-FolderWindowOpen $path) { $opened = $true; break }
+            }
+        } catch { Write-Log ('打开文件夹 方式2 失败: ' + $_.Exception.Message) }
+    }
+    if ($opened) {
+        # 确认窗口已打开：把文件夹窗口置前。
+        # 面板保持打开不隐藏；临时取消置顶让文件夹窗口能显示在面板上方，
+        # 点回管理器面板时自动恢复置顶（见 Form.Activated）。
+        try { if ($script:Form) { $script:Form.TopMost = $false } } catch {}
+        Focus-FolderWindow $path
+        $script:StatusLabel.Text = '已打开 Mods 文件夹（面板保持打开，点击面板恢复置顶）'
+        Write-Log ('打开文件夹成功: ' + $path)
+        return
+    }
+    # 不再尝试外壳/cmd（会触发 Windows 自身的"访问被拒绝"错误框）。
+    # 直接给出友好提示：路径已复制到剪贴板，按 Win+E 粘贴即可手动打开。
+    try { [System.Windows.Forms.Clipboard]::SetText($path) } catch {}
+    Show-InfoBox ('自动打开被系统安全软件拦截（未弹任何错误框）。' + "
+" + '文件夹路径已复制到剪贴板：按 Win+E 打开资源管理器，在地址栏按 Ctrl+V 回车即可。' + "
+
+" + $path) '打开文件夹' 'Information'
+}
+
+function Get-WorkTempDir {
+    $t = [string]$script:Settings.tempDir
+    if ($t) {
+        # 设置了路径但目录不存在时直接创建，绝不悄悄退回 C 盘
+        try {
+            if (-not (Test-Path -LiteralPath $t)) { New-Item -ItemType Directory -Path $t -Force | Out-Null }
+            return $t
+        } catch { Write-Log ('临时目录不可用，改用 Mods 所在盘：' + $t + ' | ' + $_.Exception.Message) }
+    }
+    # 默认落在 Mods 的物理盘（Mods 是指向 E 盘的 Junction 时就是 E 盘）
+    $vol = Get-ModsVolumeRoot
+    $cands = @((Join-Path $vol 'ZZMI-Temp'))
+    try { $cands += (Join-Path (Split-Path -Parent ([string]$script:Settings.modsPath)) 'ZZMI-Temp') } catch {}
+    foreach ($cand in $cands) {
+        try {
+            if (-not (Test-Path -LiteralPath $cand)) { New-Item -ItemType Directory -Path $cand -Force -ErrorAction Stop | Out-Null }
+            return $cand
+        } catch { Write-Log ('创建同盘临时目录失败: ' + $cand + ' | ' + $_.Exception.Message) }
+    }
+    # 兜底：程序目录（仍在 C 盘，但只会在 Mods 盘不可写时走到这里）
+    $d = Join-Path $script:AppDir 'downloads'
+    try {
+        if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
+        return $d
+    } catch {
+        Write-Log ('创建工作目录失败，退回系统临时目录: ' + $_.Exception.Message)
+        return $env:TEMP
+    }
+}
+
+function Get-ModBackupRoot {
+    $b = [string]$script:Settings.backupDir
+    if ($b) {
+        try {
+            if (-not (Test-Path -LiteralPath $b)) { New-Item -ItemType Directory -Path $b -Force | Out-Null }
+            return $b
+        } catch { Write-Log ('备份目录不可用，改用 Mods 所在盘：' + $b + ' | ' + $_.Exception.Message) }
+    }
+    # 备份同样放在 Mods 的物理盘：卸载/覆盖大 mod 时是瞬间改名，不占 C 盘
+    $vol = Get-ModsVolumeRoot
+    $cands = @((Join-Path $vol 'ZZMI-Backup'))
+    try { $cands += (Join-Path (Split-Path -Parent ([string]$script:Settings.modsPath)) 'ZZMI-Backup') } catch {}
+    foreach ($cand in $cands) {
+        try {
+            if (-not (Test-Path -LiteralPath $cand)) { New-Item -ItemType Directory -Path $cand -Force -ErrorAction Stop | Out-Null }
+            return $cand
+        } catch { Write-Log ('创建同盘备份目录失败: ' + $cand + ' | ' + $_.Exception.Message) }
+    }
+    $d = Join-Path $script:AppDir 'backup'
+    New-Item -ItemType Directory -Path $d -Force | Out-Null
+    return $d
+}
+
+function Test-ModsVol([string]$path) {
+    try {
+        $r = [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($path))
+        return ($r -eq (Get-ModsVolumeRoot))
+    } catch { return $false }
+}
+
+# ---------------------------- 备份自动清理 ----------------------------
+# 卸载/覆盖的旧 mod 会进备份目录（同盘，瞬间改名）。这里按"保留 N 天"自动清掉过期的，
+# 也提供手动入口：清理过期 / 清空全部。
+function Get-BackupEntries {
+    $root = Get-ModBackupRoot
+    if (-not (Test-Path -LiteralPath $root)) { return @() }
+    @(Get-ChildItem -LiteralPath $root -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch '^\.' })
+}
+
+function Get-BackupEntryTime($entry) {
+    # 目录名形如 20261208_073000，优先按名字判断（改名搬移不会动名字，比时间戳可靠）
+    $m = [regex]::Match($entry.Name, '^(\d{8})_(\d{6})')
+    if ($m.Success) {
+        try { return [datetime]::ParseExact($m.Value, 'yyyyMMdd_HHmmss', $null) } catch {}
+    }
+    try { return $entry.LastWriteTime } catch {}
+    return (Get-Date)
+}
+
+function Get-BackupTotalMB {
+    $sum = 0.0
+    foreach ($e in (Get-BackupEntries)) {
+        try {
+            if ($e.PSIsContainer) { $sum += [double](Get-ChildItem -LiteralPath $e.FullName -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum }
+            else { $sum += [double]$e.Length }
+        } catch {}
+    }
+    return [math]::Round($sum / 1MB, 1)
+}
+
+function Invoke-BackupCleanup([int]$days = 0) {
+    $res = @{ removed = 0; failed = 0; freedMB = 0; kept = 0; days = 0 }
+    if ($days -le 0) { $days = [int]$script:Settings.backupKeepDays }
+    if ($days -le 0) { return $res }
+    $res.days = $days
+    $root = Get-ModBackupRoot
+    if (-not (Test-Path -LiteralPath $root)) { return $res }
+    $limit = (Get-Date).AddDays(-$days)
+    $freed = 0.0
+    foreach ($e in (Get-BackupEntries)) {
+        $t = Get-BackupEntryTime $e
+        if ($t -ge $limit) { $res.kept++; continue }
+        $size = 0.0
+        try {
+            if ($e.PSIsContainer) { $size = [double](Get-ChildItem -LiteralPath $e.FullName -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum }
+            else { $size = [double]$e.Length }
+        } catch {}
+        try {
+            if ($e.PSIsContainer) { Remove-Item -LiteralPath $e.FullName -Recurse -Force -ErrorAction Stop }
+            else { Remove-Item -LiteralPath $e.FullName -Force -ErrorAction Stop }
+            $res.removed++; $freed += $size
+        } catch {
+            $res.failed++
+            Write-Log ('清理备份失败: ' + $e.FullName + ' | ' + $_.Exception.Message)
+        }
+    }
+    $res.freedMB = [math]::Round($freed / 1MB, 1)
+    if ($res.removed -gt 0 -or $res.failed -gt 0) {
+        Write-Log ('备份清理：删除 ' + $res.removed + ' 项，失败 ' + $res.failed + ' 项，释放 ' + $res.freedMB + ' MB，保留 ' + $res.kept + ' 项（保留 ' + $days + ' 天）')
+    }
+    return $res
+}
+
+function Clear-AllBackups {
+    $entries = @(Get-BackupEntries)
+    if ($entries.Count -eq 0) { return @{ removed = 0; failed = 0; freedMB = 0 } }
+    $removed = 0; $failed = 0; $freed = 0.0
+    foreach ($e in $entries) {
+        try {
+            if ($e.PSIsContainer) { $freed += [double](Get-ChildItem -LiteralPath $e.FullName -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum }
+            else { $freed += [double]$e.Length }
+            if ($e.PSIsContainer) { Remove-Item -LiteralPath $e.FullName -Recurse -Force -ErrorAction Stop }
+            else { Remove-Item -LiteralPath $e.FullName -Force -ErrorAction Stop }
+            $removed++
+        } catch { $failed++; Write-Log ('清空备份失败: ' + $e.FullName + ' | ' + $_.Exception.Message) }
+    }
+    Write-Log ('清空备份：删除 ' + $removed + ' 项，失败 ' + $failed + ' 项，释放 ' + [math]::Round($freed / 1MB, 1) + ' MB')
+    return @{ removed = $removed; failed = $failed; freedMB = [math]::Round($freed / 1MB, 1) }
+}
+
+function Open-ModsFolder {
+    $p = $script:Settings.modsPath
+    if (-not (Test-Path -LiteralPath $p)) {
+        try { New-Item -ItemType Directory -Path $p -Force | Out-Null } catch { Show-InfoBox ('Mods 文件夹不存在：' + $p) '提示' 'Warning'; return }
+    }
+    Open-FolderPath $p
+}
+
+function Launch-Game {
+    $lg = $script:Settings.launchGame
+    if (-not $lg -or -not $lg.exe -or -not (Test-Path -LiteralPath $lg.exe)) {
+        Show-InfoBox ('未找到 XXMI Launcher：' + [string]$lg.exe + "
+" + '请检查 settings.json 的 launchGame.exe') '启动游戏' 'Warning'
+        return
+    }
+    try {
+        Start-Process -FilePath $lg.exe -ArgumentList $lg.args
+        $script:StatusLabel.Text = '正在启动游戏（XXMI 注入）…'
+        Start-GameWatch
+    } catch { Show-InfoBox ('启动失败：' + $_.Exception.Message) '启动游戏' 'Error' }
+}
+
+# 启动游戏后盯一下进程：起来了状态栏显示运行中，游戏关掉自动恢复成 mod 计数，
+# 否则点过启动游戏后状态栏会一直挂着启动中不回去
+function Start-GameWatch {
+    try {
+        if ($script:GameWatchTimer) { $script:GameWatchTimer.Stop(); $script:GameWatchTimer.Dispose() }
+        $script:GameWatchTimer = $null
+        $script:GameWatchSeen = $false
+        $script:GameWatchTicks = 0
+        $t = New-Object System.Windows.Forms.Timer
+        $t.Interval = 2000
+        $t.Add_Tick({
+            try {
+                $script:GameWatchTicks = [int]$script:GameWatchTicks + 1
+                $n = 0
+                try { $n = @(Get-Process -Name ZenlessZoneZero -ErrorAction SilentlyContinue).Count } catch { $n = 0 }
+                if ($n -gt 0) {
+                    $script:GameWatchSeen = $true
+                    if ($script:StatusLabel.Text -ne '游戏运行中（关闭游戏窗口后自动恢复）') {
+                        $script:StatusLabel.Text = '游戏运行中（关闭游戏窗口后自动恢复）'
+                    }
+                    return
+                }
+                if ($script:GameWatchSeen) {
+                    $script:GameWatchTimer.Stop(); $script:GameWatchTimer.Dispose(); $script:GameWatchTimer = $null
+                    Update-StatusCount
+                    return
+                }
+                if ($script:GameWatchTicks -ge 45) {
+                    $script:GameWatchTimer.Stop(); $script:GameWatchTimer.Dispose(); $script:GameWatchTimer = $null
+                    $script:StatusLabel.Text = '游戏未能启动，请检查 XXMI Launcher'
+                }
+            } catch { }
+        })
+        $script:GameWatchTimer = $t
+        $t.Start()
+    } catch { }
+}
+function Open-UrlOrNothing($url) {
+    if ($url) { try { Start-Process $url } catch {} }
+}
+
+function Show-EditDialog($item) {
+    $meta = $item.Tag.Meta
+    $f = New-Object System.Windows.Forms.Form
+    $f.Text = '编辑 mod 信息'
+    $f.Width = 430; $f.Height = 300
+    $f.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterParent
+    $f.TopMost = $true
+    $f.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
+    $f.BackColor = $script:C_BG
+    $f.ForeColor = $script:C_FG
+    $f.Font = New-ZzzFont (9)
+
+    $rows = @(
+        @('名称', [string]$meta.name),
+        @('作者', [string]$meta.author),
+        @('来源', [string]$meta.source),
+        @('链接', [string]$meta.url)
+    )
+    $boxes = @{}
+    $y = 14
+    foreach ($r in $rows) {
+        $lbl = New-Object System.Windows.Forms.Label
+        $lbl.Text = $r[0]; $lbl.Left = 20; $lbl.Top = $y + 4; $lbl.Width = 50
+        $lbl.ForeColor = $script:C_DIM
+        $tb = New-Object System.Windows.Forms.TextBox
+        $tb.Text = $r[1]; $tb.Left = 80; $tb.Top = $y; $tb.Width = 320
+        $tb.BackColor = $script:C_INPUT; $tb.ForeColor = $script:C_FG
+        $tb.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+        $f.Controls.Add($lbl); $f.Controls.Add($tb)
+        $boxes[$r[0]] = $tb
+        $y += 42
+    }
+    $btnOk = New-FlatButton '保存'
+    $btnOk.Left = 120; $btnOk.Top = $y + 6
+    $btnOk.DialogResult = [System.Windows.Forms.DialogResult]::OK
+    $btnCancel = New-FlatButton '取消'
+    $btnCancel.Left = 230; $btnCancel.Top = $y + 6
+    $btnCancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    $f.Controls.Add($btnOk); $f.Controls.Add($btnCancel)
+    $f.AcceptButton = $btnOk; $f.CancelButton = $btnCancel
+    Scale-ZzzDialog $f
+    if ($f.ShowDialog($script:Form) -ne [System.Windows.Forms.DialogResult]::OK) { return }
+    $meta.name   = $boxes['名称'].Text.Trim()
+    $meta.author = $boxes['作者'].Text.Trim()
+    $meta.source = $boxes['来源'].Text.Trim()
+    $meta.url    = $boxes['链接'].Text.Trim()
+    if (-not $meta.name) { $meta.name = $item.Tag.BaseName }
+    $meta.folder = $item.Tag.BaseName
+    Set-CatalogEntry $meta
+    Update-List
+}
+
+function Show-HotkeyDialog {
+    $hk = $script:Settings.hotkey
+    $f = New-Object System.Windows.Forms.Form
+    $f.Text = '热键设置'
+    $f.Width = 330; $f.Height = 240
+    $f.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterParent
+    $f.TopMost = $true
+    $f.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
+    $f.BackColor = $script:C_BG
+    $f.ForeColor = $script:C_FG
+    $f.Font = New-ZzzFont (9)
+    $cbCtrl = New-Object System.Windows.Forms.CheckBox
+    $cbCtrl.Text = 'Ctrl'; $cbCtrl.Left = 24; $cbCtrl.Top = 22; $cbCtrl.Width = 70
+    $cbCtrl.Checked = [bool]$hk.ctrl; $cbCtrl.BackColor = $script:C_BG; $cbCtrl.ForeColor = $script:C_FG
+    $cbAlt = New-Object System.Windows.Forms.CheckBox
+    $cbAlt.Text = 'Alt'; $cbAlt.Left = 100; $cbAlt.Top = 22; $cbAlt.Width = 60
+    $cbAlt.Checked = [bool]$hk.alt; $cbAlt.BackColor = $script:C_BG; $cbAlt.ForeColor = $script:C_FG
+    $cbShift = New-Object System.Windows.Forms.CheckBox
+    $cbShift.Text = 'Shift'; $cbShift.Left = 168; $cbShift.Top = 22; $cbShift.Width = 70
+    $cbShift.Checked = [bool]$hk.shift; $cbShift.BackColor = $script:C_BG; $cbShift.ForeColor = $script:C_FG
+    $lbl = New-Object System.Windows.Forms.Label
+    $lbl.Text = '按键：'; $lbl.Left = 24; $lbl.Top = 62; $lbl.Width = 60
+    $lbl.ForeColor = $script:C_DIM
+    $cmb = New-Object System.Windows.Forms.ComboBox
+    $cmb.Left = 90; $cmb.Top = 58; $cmb.Width = 110
+    $cmb.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
+    $keys = @()
+    for ($i = 1; $i -le 12; $i++) { $keys += 'F' + $i }
+    for ($i = 0; $i -le 9; $i++) { $keys += '' + $i }
+    for ($i = 65; $i -le 90; $i++) { $keys += [string][char]$i }
+    $keys += @('SPACE', 'HOME', 'END', 'PGUP', 'PGDN')
+    foreach ($k in $keys) { $cmb.Items.Add($k) | Out-Null }
+    $cur = ([string]$hk.key).ToUpper()
+    if ($cmb.Items.Contains($cur)) { $cmb.SelectedItem = $cur } else { $cmb.SelectedItem = 'F12' }
+    $cmb.BackColor = $script:C_INPUT; $cmb.ForeColor = $script:C_FG
+    $cmb.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
+    $btnOk = New-FlatButton '保存'
+    $btnOk.Left = 70; $btnOk.Top = 108; $btnOk.Width = 80
+    $btnOk.DialogResult = [System.Windows.Forms.DialogResult]::OK
+    $btnCancel = New-FlatButton '取消'
+    $btnCancel.Left = 165; $btnCancel.Top = 108; $btnCancel.Width = 80
+    $btnCancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    foreach ($c in @($cbCtrl, $cbAlt, $cbShift, $lbl, $cmb, $btnOk, $btnCancel)) { $f.Controls.Add($c) }
+    $f.AcceptButton = $btnOk; $f.CancelButton = $btnCancel
+    Scale-ZzzDialog $f
+    if ($f.ShowDialog($script:Form) -ne [System.Windows.Forms.DialogResult]::OK) { return }
+    $script:Settings.hotkey.ctrl  = $cbCtrl.Checked
+    $script:Settings.hotkey.alt   = $cbAlt.Checked
+    $script:Settings.hotkey.shift = $cbShift.Checked
+    $script:Settings.hotkey.key   = [string]$cmb.SelectedItem
+    Save-Settings
+    if ($script:HelperProvidingHotkey) {
+        Update-HotkeyCaptions
+        Show-InfoBox ('已保存：' + (Get-HotkeyLabel) + '。' + "
+" + '该热键由启动器常驻宿主提供，重新启动程序后生效。') '热键设置' 'Information'
+        return
+    }
+    if (Register-Hotkey) {
+        Update-HotkeyCaptions
+        Show-InfoBox ('热键已改为 ' + (Get-HotkeyLabel)) '热键设置' 'Information'
+    } else {
+        Show-InfoBox '热键注册失败（可能被其他程序占用），已保留原热键。' '热键设置' 'Warning'
+        Register-Hotkey | Out-Null
+        Update-HotkeyCaptions
+    }
+}
+
+function Update-HotkeyCaptions {
+    $label = (Get-HotkeyLabel)
+    $script:Form.Text = ('绝区零 MOD 管理器  ·  ' + $label)
+    $script:HintLabel.Text = ('热键 ' + $label + ' 显示/隐藏  ·  改动后请在游戏内按 F10 重新加载')
+}
+
+function Show-SettingsDialog {
+    $f = New-Object System.Windows.Forms.Form
+    $f.Text = '设置'
+    $f.Width = 600; $f.Height = 405
+    $f.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterParent
+    $f.TopMost = $true
+    $f.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
+    $f.MaximizeBox = $false; $f.MinimizeBox = $false
+    $f.BackColor = $script:C_BG
+    $f.ForeColor = $script:C_FG
+    $f.Font = New-ZzzFont (9)
+    $script:SettingsDlg = $f
+    $lbl1 = New-Object System.Windows.Forms.Label
+    $lbl1.Text = 'Mods 文件夹'; $lbl1.Left = 20; $lbl1.Top = 26; $lbl1.AutoSize = $true
+    $lbl1.ForeColor = $script:C_DIM
+    $tbMods = New-Object System.Windows.Forms.TextBox
+    $tbMods.Left = 180; $tbMods.Top = 22; $tbMods.Width = 288
+    $tbMods.Text = [string]$script:Settings.modsPath
+    $tbMods.AutoSize = $false; $tbMods.Height = 24
+    $tbMods.BackColor = $script:C_INPUT; $tbMods.ForeColor = $script:C_FG
+    $tbMods.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+    $btnPick1 = New-FlatButton '浏览…'
+    $btnPick1.Left = 478; $btnPick1.Top = 20; $btnPick1.Width = 84
+
+    $lbl2 = New-Object System.Windows.Forms.Label
+    $lbl2.Text = '下载临时目录'; $lbl2.Left = 20; $lbl2.Top = 78; $lbl2.AutoSize = $true
+    $lbl2.ForeColor = $script:C_DIM
+    $tbTemp = New-Object System.Windows.Forms.TextBox
+    $tbTemp.Left = 180; $tbTemp.Top = 74; $tbTemp.Width = 288
+    $tbTemp.Text = [string]$script:Settings.tempDir
+    $tbTemp.AutoSize = $false; $tbTemp.Height = 24
+    $tbTemp.BackColor = $script:C_INPUT; $tbTemp.ForeColor = $script:C_FG
+    $tbTemp.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+    $btnPick2 = New-FlatButton '浏览…'
+    $btnPick2.Left = 478; $btnPick2.Top = 72; $btnPick2.Width = 84
+
+    $lblNote = New-Object System.Windows.Forms.Label
+    $lblNote.Text = '下载/解压在此目录进行，完成后移入 Mods。留空则自动用 Mods 所在的那块盘（如 E:\ZZMI-Temp），不占 C 盘。'
+    $lblNote.Left = 180; $lblNote.Top = 106; $lblNote.Width = 388; $lblNote.Height = 44
+    $lblNote.ForeColor = $script:C_DIM
+    $lblNote.Font = New-ZzzFont (8.5)
+
+    $lbl3 = New-Object System.Windows.Forms.Label
+    $lbl3.Text = '备份保留'; $lbl3.Left = 20; $lbl3.Top = 162; $lbl3.AutoSize = $true
+    $lbl3.ForeColor = $script:C_DIM
+    $tbDays = New-Object System.Windows.Forms.TextBox
+    $tbDays.Left = 180; $tbDays.Top = 158; $tbDays.Width = 52
+    $tbDays.Text = [string]$script:Settings.backupKeepDays
+    $tbDays.AutoSize = $false; $tbDays.Height = 24
+    $tbDays.BackColor = $script:C_INPUT; $tbDays.ForeColor = $script:C_FG
+    $tbDays.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+    $lbl3b = New-Object System.Windows.Forms.Label
+    $lbl3b.Text = '天（卸载/覆盖的旧 mod 超期自动删除，0 = 不自动删）'
+    $lbl3b.Left = 242; $lbl3b.Top = 162; $lbl3b.Width = 330
+    $lbl3b.ForeColor = $script:C_DIM
+    $lbl3b.Font = New-ZzzFont (8.5)
+    $btnBakOpen = New-FlatButton '打开备份目录'
+    $btnBakOpen.Left = 128; $btnBakOpen.Top = 196; $btnBakOpen.Width = 140
+    $btnBakClean2 = New-FlatButton '清理过期备份'
+    $btnBakClean2.Left = 280; $btnBakClean2.Top = 196; $btnBakClean2.Width = 130
+    $btnBakWipe = New-FlatButton '清空备份'
+    $btnBakWipe.Left = 422; $btnBakWipe.Top = 196; $btnBakWipe.Width = 110
+
+    $lblScale = New-Object System.Windows.Forms.Label
+    $lblScale.Text = '窗口适配'; $lblScale.Left = 20; $lblScale.Top = 240; $lblScale.AutoSize = $true
+    $lblScale.ForeColor = $script:C_DIM
+    $cmbScale = New-Object System.Windows.Forms.ComboBox
+    $cmbScale.Left = 180; $cmbScale.Top = 236; $cmbScale.Width = 330
+    $cmbScale.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
+    $cmbScale.BackColor = $script:C_INPUT; $cmbScale.ForeColor = $script:C_FG
+    [void]$cmbScale.Items.Add('1920×1080 · 标准')
+    [void]$cmbScale.Items.Add('2560×1440 · 2K 大字')
+    [void]$cmbScale.Items.Add('3840×2160 · 4K 最大字')
+    $cmbScale.SelectedIndex = switch ([string]$script:WindowProfile) { '2560x1440' { 1 } '3840x2160' { 2 } default { 0 } }
+    $lblScaleNote = New-Object System.Windows.Forms.Label
+    $lblScaleNote.Text = '保存后立即调整主窗口、控件和文字；屏幕放不下时自动贴合桌面。'
+    $lblScaleNote.Left = 180; $lblScaleNote.Top = 274; $lblScaleNote.Width = 388; $lblScaleNote.Height = 34
+    $lblScaleNote.ForeColor = $script:C_DIM
+    $lblScaleNote.Font = New-ZzzFont (8.5)
+
+    $btnOk = New-FlatButton '保存'
+    $btnOk.Left = 205; $btnOk.Top = 330; $btnOk.Width = 90
+    $btnOk.DialogResult = [System.Windows.Forms.DialogResult]::OK
+    $btnCancel = New-FlatButton '取消'
+    $btnCancel.Left = 311; $btnCancel.Top = 330; $btnCancel.Width = 90
+    $btnCancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+
+    foreach ($c in @($lbl1, $tbMods, $btnPick1, $lbl2, $tbTemp, $btnPick2, $lblNote, $lbl3, $tbDays, $lbl3b, $btnBakOpen, $btnBakClean2, $btnBakWipe, $lblScale, $cmbScale, $lblScaleNote, $btnOk, $btnCancel)) { $f.Controls.Add($c) }
+    $f.AcceptButton = $btnOk
+    $f.CancelButton = $btnCancel
+
+    $btnPick1.Add_Click({
+        $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+        $dlg.Description = '选择 Mods 文件夹（通常是 XXMI Launcher 里的 ZZMI\Mods）'
+        try { if ($tbMods.Text -and (Test-Path -LiteralPath $tbMods.Text)) { $dlg.SelectedPath = $tbMods.Text } } catch {}
+        if ($dlg.ShowDialog($script:Form) -eq [System.Windows.Forms.DialogResult]::OK) { $tbMods.Text = $dlg.SelectedPath }
+    })
+    $btnPick2.Add_Click({
+        $dlg2 = New-Object System.Windows.Forms.FolderBrowserDialog
+        $dlg2.Description = '选择下载临时目录（建议与 Mods 同一块盘，留空则自动用 Mods 所在盘）'
+        try { if ($tbTemp.Text -and (Test-Path -LiteralPath $tbTemp.Text)) { $dlg2.SelectedPath = $tbTemp.Text } } catch {}
+        if ($dlg2.ShowDialog($script:Form) -eq [System.Windows.Forms.DialogResult]::OK) { $tbTemp.Text = $dlg2.SelectedPath }
+    })
+    $btnBakOpen.Add_Click({
+        try { Open-FolderPath (Get-ModBackupRoot) } catch { Write-Log ('打开备份目录异常: ' + $_.Exception.Message) }
+    })
+    $btnBakClean2.Add_Click({
+        $d = 0
+        if (-not [int]::TryParse($tbDays.Text.Trim(), [ref]$d)) { $d = [int]$script:Settings.backupKeepDays }
+        $r = Invoke-BackupCleanup $d
+        Show-InfoBox ('已按「保留 {0} 天」清理备份。' + "
+
+" + '删除：{1} 项' + "
+" + '保留：{2} 项' + "
+" + '释放：{3} MB' + "
+" + '失败：{4} 项') -f $r.days, $r.removed, $r.kept, $r.freedMB, $r.failed '清理过期备份' 'Information'
+    })
+    $btnBakWipe.Add_Click({
+        $n = @(Get-BackupEntries).Count
+        if ($n -eq 0) { Show-InfoBox '备份目录现在是空的。' '清空备份' 'Information'; return }
+        $mb = Get-BackupTotalMB
+        if (-not (Confirm-Box ('备份目录里有 {0} 项，共 {1} MB。' + "
+
+" + '全部删除后无法恢复，确定清空吗？' -f $n, $mb))) { return }
+        $r = Clear-AllBackups
+        Show-InfoBox ('已清空备份，删除 {0} 项，释放 {1} MB。' -f $r.removed, $r.freedMB) '清空备份' 'Information'
+    })
+
+    Scale-ZzzDialog $f
+    if ($f.ShowDialog($script:Form) -ne [System.Windows.Forms.DialogResult]::OK) { return }
+    $mp = $tbMods.Text.Trim()
+    if (-not $mp) { Show-InfoBox 'Mods 文件夹不能为空' '设置' 'Warning'; return }
+    if (-not (Test-Path -LiteralPath $mp)) {
+        try { New-Item -ItemType Directory -Path $mp -Force | Out-Null }
+        catch { Show-InfoBox ('无法创建该文件夹：' + $_.Exception.Message) '设置' 'Error'; return }
+    }
+    $script:Settings.modsPath = $mp
+    $script:Settings.tempDir = $tbTemp.Text.Trim()
+    $selectedProfile = @('1920x1080', '2560x1440', '3840x2160')[[Math]::Max(0, $cmbScale.SelectedIndex)]
+    $script:Settings.windowProfile = $selectedProfile
+    $keep = 0
+    if ([int]::TryParse($tbDays.Text.Trim(), [ref]$keep) -and $keep -ge 0 -and $keep -le 3650) { $script:Settings.backupKeepDays = $keep }
+    else { Show-InfoBox '备份保留天数需要填 0~3650 的整数（0 = 不自动删除）。' '设置' 'Warning'; return }
+    # 提醒：XXMI/游戏实际读取的 Mods 文件夹通常不是用户自选路径
+    $xxmiDefault = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'XXMI Launcher\ZZMI\Mods'
+    if ($mp -ne $xxmiDefault) {
+        $r = [System.Windows.Forms.MessageBox]::Show(
+            ('注意：绝区零（XXMI/ZZMI）实际读取的 mod 文件夹通常是：' + "
+" + $xxmiDefault + "
+
+" + '你设置的是：' + "
+" + $mp + "
+
+" + '如果这不是 XXMI 的真实 Mods 目录，mod 的启用/禁用不会影响游戏。仍要保存吗？'),
+            '路径确认', [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
+        if ($r -ne [System.Windows.Forms.DialogResult]::Yes) { return }
+    }
+    Save-Settings
+    Set-MainWindowProfile $selectedProfile $false
+    Update-List
+    $msgSaved = '已保存。' + "
+" + 'Mods 文件夹：' + $mp + "
+" + '下载临时目录：' + (Get-WorkTempDir) + "
+" + '备份目录：' + (Get-ModBackupRoot) + "
+" + '备份保留：' + $(if ($script:Settings.backupKeepDays -gt 0) { [string]$script:Settings.backupKeepDays + ' 天（超期自动删除）' } else { '不自动删除' })
+    Show-InfoBox $msgSaved '设置' 'Information'
+}
+
+function Get-RoundPath([System.Drawing.Rectangle]$r, [int]$rad) {
+    if ($rad -lt 1) { $rad = 1 }
+    if ($rad * 2 -gt $r.Height) { $rad = [int]($r.Height / 2) }
+    if ($rad * 2 -gt $r.Width) { $rad = [int]($r.Width / 2) }
+    $p = New-Object System.Drawing.Drawing2D.GraphicsPath
+    $d = $rad * 2
+    $p.AddArc($r.X, $r.Y, $d, $d, 180, 90)
+    $p.AddArc(($r.Right - $d), $r.Y, $d, $d, 270, 90)
+    $p.AddArc(($r.Right - $d), ($r.Bottom - $d), $d, $d, 0, 90)
+    $p.AddArc($r.X, ($r.Bottom - $d), $d, $d, 90, 90)
+    $p.CloseFigure()
+    return $p
+}
+
+# ============================================================================
+#  窗口背景：默认「橙色渐变」，也可以选图片或视频（静音循环，逐帧抓取）
+#  画法：先把背景预合成成一张跟窗口一样大的位图（BgFrame），
+#        各个容器在 Paint 里把它按自己的窗口位置裁一段贴上去，
+#        这样窗口里所有留白处都透出同一张背景，卡片照旧是实心浮在上面。
+# ============================================================================
+$script:BgKind        = 'gradient'
+$script:BgPath        = ''
+$script:BgScrim       = 15
+# 所有"框"（工具栏 / 下载条 / 切换条 / 搜索条 / 侧栏 / 状态栏）统一压暗量：
+# 同一张模糊桌面 + 同一层黑，界面才像一整块磨砂玻璃，而不是几块死黑糊在上面
+$script:GlassScrim    = 58
+$script:BgFrame       = $null
+$script:BgFrameDeep   = $null
+$script:BgFrameX      = $null
+$script:BgFrameY      = $null
+$script:BgRefresh     = $false
+$script:BgBusy        = $false
+$script:BgVideoBusy   = $false
+$script:BgScrimAt     = -1
+$script:BgFpsCount    = 0
+$script:BgFpsClock    = $null
+$script:BgComposeMs   = 0.0
+$script:BgPaintMs     = 0.0
+$script:BgGlassAt     = 0
+$script:BgPaintN      = 0
+$script:BgFrameW      = 0
+$script:BgFrameH      = 0
+$script:BgImage       = $null
+$script:BgImageStream = $null
+$script:BgVideoFrame  = $null
+$script:BgVideoBmp    = $null
+$script:BgVideoMp     = $null
+$script:BgVideoTimer  = $null
+$script:BgRtb         = $null
+$script:BgVisual      = $null
+$script:BgBytes       = $null
+$script:BgDecW        = 0
+$script:BgDecH        = 0
+$script:BgPipe          = $null
+$script:BgPipeResizeAt  = 0
+$script:BgFfmpegPath    = ''
+$script:BgFfmpegChecked = $false
+$script:BgVideoMode     = ''
+$script:BgSurfaces    = @()
+$script:BgResizeTimer = $null
+$script:BgIdleSkip     = 0
+# 背景动效开关（默认关）：关＝视频只抽一帧当静态底，整幅画面钉在窗口正中，不跟时间动、不上下滑
+$script:BgMotion       = $false
+$script:BgStill        = $null
+$script:BgStillStream  = $null
+# 视频自带的上下胶片黑边框（先裁掉再铺满，否则窗口上下会留两条黑带）
+$script:BgCropPath     = ''
+$script:BgCropL        = 0
+$script:BgCropT        = 0
+$script:BgCropW        = 0
+$script:BgCropH        = 0
+
+function Draw-BgCover([System.Drawing.Graphics]$g, [System.Drawing.Image]$img, [int]$w, [int]$h) {
+    if (-not $img -or $w -lt 2 -or $h -lt 2) { return }
+    $iw = [double]$img.Width; $ih = [double]$img.Height
+    if ($iw -lt 1 -or $ih -lt 1) { return }
+    # cover：等比放大到铺满，多出来的部分居中裁掉
+    $s = [Math]::Max($w / $iw, $h / $ih)
+    $dw = [int][Math]::Ceiling($iw * $s)
+    $dh = [int][Math]::Ceiling($ih * $s)
+    $dx = [int](($w - $dw) / 2)
+    $dy = [int](($h - $dh) / 2)
+    # 图片/视频帧一律高质量重采样：缩小时不要糊、放大时不要糊成马赛克
+    $im = $g.InterpolationMode; $po = $g.PixelOffsetMode; $cq = $g.CompositingQuality
+    try {
+        $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+        $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+        $g.CompositingQuality = [System.Drawing.Drawing2D.CompositingQuality]::HighQuality
+        $g.DrawImage($img, (New-Object System.Drawing.Rectangle($dx, $dy, $dw, $dh)))
+    } finally {
+        $g.InterpolationMode = $im; $g.PixelOffsetMode = $po; $g.CompositingQuality = $cq
+    }
+}
+
+function Draw-BgGradient([System.Drawing.Graphics]$g, [int]$w, [int]$h) {
+    $rect = New-Object System.Drawing.Rectangle(0, 0, $w, $h)
+    # 1) 竖向主渐变：上亮橙 → 中部绝区零橙 → 下部深褐 → 底部近黑
+    $cT = [System.Drawing.Color]::FromArgb(255, 255, 132, 26)
+    $cM = [System.Drawing.Color]::FromArgb(255, 206, 70, 0)
+    $cB = [System.Drawing.Color]::FromArgb(255, 74, 20, 2)
+    $cE = [System.Drawing.Color]::FromArgb(255, 16, 5, 3)
+    $br = New-Object System.Drawing.Drawing2D.LinearGradientBrush($rect, $cT, $cE, 90.0)
+    $blend = New-Object System.Drawing.Drawing2D.ColorBlend(4)
+    $blend.Colors = @($cT, $cM, $cB, $cE)
+    $blend.Positions = @(0.0, 0.30, 0.62, 1.0)
+    $br.InterpolationColors = $blend
+    $g.FillRectangle($br, $rect)
+    $br.Dispose()
+    # 2) 左上柔光（径向渐隐的高光团）
+    $cx = 0.30 * $w; $cy = 0.26 * $h
+    $rx = 0.62 * $w; $ry = 0.50 * $h
+    $gp = New-Object System.Drawing.Drawing2D.GraphicsPath
+    $gp.AddEllipse(($cx - $rx), ($cy - $ry), ($rx * 2), ($ry * 2))
+    $pg = New-Object System.Drawing.Drawing2D.PathGradientBrush($gp)
+    $pg.CenterPoint = New-Object System.Drawing.PointF($cx, $cy)
+    $pg.CenterColor = [System.Drawing.Color]::FromArgb(190, 255, 190, 110)
+    $pg.SurroundColors = @([System.Drawing.Color]::FromArgb(0, 255, 140, 40))
+    $g.FillPath($pg, $gp)
+    $pg.Dispose(); $gp.Dispose()
+    # 3) 45° 极细斜纹，呼应界面底板的碳纤质感
+    $pen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(16, 255, 255, 255), 1)
+    for ($x = -$h; $x -lt ($w + $h); $x += 38) { $g.DrawLine($pen, $x, 0, ($x + $h), $h) }
+    $pen.Dispose()
+}
+
+# 画一张完整背景（内容 + 遮罩），窗口背景与设置里的预览都走它
+function Draw-BgScene([System.Drawing.Graphics]$g, [int]$w, [int]$h) {
+    # 桌面模糊：合成好的帧本身就是"模糊+压暗"的，直接缩放铺满
+    if ($script:BgKind -eq 'blur' -and $script:BgFrame) {
+        Draw-BgCover $g $script:BgFrame $w $h
+        return
+    }
+    $g.Clear([System.Drawing.Color]::FromArgb(255, 14, 5, 2))
+    if ($script:BgKind -eq 'image' -and $script:BgImage) { Draw-BgCover $g $script:BgImage $w $h }
+    elseif ($script:BgKind -eq 'video' -and $script:BgStill) { Draw-BgCover $g $script:BgStill $w $h }
+    elseif ($script:BgKind -eq 'video' -and $script:BgVideoFrame) { Draw-BgCover $g $script:BgVideoFrame $w $h }
+    elseif ($script:BgKind -eq 'gradient') { Draw-BgGradient $g $w $h }
+    else {
+        # 视频还没解出第一帧（ffmpeg 启动 + 扫黑边要一两秒）：先铺深蓝黑占位。
+        # 以前这条兜底走的是橙色渐变，启动那一下就会有区块闪成橙色，
+        # 玻璃底图也是照这张橙图烘的，所以"部分区域变橙"一直散不掉
+        $sbWait = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 12, 15, 20))
+        $g.FillRectangle($sbWait, 0, 0, $w, $h)
+        $sbWait.Dispose()
+    }
+    $eff = [int]$script:BgScrim
+    if ($script:BgKind -eq 'gradient') { $eff = [int]([Math]::Round($eff * 0.5)) }   # 渐变本身已经压暗，遮罩减半
+    if ($eff -gt 0) {
+        $a = [int]([Math]::Round(255 * ($eff / 100.0)))
+        if ($a -gt 255) { $a = 255 }
+        $sb = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb($a, 0, 0, 0))
+        $g.FillRectangle($sb, 0, 0, $w, $h)
+        $sb.Dispose()
+    }
+}
+
+# 桌面透明/抓屏背景已整段摘除，归档在 <程序目录>\archive\透明桌面-已停用\桌面透明-原代码存档.ps1
+# 这里原来有：ZzzCapture 类型 + Get-BgWallpaper / New-BgDesktopSnapshot / New-BgBehindSnapshot
+# / Update-BgBlurFrame / Update-BgLiveFrame / Start-BgLive / Stop-BgLive / Test-BgGeometryChanged
+
+function Update-BgFrame {
+    if (-not $script:Form -or $script:Form.IsDisposed) { return }
+    try {
+        $W = [int]$script:Form.ClientSize.Width
+        $H = [int]$script:Form.ClientSize.Height
+        if ($W -lt 80 -or $H -lt 60) { return }
+        # 桌面透明/桌面抓屏背景已停用（2026-12-08）：
+        # 抓屏/放大镜/亚克力那套在这台机器上没法做到"实时且不闪"，整块功能连同试验程序
+        # 全部归档在 <程序目录>\archive\透明桌面-已停用\ 里；这里不再有任何抓屏调用。
+        # 统一按窗口尺寸合成：绘制时就是 1:1 贴图，最省 CPU（视频只在合成这一步缩放一次）
+        $fw = $W
+        $fh = $H
+        if (-not $script:BgFrame -or $script:BgFrame.Width -ne $fw -or $script:BgFrame.Height -ne $fh) {
+            # 同上：旧帧交给 GC，别在重绘期间 Dispose
+            $script:BgFrame = New-Object System.Drawing.Bitmap($fw, $fh, [System.Drawing.Imaging.PixelFormat]::Format32bppPArgb)
+        }
+        $script:BgFrameW = $W
+        $script:BgFrameH = $H
+        $g = [System.Drawing.Graphics]::FromImage($script:BgFrame)
+        try {
+            # 视频是动态的，缩放用最便宜的档位，别在背景上烧 CPU
+            if ($script:BgKind -eq 'video') {
+                $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::Bilinear
+                $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighSpeed
+            } else {
+                $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+                $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+            }
+            Draw-BgScene $g $fw $fh
+        } finally { $g.Dispose() }
+        # 卡片/分区标题补背景用（重建位图后必须同步，否则卡片还在画上一张）
+        if ('ZzzBackdrop' -as [type]) {
+            try { [ZzzBackdrop]::Image = $script:BgFrame; if (-not [ZzzBackdrop]::Form) { [ZzzBackdrop]::Form = $script:Form } } catch {}
+        }
+        Update-BgGlass -Force
+    } catch { Write-Log ('背景合成失败: ' + $_.Exception.Message) }
+}
+
+# 玻璃条/玻璃面板用的"烘好的玻璃底图"：从当前背景帧模糊+压暗一张，整窗共用同一张，
+# 所以工具栏/侧栏/列表行之间永远没有接缝。以前这张图只在"桌面模糊"模式下生成，
+# 现在背景换成视频/图片也照样烘（约 1 秒一次，约 30ms，占一个核的 3%）。
+function Update-BgGlass([switch]$Force) {
+    if (-not ('ZzzBlur' -as [type])) { return }
+    if (-not ('ZzzBackdrop' -as [type])) { return }
+    $f = $script:BgFrame
+    if (-not $f) { return }
+    $now = [Environment]::TickCount
+    if (-not $Force -and $script:BgGlassAt -ne 0 -and (($now - $script:BgGlassAt) -lt 1500)) { return }
+    $script:BgGlassAt = $now
+    try {
+        # 必须和窗口同尺寸：贴图按 1:1 像素坐标取源，尺寸不一致会画错位（出现过竖条和重影）
+        $b = [ZzzBlur]::Make($f, $f.Width, $f.Height, 14, 84, 0.14)
+        # 玻璃面保留视频的明暗层次（以前压到 16..92，整窗基本是黑的，看不出背景视频）
+        $t = [ZzzBlur]::Tint($b, 12, 150, 0.9)
+        [ZzzBackdrop]::Glass = $t
+        if (-not [ZzzBackdrop]::Form) { [ZzzBackdrop]::Form = $script:Form }
+        # 玻璃底图换了，玻璃条必须重画：否则会永远停在启动时烘的那张（那时还没视频帧，是橙色渐变）
+        try {
+            foreach ($bc in $script:BgGlassBars) {
+                if ($bc -and -not $bc.IsDisposed -and $bc.Visible) { $bc.Invalidate() }
+            }
+        } catch {}
+    } catch { Write-Log ('玻璃底图烘焙失败: ' + $_.Exception.Message) }
+}
+
+# 某个容器把自己那块背景贴出来（坐标换算到窗口客户区，所以滚动时背景不跟着动）
+# 注意：只贴本控件对应的那一小块。整张背景每次都画一遍的话，7 个容器就是 7 次全屏拷贝，
+# 视频背景时能把一个核吃满。
+function Paint-AppBackdrop([System.Drawing.Graphics]$g, $ctrl, $frame = $null, [int]$darken = 0) {
+    if (-not $script:BgFrame -or -not $script:Form -or $script:BgFrameW -le 0) { return }
+    $src = if ($frame) { $frame } else { $script:BgFrame }
+    if (-not $src) { return }
+    try {
+        $cw = [int]$ctrl.ClientSize.Width
+        $ch = [int]$ctrl.ClientSize.Height
+        if ($cw -le 0 -or $ch -le 0) { return }
+        $org = $script:Form.PointToScreen([System.Drawing.Point]::Empty)
+        $cp = $ctrl.PointToScreen([System.Drawing.Point]::Empty)
+        $sx = [int]($cp.X - $org.X)
+        $sy = [int]($cp.Y - $org.Y)
+        $dx = 0; $dy = 0; $w = $cw; $h = $ch
+        if ($sx -lt 0) { $dx = -$sx; $w += $sx; $sx = 0 }
+        if ($sy -lt 0) { $dy = -$sy; $h += $sy; $sy = 0 }
+        if (($sx + $w) -gt $script:BgFrameW) { $w = $script:BgFrameW - $sx }
+        if (($sy + $h) -gt $script:BgFrameH) { $h = $script:BgFrameH - $sy }
+        if ($w -le 0 -or $h -le 0) { return }
+        $srcR = New-Object System.Drawing.Rectangle($sx, $sy, $w, $h)
+        $dstR = New-Object System.Drawing.Rectangle($dx, $dy, $w, $h)
+        if ($src.Width -eq $script:BgFrameW -and $src.Height -eq $script:BgFrameH) {
+            $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::NearestNeighbor
+            $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::None
+        } else {
+            $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::Bilinear
+            $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::Half
+        }
+        # 背景帧本身是不透明的：直接覆盖写，省掉逐像素 alpha 混合（快 2~3 倍）
+        $cm = $g.CompositingMode
+        $g.CompositingMode = [System.Drawing.Drawing2D.CompositingMode]::SourceCopy
+        $tk = [System.Diagnostics.Stopwatch]::GetTimestamp()
+        $g.DrawImage($src, $dstR, $srcR, [System.Drawing.GraphicsUnit]::Pixel)
+        if ($script:BgKind -eq 'video') { $script:BgPaintMs = $script:BgPaintMs + ([System.Diagnostics.Stopwatch]::GetTimestamp() - $tk) * 1000.0 / [System.Diagnostics.Stopwatch]::Frequency; $script:BgPaintN = [int]$script:BgPaintN + 1 }
+        $g.CompositingMode = $cm
+        if ($darken -gt 0) {
+            $sb = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb($darken, 0, 0, 0))
+            $g.FillRectangle($sb, 0, 0, $cw, $ch)
+            $sb.Dispose()
+        }
+    } catch {}
+}
+
+# 给"不好整体做透明"的小控件（列表行、标签）画一块：更深的模糊背景 + 半透明黑
+function Paint-BgPlateRect([System.Drawing.Graphics]$g, $ctrl, [System.Drawing.Rectangle]$r, [int]$alpha) {
+    if ($r.Width -le 0 -or $r.Height -le 0) { return }
+    # 和身下那层用同一张背景、同一个压暗量：行与行之间、行与空白处才接得上
+    $done = $false
+    if ('ZzzBackdrop' -as [type]) {
+        try {
+            $gimg = [ZzzBackdrop]::Glass
+            if (-not $gimg) { $gimg = [ZzzBackdrop]::Image }
+            $done = [ZzzBackdrop]::PaintSlice($g, $ctrl, $gimg, $r, 0)
+        } catch { $done = $false }
+    }
+    if ($done) { return }
+    $src = $script:BgFrame
+    $done = $false
+    if ($src -and $script:Form) {
+        try {
+            $org = $script:Form.PointToScreen([System.Drawing.Point]::Empty)
+            $cp = $ctrl.PointToScreen([System.Drawing.Point]::Empty)
+            $sx = [int]($cp.X - $org.X) + $r.X
+            $sy = [int]($cp.Y - $org.Y) + $r.Y
+            $dw = $r.Width; $dh = $r.Height
+            $dx = 0; $dy = 0
+            if ($sx -lt 0) { $dx = -$sx; $dw += $sx; $sx = 0 }
+            if ($sy -lt 0) { $dy = -$sy; $dh += $sy; $sy = 0 }
+            if ($sy + $dh -gt $script:BgFrameH) { $dh = $script:BgFrameH - $sy }
+            if ($sx + $dw -gt $script:BgFrameW) { $dw = $script:BgFrameW - $sx }
+            if ($dw -gt 0 -and $dh -gt 0) {
+                $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::NearestNeighbor
+                $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::None
+                $g.DrawImage($src,
+                    (New-Object System.Drawing.Rectangle(($r.X + $dx), ($r.Y + $dy), $dw, $dh)),
+                    (New-Object System.Drawing.Rectangle($sx, $sy, $dw, $dh)),
+                    [System.Drawing.GraphicsUnit]::Pixel)
+                $done = $true
+            }
+        } catch { $done = $false }
+    }
+    if (-not $done) {
+        $sb = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 16, 16, 19))
+        $g.FillRectangle($sb, $r); $sb.Dispose()
+    }
+    if ($alpha -gt 0) {
+        $sb = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb($alpha, 0, 0, 0))
+        $g.FillRectangle($sb, $r); $sb.Dispose()
+    }
+}
+
+function Invalidate-BgSurfaces([switch]$Deep) {
+    $targets = if ($Deep) { @($script:BgSurfaces) } else { @($script:BgHot) }
+    foreach ($c in $targets) {
+        if (-not $c -or $c.IsDisposed) { continue }
+        # 隐藏页里的容器不重画（Visible 会把父链上的隐藏算进来）
+        if (-not $c.Visible) { continue }
+        try { $c.Invalidate([bool]$Deep) } catch {}
+    }
+}
+
+function Stop-BgVideo {
+    $script:BgGlassSeeded = $false
+    if ($script:BgVideoTimer) { try { $script:BgVideoTimer.Stop() } catch {} }
+    if ($script:BgPipe) { try { $script:BgPipe.Dispose() } catch {} }
+    $script:BgPipe = $null
+    $script:BgPipeResizeAt = 0
+    $script:BgVideoMode = ''
+    if ($script:BgVideoMp) {
+        try { $script:BgVideoMp.Stop() } catch {}
+        try { $script:BgVideoMp.Close() } catch {}
+        $script:BgVideoMp = $null
+    }
+    if ($script:BgVideoBmp) { try { $script:BgVideoBmp.Dispose() } catch {} }
+    $script:BgVideoBmp = $null
+    $script:BgVideoFrame = $null
+    $script:BgRtb = $null
+    $script:BgVisual = $null
+    $script:BgBytes = $null
+    $script:BgDecW = 0
+    $script:BgDecH = 0
+}
+
+function Get-BgFfmpeg {
+    if ($script:BgFfmpegChecked) { return $script:BgFfmpegPath }
+    $script:BgFfmpegChecked = $true
+    $cand = New-Object System.Collections.ArrayList
+    try { $c = (Get-Command 'ffmpeg.exe' -ErrorAction SilentlyContinue); if ($c) { [void]$cand.Add($c.Source) } } catch {}
+    [void]$cand.Add((Join-Path $script:AppDir 'ffmpeg.exe'))
+    @('C:\Program Files\Jellyfin\Server\ffmpeg.exe',
+      'C:\Program Files\Virtual Desktop Streamer\ffmpeg.exe',
+      'C:\ffmpeg\bin\ffmpeg.exe') | ForEach-Object { [void]$cand.Add($_) }
+    foreach ($f in $cand) {
+        if ($f -and (Test-Path -LiteralPath $f)) { $script:BgFfmpegPath = $f; return $f }
+    }
+    $script:BgFfmpegPath = ''
+    return ''
+}
+
+# 静态背景：用 ffmpeg 从视频里抽一帧（第 4 秒，跳过片头黑场）当底图，
+# 缓存到程序目录 bg-still.png；源文件路径/大小/时间戳没变就复用，不再解码。
+# 抽出来的这一帧只按 cover 居中贴一次，永远不动，所以不会再出现画面慢慢上下移。
+function Get-BgStillFrame([string]$path) {
+    if ($script:BgStill) { try { $script:BgStill.Dispose() } catch {} }
+    $script:BgStill = $null
+    if ($script:BgStillStream) { try { $script:BgStillStream.Dispose() } catch {} }
+    $script:BgStillStream = $null
+    if (-not $path) { return $null }
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    $cache = Join-Path $script:AppDir 'bg-still.png'
+    $meta = Join-Path $script:AppDir 'bg-still.txt'
+    $key = ''
+    try {
+        $it = Get-Item -LiteralPath $path
+        $key = $path + '|' + $it.Length + '|' + $it.LastWriteTimeUtc.Ticks
+    } catch { return $null }
+    $ok = $false
+    if ((Test-Path -LiteralPath $cache) -and (Test-Path -LiteralPath $meta)) {
+        try {
+            $old = Get-Content -LiteralPath $meta -Raw -Encoding UTF8
+            if (([string]$old).Trim() -eq $key) { $ok = $true }
+        } catch {}
+    }
+    if (-not $ok) {
+        $ff = Get-BgFfmpeg
+        if (-not $ff) { Write-Log '静态背景抽取失败: 没有找到 ffmpeg'; return $null }
+        try { if (Test-Path -LiteralPath $cache) { Remove-Item -LiteralPath $cache -Force -ErrorAction SilentlyContinue } } catch {}
+        $args2 = @(
+            ('-hide_banner -loglevel error -y -ss 4 -i "' + $path + '" -frames:v 1 -vf "scale=1920:-2:flags=bicubic" "' + $cache + '"'),
+            ('-hide_banner -loglevel error -y -i "' + $path + '" -frames:v 1 -vf "scale=1920:-2:flags=bicubic" "' + $cache + '"')
+        )
+        foreach ($arg in $args2) {
+            if (Test-Path -LiteralPath $cache) { break }
+            try {
+                $psi = New-Object System.Diagnostics.ProcessStartInfo($ff, $arg)
+                $psi.UseShellExecute = $false
+                $psi.CreateNoWindow = $true
+                $pr = [System.Diagnostics.Process]::Start($psi)
+                try { $pr.WaitForExit(12000) | Out-Null } catch {}
+                try { if (-not $pr.HasExited) { $pr.Kill() } } catch {}
+                try { $pr.Dispose() } catch {}
+            } catch { Write-Log ('静态背景抽取失败: ' + $_.Exception.Message) }
+        }
+        if (-not (Test-Path -LiteralPath $cache)) { Write-Log '静态背景抽取失败: ffmpeg 没有产出图片'; return $null }
+        try { Write-Utf8NoBom $meta $key } catch {}
+    }
+    try {
+        $ms = New-Object System.IO.MemoryStream(, ([IO.File]::ReadAllBytes($cache)))
+        $img = [System.Drawing.Image]::FromStream($ms)
+        $script:BgStill = $img
+        $script:BgStillStream = $ms
+        Write-Log ('静态背景已就绪: ' + $img.Width + 'x' + $img.Height + ' 源=' + $path)
+        return $img
+    } catch {
+        Write-Log ('静态背景读取失败: ' + $_.Exception.Message)
+        return $null
+    }
+}
+
+# 量视频自带黑边：抽一帧缩到 480 宽，逐行算亮度找有效画面band（这套 fairy 壁纸上下各有一大段黑边，
+# 里面有亮一点的齿孔，ffmpeg 的 cropdetect 只认左右 36px 的暗边，抓不到上下，所以自己扫行）。
+# 只接受"上下各裁掉一圈、且基本居中、留下 55%~97% 高度"的结果，正常视频一律不裁。
+function Get-BgVideoCrop([string]$path, [int]$vw, [int]$vh) {
+    $script:BgCropPath = [string]$path
+    $script:BgCropL = 0; $script:BgCropT = 0; $script:BgCropW = 0; $script:BgCropH = 0
+    if (-not $path -or $vw -lt 64 -or $vh -lt 64) { return }
+    $ff = Get-BgFfmpeg
+    if (-not $ff) { return }
+    $tmp = Join-Path $env:TEMP ('zzz-bgcrop-' + [int]$PID + '.png')
+    try { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue } } catch {}
+    try {
+        $arg = '-hide_banner -loglevel error -y -ss 3 -i "' + $path + '" -frames:v 1 -vf "scale=480:-2" "' + $tmp + '"'
+        $psi = New-Object System.Diagnostics.ProcessStartInfo($ff, $arg)
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $pr = [System.Diagnostics.Process]::Start($psi)
+        try { $pr.WaitForExit(8000) | Out-Null } catch {}
+        try { if (-not $pr.HasExited) { $pr.Kill() } } catch {}
+        try { $pr.Dispose() } catch {}
+    } catch { return }
+    if (-not (Test-Path -LiteralPath $tmp)) { return }
+    $sw = 0; $sh = 0; $rows = $null
+    try {
+        if (-not ('System.Drawing.Bitmap' -as [type])) { Add-Type -AssemblyName System.Drawing }
+        $bmp = [System.Drawing.Bitmap]::FromFile($tmp)
+        $sw = $bmp.Width; $sh = $bmp.Height
+        $bd = $bmp.LockBits((New-Object System.Drawing.Rectangle(0, 0, $sw, $sh)), [System.Drawing.Imaging.ImageLockMode]::ReadOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+        $stride = $bd.Stride
+        $buf = New-Object byte[] ($stride * $sh)
+        [System.Runtime.InteropServices.Marshal]::Copy($bd.Scan0, $buf, 0, $buf.Length)
+        $bmp.UnlockBits($bd)
+        $bmp.Dispose()
+        $rows = New-Object double[] $sh
+        for ($y = 0; $y -lt $sh; $y++) {
+            $sum = 0.0; $n = 0
+            $rowBase = $y * $stride
+            for ($x = 0; $x -lt $sw; $x += 4) {
+                $i = $rowBase + $x * 4
+                $sum += ($buf[$i + 2] + $buf[$i + 1] + $buf[$i]) / 3.0
+                $n++
+            }
+            if ($n -gt 0) { $rows[$y] = $sum / $n }
+        }
+    } catch {
+        try { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue } catch {}
+        return
+    }
+    try { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue } catch {}
+    if ($sh -lt 40) { return }
+    $thr = 20.0
+    $need = [int][Math]::Max(6, [Math]::Round($sh * 0.03))
+    $top = -1
+    for ($y = 0; $y -le ($sh - $need); $y++) {
+        $good = $true
+        for ($k = 0; $k -lt $need; $k++) { if ($rows[$y + $k] -lt $thr) { $good = $false; break } }
+        if ($good) { $top = $y; break }
+    }
+    $bot = -1
+    for ($y = $sh - 1; $y -ge ($need - 1); $y--) {
+        $good = $true
+        for ($k = 0; $k -lt $need; $k++) { if ($rows[$y - $k] -lt $thr) { $good = $false; break } }
+        if ($good) { $bot = $y; break }
+    }
+    if ($top -lt 0 -or $bot -lt 0 -or $bot -le $top) { return }
+    $chS = $bot - $top + 1
+    if ($chS -lt [int]($sh * 0.55) -or $chS -gt [int]($sh * 0.97)) { return }
+    $syS = [int](($sh - $chS) / 2)
+    if ([Math]::Abs($top - $syS) -gt [int]($sh * 0.08)) { return }
+    # 换算回源像素，再往里收 2 像素，别贴到黑边边缘；crop 要求偶数
+    $k2 = $vh / [double]$sh
+    $ty = [int][Math]::Round(($top + 2) * $k2)
+    $by = [int][Math]::Round(($bot - 1) * $k2)
+    if (($ty % 2) -ne 0) { $ty = $ty + 1 }
+    if (($by % 2) -ne 0) { $by = $by - 1 }
+    $chh = $by - $ty + 1
+    if ($chh -lt [int]($vh * 0.5) -or $chh -gt $vh) { return }
+    $script:BgCropL = 0
+    $script:BgCropT = $ty
+    $script:BgCropW = $vw
+    $script:BgCropH = $chh
+    Write-Log ('视频有效画面框: ' + $vw + 'x' + $chh + ' @0,' + $ty + '（源 ' + $vw + 'x' + $vh + '，上下黑边已裁）')
+}
+function Start-BgVideoPipe([string]$path, [int]$W, [int]$H) {
+    $ff = Get-BgFfmpeg
+    if (-not $ff) { return $false }
+    if (-not ('ZzzVideoPipe' -as [type])) { return $false }
+    if ($W -lt 80 -or $H -lt 60) { return $false }
+    $k = [Math]::Round(1 - ([int]$script:BgScrim / 100.0), 3)
+    # 源尺寸探测（48ms 左右）：源比窗口大时直接裁切，零重采样 = 原画质
+    $vw = 0; $vh = 0
+    try {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo($ff, ('-hide_banner -i "' + $path + '"'))
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardError = $true
+        $psi.RedirectStandardOutput = $true
+        $pr = [System.Diagnostics.Process]::Start($psi)
+        $txt = $pr.StandardError.ReadToEnd()
+        try { $pr.WaitForExit(3000) | Out-Null } catch {}
+        try { if (-not $pr.HasExited) { $pr.Kill() } } catch {}
+        try { $pr.Dispose() } catch {}
+        if ($txt -match 'Video:.*?(\d{2,5})x(\d{2,5})') { $vw = [int]$Matches[1]; $vh = [int]$Matches[2] }
+    } catch {}
+    if ($script:BgCropPath -ne [string]$path) { Get-BgVideoCrop $path $vw $vh }
+    # 先裁掉视频自带的黑边，再按 cover 铺满窗口：这样上下不会留两条黑带
+    $pre = ''
+    if ($script:BgCropW -gt 0 -and $script:BgCropH -gt 0 -and $script:BgCropW -le $vw -and $script:BgCropH -le $vh) {
+        $pre = 'crop=' + $script:BgCropW + ':' + $script:BgCropH + ':' + $script:BgCropL + ':' + $script:BgCropT + ','
+        $vw = $script:BgCropW
+        $vh = $script:BgCropH
+    }
+    if ($vw -ge $W -and $vh -ge $H -and $vw -gt 0) {
+        $vf = $pre + 'crop=' + $W + ':' + $H
+    } else {
+        $vf = $pre + 'scale=' + $W + ':' + $H + ':force_original_aspect_ratio=increase:flags=bicubic,crop=' + $W + ':' + $H
+    }
+    # 背景视频普遍偏暗（这套 fairy 壁纸大面积近黑），先提一档gamma再压遮罩，
+    # 不然铺到窗口上整片看着像没背景；只改亮度曲线，不动构图也不动位置
+    # 注意 ffmpeg 的 eq gamma 大于 1 才是变亮
+    $vf += ',eq=gamma=1.35:brightness=0.03:saturation=1.08'
+    $vf += ',format=bgra'
+    # 压暗用 lutrgb（查表，几乎不耗 CPU），比 colorchannelmixer 省 2/3 解码开销
+    if ($k -lt 0.999) {
+        $kk = [string]::Format([Globalization.CultureInfo]::InvariantCulture, '{0:0.###}', $k)
+        $vf += ",lutrgb=r='val*$kk':g='val*$kk':b='val*$kk'"
+    }
+    $arg = '-hide_banner -loglevel error -nostdin -stream_loop -1 -re -i "' + $path + '" -an -sn -r 20 -vf "' + $vf + '" -f rawvideo pipe:1'
+    try {
+        $pipe = New-Object ZzzVideoPipe($ff, $arg, $W, $H)
+    } catch {
+        Write-Log ('视频管线启动失败: ' + $_.Exception.Message)
+        return $false
+    }
+    Start-Sleep -Milliseconds 350
+    if (-not $pipe.Alive -and $pipe.Frames -eq 0) {
+        Write-Log ('视频管线无输出（' + $ff + '），回退 WPF 软解: ' + [string]$pipe.LastError)
+        try { $pipe.Dispose() } catch {}
+        return $false
+    }
+    $script:BgPipe = $pipe
+    $script:BgVideoMode = 'pipe'
+    return $true
+}
+
+function Start-BgVideo([string]$path) {
+    Stop-BgVideo
+    $W = [int]$script:Form.ClientSize.Width
+    $H = [int]$script:Form.ClientSize.Height
+    $ok = $false
+    if (Start-BgVideoPipe $path $W $H) { $ok = $true }
+    if (-not $ok) {
+        try {
+            Add-Type -AssemblyName PresentationCore -ErrorAction Stop
+            Add-Type -AssemblyName WindowsBase -ErrorAction Stop
+        } catch {
+            Write-Log ('视频背景不可用（WPF 媒体组件加载失败）: ' + $_.Exception.Message)
+            return $false
+        }
+        try {
+            $mp = New-Object System.Windows.Media.MediaPlayer
+            $mp.Volume = 0
+            $mp.IsMuted = $true
+            $mp.ScrubbingEnabled = $true
+            $mp.Open((New-Object System.Uri($path)))
+            $mp.Play()
+            $script:BgVideoMp = $mp
+            $script:BgVideoMode = 'wpf'
+            $ok = $true
+        } catch {
+            Write-Log ('视频背景启动失败: ' + $_.Exception.Message)
+            return $false
+        }
+    }
+    try {
+        if (-not $script:BgVideoTimer) {
+            $t = New-Object System.Windows.Forms.Timer
+            # 16ms 轮询：有新帧就画（30fps 源约每两拍一帧），抖动不会整拍丢掉
+            $t.Interval = 16
+            $t.Add_Tick({ Update-BgVideoFrame })
+            $script:BgVideoTimer = $t
+        }
+        $script:BgFpsCount = 0
+        $script:BgFpsClock = [System.Diagnostics.Stopwatch]::StartNew()
+        $script:BgVideoTimer.Start()
+    } catch {}
+    return $ok
+}
+
+function Update-BgVideoFrame {
+    if ($script:BgVideoBusy) { return }
+    if ($script:BgPipe) { Update-BgVideoFramePipe; return }
+    Update-BgVideoFrameWpf
+}
+
+function Update-BgVideoFramePipe {
+    $pipe = $script:BgPipe
+    if (-not $pipe -or -not $script:Form) { return }
+    $script:BgVideoBusy = $true
+    try {
+        if ($script:Form.WindowState -eq [System.Windows.Forms.FormWindowState]::Minimized) { return }
+        if (-not $script:Form.Visible) { return }
+        if (-not $script:Form.ContainsFocus) {
+            $script:BgIdleSkip = [int]$script:BgIdleSkip + 1
+            if (($script:BgIdleSkip % 4) -ne 0) { return }
+        } else {
+            $script:BgIdleSkip = 0
+        }
+        $W = [int]$script:Form.ClientSize.Width
+        $H = [int]$script:Form.ClientSize.Height
+        if ($W -lt 80 -or $H -lt 60) { return }
+        # 窗口尺寸变了：等稳定 300ms 再重建管线（避免拖动时反复重启 ffmpeg）
+        if ($pipe.Width -ne $W -or $pipe.Height -ne $H) {
+            if ($script:BgPipeResizeAt -eq 0) { $script:BgPipeResizeAt = [Environment]::TickCount }
+            elseif (([Environment]::TickCount - $script:BgPipeResizeAt) -gt 300) {
+                $script:BgPipeResizeAt = 0
+                $script:BgVideoBusy = $false
+                Start-BgVideo $script:BgPath | Out-Null
+                return
+            }
+            return
+        }
+        $script:BgPipeResizeAt = 0
+        if (-not $script:BgFrame -or $script:BgFrame.Width -ne $W -or $script:BgFrame.Height -ne $H) { Update-BgFrame }
+        if (-not $script:BgFrame -or $script:BgFrame.Width -ne $W -or $script:BgFrame.Height -ne $H) { return }
+        if (-not $script:BgBytes -or $script:BgBytes.Length -ne ($W * 4 * $H)) { $script:BgBytes = New-Object byte[] ($W * 4 * $H) }
+        $t0 = [System.Diagnostics.Stopwatch]::GetTimestamp()
+        if (-not $pipe.TakeFrame($script:BgBytes)) { return }
+        $rect = New-Object System.Drawing.Rectangle(0, 0, $W, $H)
+        $bd = $script:BgFrame.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::WriteOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppPArgb)
+        try { [System.Runtime.InteropServices.Marshal]::Copy($script:BgBytes, 0, $bd.Scan0, $script:BgBytes.Length) }
+        finally { $script:BgFrame.UnlockBits($bd) }
+        $script:BgComposeMs = $script:BgComposeMs + ([System.Diagnostics.Stopwatch]::GetTimestamp() - $t0) * 1000.0 / [System.Diagnostics.Stopwatch]::Frequency
+        if ('ZzzBackdrop' -as [type]) { try { [ZzzBackdrop]::Image = $script:BgFrame } catch {} }
+        if (-not $script:BgGlassSeeded) {
+            # 第一帧视频到手：立刻重烘玻璃（启动时烘的是占位色），否则玻璃条/侧栏会是另一套色
+            $script:BgGlassSeeded = $true
+            Update-BgGlass -Force
+            Invalidate-BgSurfaces -Deep
+            # 再整窗（含所有子控件）重画一次，把启动阶段任何用占位色画过的地方一次顶掉
+            try { if ($script:Form -and -not $script:Form.IsDisposed) { $script:Form.Invalidate($true) } } catch {}
+        }
+        Update-BgGlass
+        Invalidate-BgSurfaces
+        $script:BgFpsCount = [int]$script:BgFpsCount + 1
+        if ($script:BgFpsClock -and $script:BgFpsClock.ElapsedMilliseconds -ge 5000) {
+            $fps = [Math]::Round($script:BgFpsCount * 1000.0 / $script:BgFpsClock.ElapsedMilliseconds, 1)
+            $n = [int]$script:BgFpsCount
+            $cmp = if ($n -gt 0) { [Math]::Round($script:BgComposeMs / $n, 1) } else { 0 }
+            $pn = [int]$script:BgPaintN
+            $pnt = if ($pn -gt 0) { [Math]::Round($script:BgPaintMs / $pn, 1) } else { 0 }
+            $diagFrame = 'null'
+            $diagPx = ''
+            try {
+                if ($script:BgFrame) {
+                    $diagFrame = [string]$script:BgFrame.Width + 'x' + [string]$script:BgFrame.Height
+                    $px1 = $script:BgFrame.GetPixel([int]($W / 2), [int]($H / 2))
+                    $px2 = $script:BgFrame.GetPixel(10, 10)
+                    $diagPx = '中=(%R1%,%G1%,%B1%) 左=(%R2%,%G2%,%B2%)'
+                    $diagPx = $diagPx.Replace('%R1%', [string]$px1.R).Replace('%G1%', [string]$px1.G).Replace('%B1%', [string]$px1.B).Replace('%R2%', [string]$px2.R).Replace('%G2%', [string]$px2.G).Replace('%B2%', [string]$px2.B)
+                }
+            } catch { $diagPx = '像素读取失败:' + $_.Exception.Message }
+            $diagGlass = if ('ZzzBackdrop' -as [type]) { [string]([bool]([ZzzBackdrop]::Glass)) } else { 'noType' }
+            $diagKinds = $(if ('ZzzBackdrop' -as [type]) { 'BD' } else { '-BD' }) + ',' + $(if ('ZzzBlur' -as [type]) { 'BL' } else { '-BL' }) + ',' + $(if ('ZzzVideoPipe' -as [type]) { 'VP' } else { '-VP' })
+            Write-Log ('视频背景 fps=' + $fps + ' 合成=' + $cmp + 'ms 绘制=' + $pnt + 'ms 次数=' + $pn + ' 模式=ffmpeg直读 窗口=' + $W + 'x' + $H + ' | kind=' + $script:BgKind + ' vm=' + $script:BgVideoMode + ' frame=' + $diagFrame + ' glass=' + $diagGlass + ' types=' + $diagKinds + ' ' + $diagPx)
+            $script:BgFpsCount = 0
+            $script:BgComposeMs = 0
+            $script:BgPaintMs = 0
+            $script:BgPaintN = 0
+            $script:BgFpsClock.Restart()
+        }
+    } catch {} finally { $script:BgVideoBusy = $false }
+}
+
+function Update-BgVideoFrameWpf {
+    $mp = $script:BgVideoMp
+    if (-not $mp -or -not $script:Form) { return }
+    if ($script:BgVideoBusy) { return }
+    $script:BgVideoBusy = $true
+    try {
+        if ($script:Form.WindowState -eq [System.Windows.Forms.FormWindowState]::Minimized) { return }
+        if (-not $script:Form.Visible) { return }
+        # 窗口在后台（用户在别的程序里）时降到 ~8fps：还看得出在动，但不抢 CPU
+        if (-not $script:Form.ContainsFocus) {
+            $script:BgIdleSkip = [int]$script:BgIdleSkip + 1
+            if (($script:BgIdleSkip % 4) -ne 0) { return }
+        } else {
+            $script:BgIdleSkip = 0
+        }
+        $vw = [int]$mp.NaturalVideoWidth
+        $vh = [int]$mp.NaturalVideoHeight
+        if ($vw -le 0 -or $vh -le 0) { return }
+        $W = [int]$script:Form.ClientSize.Width
+        $H = [int]$script:Form.ClientSize.Height
+        if ($W -lt 80 -or $H -lt 60) { return }
+        # 窗口尺寸变了：先让 BgFrame 重建到窗口大小
+        if (-not $script:BgFrame -or $script:BgFrame.Width -ne $W -or $script:BgFrame.Height -ne $H) { Update-BgFrame }
+        if (-not $script:BgFrame -or $script:BgFrame.Width -ne $W -or $script:BgFrame.Height -ne $H) { return }
+        # WPF 直接把视频按 cover 铺进「窗口大小」的渲染目标（源分辨率解码，不预先降采样），
+        # 压暗遮罩也画在这一层里 —— GDI+ 这边就只剩 1:1 拷贝，每帧少一次全屏填充
+        if (-not $script:BgRtb -or $script:BgDecW -ne $W -or $script:BgDecH -ne $H -or $script:BgScrimAt -ne [int]$script:BgScrim) {
+            $s = [Math]::Max($W / $vw, $H / $vh)
+            $dw = [int][Math]::Ceiling($vw * $s)
+            $dh = [int][Math]::Ceiling($vh * $s)
+            $dx = [int](($W - $dw) / 2)
+            $dy = [int](($H - $dh) / 2)
+            $dv = New-Object System.Windows.Media.DrawingVisual
+            $dc = $dv.RenderOpen()
+            $dc.DrawVideo($mp, (New-Object System.Windows.Rect($dx, $dy, $dw, $dh)))
+            $sa = [int]([Math]::Round(255 * ([int]$script:BgScrim / 100.0)))
+            if ($sa -gt 0) {
+                $brush = New-Object System.Windows.Media.SolidColorBrush([System.Windows.Media.Color]::FromArgb([byte]$sa, 0, 0, 0))
+                $brush.Freeze()
+                $dc.DrawRectangle($brush, $null, (New-Object System.Windows.Rect(0, 0, $W, $H)))
+            }
+            $dc.Close()
+            $script:BgVisual = $dv
+            $script:BgRtb = New-Object System.Windows.Media.Imaging.RenderTargetBitmap($W, $H, 96, 96, [System.Windows.Media.PixelFormats]::Pbgra32)
+            $script:BgBytes = New-Object byte[] ($W * 4 * $H)
+            $script:BgDecW = $W
+            $script:BgDecH = $H
+            $script:BgScrimAt = [int]$script:BgScrim
+        }
+        $t0 = [System.Diagnostics.Stopwatch]::GetTimestamp()
+        $script:BgRtb.Render($script:BgVisual)
+        $script:BgRtb.CopyPixels($script:BgBytes, ($W * 4), 0)
+        $rect = New-Object System.Drawing.Rectangle(0, 0, $W, $H)
+        $bd = $script:BgFrame.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::WriteOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppPArgb)
+        try { [System.Runtime.InteropServices.Marshal]::Copy($script:BgBytes, 0, $bd.Scan0, $script:BgBytes.Length) }
+        finally { $script:BgFrame.UnlockBits($bd) }
+        $script:BgComposeMs = $script:BgComposeMs + ([System.Diagnostics.Stopwatch]::GetTimestamp() - $t0) * 1000.0 / [System.Diagnostics.Stopwatch]::Frequency
+        if ('ZzzBackdrop' -as [type]) { try { [ZzzBackdrop]::Image = $script:BgFrame } catch {} }
+        # 循环
+        try {
+            $dur = $mp.NaturalDuration
+            if ($dur -and $dur.HasTimeSpan) {
+                $total = $dur.TimeSpan.TotalMilliseconds
+                if ($total -gt 300 -and $mp.Position.TotalMilliseconds -gt ($total - 150)) {
+                    $mp.Position = [TimeSpan]::Zero
+                    $mp.Play()
+                }
+            }
+        } catch {}
+        Invalidate-BgSurfaces
+        # 帧率自查（每 5 秒记一条）
+        $script:BgFpsCount = [int]$script:BgFpsCount + 1
+        if ($script:BgFpsClock -and $script:BgFpsClock.ElapsedMilliseconds -ge 5000) {
+            $fps = [Math]::Round($script:BgFpsCount * 1000.0 / $script:BgFpsClock.ElapsedMilliseconds, 1)
+            $n = [int]$script:BgFpsCount
+            $cmp = if ($n -gt 0) { [Math]::Round($script:BgComposeMs / $n, 1) } else { 0 }
+            $pnt = if ($n -gt 0) { [Math]::Round($script:BgPaintMs / $n, 1) } else { 0 }
+            Write-Log ('视频背景 fps=' + $fps + ' 合成=' + $cmp + 'ms 绘制=' + $pnt + 'ms 次数=' + $script:BgPaintN + ' 源=' + $vw + 'x' + $vh + ' 窗口=' + $W + 'x' + $H)
+            $script:BgFpsCount = 0
+            $script:BgComposeMs = 0
+            $script:BgPaintMs = 0
+            $script:BgPaintN = 0
+            $script:BgFpsClock.Restart()
+        }
+    } catch {}
+    finally { $script:BgVideoBusy = $false }
+}
+
+# 换背景（切 kind / 文件 / 遮罩 / 动效），失败自动退回橙色渐变
+function Set-Background([string]$kind, [string]$path, $scrim, $motion) {
+    if ($null -eq $scrim) { $scrim = 52 }
+    if ($null -ne $motion) { $script:BgMotion = [bool]$motion }
+    $s = [int]$scrim
+    if ($s -lt 0) { $s = 0 }
+    if ($s -gt 85) { $s = 85 }
+    $script:BgScrim = $s
+    $kind = if ($kind) { ([string]$kind).ToLower() } else { 'gradient' }
+    Stop-BgVideo
+    if ($script:BgImage) { try { $script:BgImage.Dispose() } catch {} }
+    $script:BgImage = $null
+    if ($script:BgImageStream) { try { $script:BgImageStream.Dispose() } catch {} }
+    $script:BgImageStream = $null
+    $script:BgPath = ''
+    if ($kind -ne 'video') {
+        # 不播视频了就把静止底图一起放掉，别占着 8MB
+        if ($script:BgStill) { try { $script:BgStill.Dispose() } catch {} }
+        $script:BgStill = $null
+        if ($script:BgStillStream) { try { $script:BgStillStream.Dispose() } catch {} }
+        $script:BgStillStream = $null
+    }
+    if ($kind -eq 'image' -and $path -and (Test-Path -LiteralPath $path)) {
+        try {
+            # 从字节读，选中的图片不会被本程序占住
+            $ms = New-Object System.IO.MemoryStream(, ([IO.File]::ReadAllBytes($path)))
+            $script:BgImage = [System.Drawing.Image]::FromStream($ms)
+            $script:BgImageStream = $ms
+            $script:BgPath = $path
+            $script:BgKind = 'image'
+            Write-Log ('背景已切换为图片: ' + $path + ' (' + $script:BgImage.Width + 'x' + $script:BgImage.Height + ')')
+        } catch {
+            Write-Log ('图片背景加载失败: ' + $_.Exception.Message)
+            $script:BgKind = 'gradient'
+        }
+    } elseif ($kind -eq 'video' -and $path -and (Test-Path -LiteralPath $path)) {
+        $script:BgKind = 'video'
+        $script:BgPath = $path
+        $started = $false
+        if ($script:BgMotion) {
+            # 播放模式：ffmpeg 直读管线（实时视频）
+            $started = Start-BgVideo $path
+        } else {
+            # 静止模式：只抽一帧铺满，画面钉在窗口正中不动
+            $still = Get-BgStillFrame $path
+            if ($still) {
+                $started = $true
+                Write-Log ('背景已切换为视频（静止居中，不播放）: ' + $path)
+            } else {
+                Write-Log '静态背景抽取不到帧，退回播放模式'
+                $started = Start-BgVideo $path
+            }
+        }
+        if (-not $started) { $script:BgKind = 'gradient'; $script:BgPath = '' }
+    } elseif ($kind -eq 'blur') {
+        # 桌面透明/抓屏背景已停用，老设置里的 blur 一律落到渐变
+        $script:BgKind = 'gradient'
+        $script:BgPath = ''
+        Write-Log '桌面模糊背景已停用，改用渐变'
+    } else {
+        $script:BgKind = 'gradient'
+    }
+    Update-BgFrame
+    Invalidate-BgSurfaces -Deep
+}
+
+function Set-BgScrim([int]$v) {
+    if ($v -lt 0) { $v = 0 }
+    if ($v -gt 85) { $v = 85 }
+    $script:BgScrim = $v
+    Update-BgFrame
+    Invalidate-BgSurfaces -Deep
+}
+
+function Save-BackgroundSetting {
+    try {
+        $script:Settings.background = @{ kind = [string]$script:BgKind; path = [string]$script:BgPath; scrim = [int]$script:BgScrim; motion = [bool]$script:BgMotion }
+        Save-Settings
+    } catch { Write-Log ('背景设置保存失败: ' + $_.Exception.Message) }
+}
+
+
+function Init-Background {
+    # 需要透出背景的容器（工具栏/切换条/状态栏/侧栏保持实心，看起来像浮在背景上的面板）
+    $list = New-Object System.Collections.ArrayList
+    $script:BgHookOk = 0
+    foreach ($c in @($script:PageHost, $script:PageBrowse, $script:PageInstalled, $script:BrowseFlow, $script:Split, $script:BrowseSplit)) {
+        if ($c) { [void]$list.Add($c) }
+    }
+    if ($script:BrowseSplit -and $script:BrowseSplit.Panel2) { [void]$list.Add($script:BrowseSplit.Panel2) }
+    if ($script:Split -and $script:Split.Panel2) { [void]$list.Add($script:Split.Panel2) }
+    foreach ($c in $list) {
+        try { $c.Add_Paint({ $dk = 55; if ($this -eq $script:BrowseFlow) { $dk = 86 } elseif ($this -eq $script:PageBrowse -or $this -eq $script:PageHost) { $dk = 40 }; Paint-AppBackdrop $_.Graphics $this $null $dk }); $script:BgHookOk = [int]$script:BgHookOk + 1 } catch { Write-Log ('Paint钩子挂载失败 ' + $c.GetType().Name + ': ' + $_.Exception.Message) }
+    }
+    $script:BgSurfaces = @($list)
+    # 玻璃条 / 玻璃面板：自己会画背景（OnPaintBackground），只需要在换背景时被通知重画
+    $extra = New-Object System.Collections.ArrayList
+    foreach ($c in @($script:ToolBar, $script:TopBar, $script:TabBar, $script:StatusStrip,
+                     $script:BrowseBar, $script:BrowseBottom, $script:AgePanel,
+                     $(if ($script:BrowseSplit) { $script:BrowseSplit.Panel1 }),
+                     $(if ($script:Split) { $script:Split.Panel1 }))) {
+        if ($c) { [void]$extra.Add($c) }
+    }
+    $script:BgSurfaces = @($script:BgSurfaces + $extra)
+    $script:BgGlassBars = @($extra)
+    Write-Log ('背景Paint钩子挂载: ' + [int]$script:BgHookOk + ' / ' + $list.Count + ' 个容器')
+    # 真正"露在外面"的那几块：视频逐帧刷新只重画这些，父容器只在外层被揭开时自己重画
+    $hot = New-Object System.Collections.ArrayList
+    foreach ($c in @($script:BrowseFlow, $(if ($script:BrowseSplit) { $script:BrowseSplit.Panel2 }), $(if ($script:Split) { $script:Split.Panel2 }))) {
+        if ($c) { [void]$hot.Add($c) }
+    }
+    $script:BgHot = @($hot)
+    # WS_CLIPCHILDREN：父容器重画背景时不要覆盖子控件区域，
+    # 否则视频背景每帧都会把整屏 20~30 个卡片连带重画一遍（实测占了一帧一半的时间）
+    if ('ZzzWin32' -as [type]) {
+        foreach ($c in @($script:BrowseFlow, $(if ($script:BrowseSplit) { $script:BrowseSplit.Panel1 }), $(if ($script:BrowseSplit) { $script:BrowseSplit.Panel2 }), $(if ($script:Split) { $script:Split.Panel1 }), $(if ($script:Split) { $script:Split.Panel2 }), $script:PageHost)) {
+            if ($c -and $c.IsHandleCreated) { try { [ZzzWin32]::AddStyle($c.Handle, 0x02000000) } catch {} }
+        }
+    }
+    # 双缓冲：背景切片直接画到屏幕 DC 上很慢（每帧 10ms+），先画到内存再一次性贴上去
+    try {
+        $dbProp = [System.Windows.Forms.Control].GetProperty('DoubleBuffered', [System.Reflection.BindingFlags]'Instance,NonPublic')
+        foreach ($c in $script:BgSurfaces) {
+            if ($c -and -not $c.IsDisposed) { try { $dbProp.SetValue($c, $true, $null) } catch {} }
+        }
+    } catch {}
+    # 按键条 / 顶部条 / 切换条：玻璃条（同一张模糊桌面 + 同一层压暗），不再是一块死黑
+    foreach ($bar in @($script:ToolBar, $script:TopBar, $script:TabBar)) {
+        if ($bar -and $bar.PSObject.Properties['Glassy']) {
+            try { $bar.Glassy = $true; $bar.GlassAlpha = -1; $bar.GlassDeep = $false } catch {}
+        }
+    }
+    # 侧栏整块（内容分级 / 年龄分级 / mod 分区）已经是玻璃面板（ZzzGlassPanel），自己会画
+    # 卡片 / 分区标题画圆角时，把身下那层背景补上（否则圆角外面是一块死黑）
+    # 这里只把"当前背景位图 + 窗体"交给 C#，位置由 C# 用 PointToScreen 现算，不走脚本回调
+    if ('ZzzBackdrop' -as [type]) {
+        try { [ZzzBackdrop]::Form = $script:Form } catch { Write-Log ('背景钩子注册失败: ' + $_.Exception.Message) }
+    }
+    # 窗口尺寸变化后重建背景（防抖，拖拽缩放时不至于每帧重画）
+    # 注意：事件回调里不能用局部变量（$rt/$mv 在回调里是 $null，Stop() 会被空 catch 吞掉，
+    # 定时器从此永久空转 —— 这个 bug 真出现过），回调只认 $script: 变量和 $this（sender）。
+    $rt = New-Object System.Windows.Forms.Timer
+    $rt.Interval = 180
+    $rt.Add_Tick({
+        try { $this.Stop() } catch {}
+        Update-BgFrame
+        Invalidate-BgSurfaces -Deep
+    })
+    $script:BgResizeTimer = $rt
+    $script:Form.Add_ClientSizeChanged({ try { $script:BgResizeTimer.Stop(); $script:BgResizeTimer.Start() } catch {} })
+    if ($env:ZZZ_BGEV -eq '1') {
+        $script:Form.Add_ClientSizeChanged({ Write-Log ('EV ClientSizeChanged ' + $script:Form.ClientSize.Width + 'x' + $script:Form.ClientSize.Height) })
+        $script:Form.Add_LocationChanged({ Write-Log ('EV LocationChanged ' + $script:Form.Location.X + ',' + $script:Form.Location.Y) })
+        $script:Form.Add_Activated({ Write-Log 'EV Activated' })
+        $script:Form.Add_Deactivate({ Write-Log 'EV Deactivate' })
+        $mt = New-Object System.Windows.Forms.Timer
+        $mt.Interval = 2000
+        $mt.Add_Tick({ try { Write-Log ('EV state=' + $script:Form.WindowState + ' vis=' + $script:Form.Visible + ' client=' + $script:Form.ClientSize.Width + 'x' + $script:Form.ClientSize.Height + ' loc=' + $script:Form.Location.X + ',' + $script:Form.Location.Y) } catch {} })
+        $mt.Start()
+        $script:BgEvTimer = $mt
+    }
+
+    $bg = $null
+    try { $bg = $script:Settings.background } catch {}
+    $kind = 'gradient'; $path = ''; $scrim = 15; $motion = $false
+    if ($bg -is [hashtable]) {
+        if ($bg['kind']) { $kind = [string]$bg['kind'] }
+        if ($bg['path']) { $path = [string]$bg['path'] }
+        if ($null -ne $bg['scrim']) { $scrim = [int]$bg['scrim'] }
+        if ($null -ne $bg['motion']) { $motion = [bool]$bg['motion'] }
+        # 老版本默认遮罩 52%，视频被压得几乎全黑（用户反馈看不到背景视频）。只迁移一次。
+        if ($script:SettingsBgLegacy -and $kind -eq 'video' -and $scrim -gt 35) {
+            $scrim = 15
+            try {
+                $script:Settings['background'] = @{ kind = $kind; path = $path; scrim = 15 }
+                $script:Settings['bgVer'] = 2
+                Save-Settings
+                Write-Log '背景遮罩 52% -> 15%（旧版本默认值迁移）'
+            } catch {}
+        }
+    }
+    # 老版本默认底是本机 Steam 工坊那条 fairy 视频：换成随包的同一个 mp4（bg-default.mp4），
+    # 这样别人的机器上也一定是这段视频，不会因为没装 Wallpaper Engine 就变成别的底
+    $defVid = Join-Path $script:AppDir 'bg-default.mp4'
+    if ($kind -eq 'video' -and $path -and (Test-Path -LiteralPath $defVid) -and ([IO.Path]::GetFileName($path) -eq 'fairy_project.mp4')) {
+        $path = $defVid
+        $motion = $true
+        try {
+            $script:Settings['background'] = @{ kind = 'video'; path = $defVid; scrim = [int]$scrim; motion = $true }
+            $script:Settings['bgVer'] = 3
+            Save-Settings
+            Write-Log '默认视频背景改为随包的 bg-default.mp4（旧的本机壁纸路径迁移）'
+        } catch {}
+    }
+    Set-Background $kind $path $scrim $motion
+    if ('ZzzBackdrop' -as [type]) {
+        Write-Log ('背景钩子状态: image=' + ([bool]([ZzzBackdrop]::Image)) + ' form=' + ([bool]([ZzzBackdrop]::Form)) + ' frame=' + ([bool]$script:BgFrame))
+    }
+}
+
+# 设置里的背景预览：把当前选择按 16:9 画一张小图
+function New-BgVideoPreviewBitmap([int]$w, [int]$h) {
+    # 用正在播放的 WPF 播放器抓当前帧，缩到预览大小（对话框里能直接看到视频长啥样）
+    $mp = $script:BgVideoMp
+    if (-not $mp) {
+        # ffmpeg 直读模式没有 WPF 播放器，就拿管道里的当前帧缩到预览框
+        $srcFrame = $null
+        if ($script:BgFrame) { $srcFrame = $script:BgFrame }
+        elseif ($script:BgVideoFrame) { $srcFrame = $script:BgVideoFrame }
+        if ($srcFrame) {
+            $fb = New-Object System.Drawing.Bitmap($w, $h, [System.Drawing.Imaging.PixelFormat]::Format32bppPArgb)
+            $fg = [System.Drawing.Graphics]::FromImage($fb)
+            try {
+                $fg.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+                Draw-BgCover $fg $srcFrame $w $h
+                $eff2 = [int]$script:BgScrim
+                if ($eff2 -gt 0) {
+                    $a2 = [int]([Math]::Round(255 * ($eff2 / 100.0)))
+                    if ($a2 -gt 255) { $a2 = 255 }
+                    $sb2 = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb($a2, 0, 0, 0))
+                    $fg.FillRectangle($sb2, 0, 0, $w, $h)
+                    $sb2.Dispose()
+                }
+            } finally { $fg.Dispose() }
+            return $fb
+        }
+        return $null
+    }
+    $vw = [int]$mp.NaturalVideoWidth; $vh = [int]$mp.NaturalVideoHeight
+    if ($vw -le 0 -or $vh -le 0) { return $null }
+    $s = [Math]::Max($w / $vw, $h / $vh)
+    $dw = [int][Math]::Ceiling($vw * $s); $dh = [int][Math]::Ceiling($vh * $s)
+    $dx = [int](($w - $dw) / 2); $dy = [int](($h - $dh) / 2)
+    $dv = New-Object System.Windows.Media.DrawingVisual
+    $dc = $dv.RenderOpen()
+    $dc.DrawVideo($mp, (New-Object System.Windows.Rect($dx, $dy, $dw, $dh)))
+    $dc.Close()
+    $rtb = New-Object System.Windows.Media.Imaging.RenderTargetBitmap($w, $h, 96, 96, [System.Windows.Media.PixelFormats]::Pbgra32)
+    $rtb.Render($dv)
+    $bytes = New-Object byte[] ($w * 4 * $h)
+    $rtb.CopyPixels($bytes, ($w * 4), 0)
+    $bmp = New-Object System.Drawing.Bitmap($w, $h, [System.Drawing.Imaging.PixelFormat]::Format32bppPArgb)
+    $bd = $bmp.LockBits((New-Object System.Drawing.Rectangle(0, 0, $w, $h)), [System.Drawing.Imaging.ImageLockMode]::WriteOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppPArgb)
+    try { [System.Runtime.InteropServices.Marshal]::Copy($bytes, 0, $bd.Scan0, $bytes.Length) }
+    finally { $bmp.UnlockBits($bd) }
+    # 遮罩跟着一起画，所见即所得
+    $eff = [int]$script:BgScrim
+    if ($eff -gt 0) {
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        $a = [int]([Math]::Round(255 * ($eff / 100.0)))
+        if ($a -gt 255) { $a = 255 }
+        $sb = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb($a, 0, 0, 0))
+        $g.FillRectangle($sb, 0, 0, $w, $h)
+        $sb.Dispose(); $g.Dispose()
+    }
+    return $bmp
+}
+
+function New-BgPreviewBitmap([int]$w, [int]$h) {
+    if ($script:BgKind -eq 'video') {
+        try {
+            $vb = New-BgVideoPreviewBitmap $w $h
+            if ($vb) { return $vb }
+        } catch {}
+    }
+    $bmp = New-Object System.Drawing.Bitmap($w, $h, [System.Drawing.Imaging.PixelFormat]::Format32bppPArgb)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    try {
+        $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+        Draw-BgScene $g $w $h
+    } finally { $g.Dispose() }
+    return $bmp
+}
+
+# ----------------------------------------------------------------------------
+# 个人档案（右上角胶囊）：头像 / 昵称 / 等级 / 电量 / 丁尼 / 菲林
+#   · 游戏本体不对外提供本地读取接口，所以资料由「个人档案」面板填一次，
+#     电量按游戏规则（每 6 分钟回 1 点，上限 240）自动走表，随时看得到当前值。
+# ----------------------------------------------------------------------------
+$script:ProfileFile = Join-Path $script:AppDir 'profile.json'
+$script:Profile = @{
+    name = '未绑定账号'; uid = ''; server = '新艾利都'; level = 1
+    avatar = ''; battery = 0; batteryAt = ''; batteryMax = 240
+    dennies = 0; film = 0
+}
+
+function Load-Profile {
+    try {
+        if (Test-Path -LiteralPath $script:ProfileFile) {
+            $o = Get-Content -LiteralPath $script:ProfileFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            foreach ($k in @('name', 'uid', 'server', 'avatar', 'batteryAt')) {
+                if ($null -ne $o.$k) { $script:Profile[$k] = [string]$o.$k }
+            }
+            foreach ($k in @('level', 'battery', 'batteryMax')) {
+                if ($null -ne $o.$k) { $script:Profile[$k] = [int]$o.$k }
+            }
+            foreach ($k in @('dennies', 'film')) {
+                if ($null -ne $o.$k) { $script:Profile[$k] = [long]$o.$k }
+            }
+        }
+    } catch { Write-Log ('个人档案读取失败: ' + $_.Exception.Message) }
+}
+
+function Save-Profile {
+    try {
+        $o = [ordered]@{
+            name = [string]$script:Profile['name']; uid = [string]$script:Profile['uid']
+            server = [string]$script:Profile['server']; level = [int]$script:Profile['level']
+            avatar = [string]$script:Profile['avatar']; battery = [int]$script:Profile['battery']
+            batteryAt = [string]$script:Profile['batteryAt']; batteryMax = [int]$script:Profile['batteryMax']
+            dennies = [long]$script:Profile['dennies']; film = [long]$script:Profile['film']
+        }
+        $json = $o | ConvertTo-Json -Depth 4
+        [IO.File]::WriteAllText($script:ProfileFile, $json, (New-Object System.Text.UTF8Encoding($false)))
+    } catch { Write-Log ('个人档案保存失败: ' + $_.Exception.Message) }
+}
+
+# 返回 @(当前电量, 上限, 满电还需秒数)
+function Get-ProfileBatteryNow {
+    $max = 240
+    try { $max = [int]$script:Profile['batteryMax'] } catch {}
+    if ($max -le 0) { $max = 240 }
+    $v = 0
+    try { $v = [int]$script:Profile['battery'] } catch {}
+    if ($v -lt 0) { $v = 0 }
+    if ($v -ge $max) { return @($max, $max, 0) }
+    $sec = 0.0
+    $at = [string]$script:Profile['batteryAt']
+    if ($at) {
+        try { $sec = ([DateTime]::Now - [DateTime]::Parse($at)).TotalSeconds } catch { $sec = 0 }
+    }
+    if ($sec -lt 0) { $sec = 0 }
+    $add = [int][Math]::Floor($sec / 360.0)
+    $cur = [Math]::Min($max, $v + $add)
+    $rest = [int][Math]::Max(0, ($max - $cur) * 360 - ($sec - [Math]::Floor($sec / 360.0) * 360))
+    return @($cur, $max, $rest)
+}
+
+function Format-Plain([long]$v) {
+    if ($v -ge 100000000L) { return ('{0:0.##}亿' -f ($v / 100000000.0)) }
+    if ($v -ge 10000L) { return ('{0:0.#}万' -f ($v / 10000.0)) }
+    return $v.ToString('#,0')
+}
+
+function Update-ProfileChip {
+    $c = $script:ProfileChip
+    if (-not $c) { return }
+    try {
+        $b = Get-ProfileBatteryNow
+        $c.PlayerName = [string]$script:Profile['name']
+        $c.Uid = [string]$script:Profile['uid']
+        $c.Level = [int]$script:Profile['level']
+        $c.Battery = [int]$b[0]
+        $c.BatteryMax = [int]$b[1]
+        $c.Dennies = [long]$script:Profile['dennies']
+        $c.Film = [long]$script:Profile['film']
+        $av = [string]$script:Profile['avatar']
+        if ($av -and (Test-Path -LiteralPath $av)) {
+            if ($script:ProfileAvatarPath -ne $av -or -not $c.Avatar) {
+                try {
+                    if ($c.Avatar) { $c.Avatar.Dispose() }
+                    $c.Avatar = [System.Drawing.Image]::FromFile($av)
+                    $script:ProfileAvatarPath = $av
+                } catch { $c.Avatar = $null }
+            }
+        } else {
+            $script:ProfileAvatarPath = ''
+        }
+        $c.Invalidate()
+    } catch { Write-Log ('档案胶囊刷新失败: ' + $_.Exception.Message) }
+}
+
+function Show-ProfileDialog {
+    $f = New-Object System.Windows.Forms.Form
+    $f.Text = '个人档案'
+    $f.Width = 560; $f.Height = 430
+    $f.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterParent
+    $f.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
+    $f.MaximizeBox = $false; $f.MinimizeBox = $false
+    $f.BackColor = $script:C_BG
+    $f.ForeColor = $script:C_FG
+    $f.Font = New-ZzzFont (9)
+    $f.TopMost = $true
+
+    $t = New-Object System.Windows.Forms.Label
+    $t.Text = '个人档案'
+    $t.Left = 22; $t.Top = 14; $t.AutoSize = $true
+    $t.Font = New-ZzzFont (11) -Heavy
+    $t.ForeColor = $script:C_ACCENT
+    $f.Controls.Add($t)
+
+    # 头像预览 + 选择
+    $pv = New-Object System.Windows.Forms.Panel
+    $pv.Left = 24; $pv.Top = 52; $pv.Width = 72; $pv.Height = 72
+    $pv.BackColor = $script:C_PANEL
+    $pv.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+    $pv.BackgroundImageLayout = [System.Windows.Forms.ImageLayout]::Zoom
+    $f.Controls.Add($pv)
+    $btnAv = New-FlatButton '选择头像…' 100
+    $btnAv.Left = 24; $btnAv.Top = 132
+    $f.Controls.Add($btnAv)
+
+    $newAvatar = [string]$script:Profile['avatar']
+
+    $rows = @(
+        @('昵称', 'name', 120),
+        @('UID', 'uid', 190),
+        @('服务器', 'server', 200),
+        @('等级', 'level', 80),
+        @('电量', 'battery', 80),
+        @('丁尼', 'dennies', 150),
+        @('菲林', 'film', 150)
+    )
+    $boxes = @{}
+    $y = 54
+    foreach ($r in $rows) {
+        $lb = New-Object System.Windows.Forms.Label
+        $lb.Text = [string]$r[0]
+        $lb.Left = 150; $lb.Top = ($y + 4); $lb.Width = 56; $lb.AutoSize = $false
+        $lb.ForeColor = $script:C_DIM
+        $lb.Font = New-ZzzFont (9)
+        $f.Controls.Add($lb)
+        $tb = New-Object System.Windows.Forms.TextBox
+        $tb.Left = 210; $tb.Top = $y; $tb.Width = [int]$r[2]
+        $tb.BackColor = $script:C_INPUT; $tb.ForeColor = $script:C_FG
+        $tb.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+        $tb.Font = New-ZzzFont (9.5)
+        $tb.Text = [string]$script:Profile[[string]$r[1]]
+        $f.Controls.Add($tb)
+        $boxes[[string]$r[1]] = $tb
+        $y += 34
+    }
+
+    $hint = New-Object System.Windows.Forms.Label
+    $hint.Text = '电量按游戏规则每 6 分钟回 1 点、上限 240，填一次就会自己走表；头像裁成正方形效果最好。' + "
+" + '资料只存在本机 profile.json，不上传任何地方；点右上角头像可随时再改。'
+    $hint.Left = 24; $hint.Top = 288; $hint.Width = 512; $hint.Height = 40
+    $hint.ForeColor = $script:C_DIM
+    $hint.Font = New-ZzzFont (8)
+    $f.Controls.Add($hint)
+
+    if ($newAvatar -and (Test-Path -LiteralPath $newAvatar)) {
+        try { $pv.BackgroundImage = [System.Drawing.Image]::FromFile($newAvatar) } catch {}
+    }
+
+    $btnAv.Add_Click({
+        $dlg = New-Object System.Windows.Forms.OpenFileDialog
+        $dlg.Filter = '图片|*.png;*.jpg;*.jpeg;*.bmp;*.webp|所有文件|*.*'
+        if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+            $script:ProfileDlgAvatar = $dlg.FileName
+            try {
+                if ($pv.BackgroundImage) { $pv.BackgroundImage.Dispose() }
+                $pv.BackgroundImage = [System.Drawing.Image]::FromFile($dlg.FileName)
+                $pv.BackgroundImageLayout = [System.Windows.Forms.ImageLayout]::Zoom
+            } catch {}
+        }
+    })
+
+    $btnOk = New-FlatButton '保存' 100 -Primary
+    $btnOk.Left = 336; $btnOk.Top = 348
+    $btnCancel = New-FlatButton '取消' 100
+    $btnCancel.Left = 444; $btnCancel.Top = 348
+    $f.Controls.Add($btnOk); $f.Controls.Add($btnCancel)
+
+    $btnCancel.Add_Click({ $f.Close() })
+    $btnOk.Add_Click({
+        $script:Profile['name'] = ([string]$boxes['name'].Text).Trim()
+        if (-not $script:Profile['name']) { $script:Profile['name'] = '未绑定账号' }
+        $script:Profile['uid'] = ([string]$boxes['uid'].Text).Trim()
+        $script:Profile['server'] = ([string]$boxes['server'].Text).Trim()
+        $lv = 0; try { $lv = [int](([string]$boxes['level'].Text) -replace '[^0-9]', '') } catch {}
+        if ($lv -gt 0) { $script:Profile['level'] = $lv }
+        $bt = 0; try { $bt = [int](([string]$boxes['battery'].Text) -replace '[^0-9]', '') } catch {}
+        $script:Profile['battery'] = $bt
+        $script:Profile['batteryAt'] = (Get-Date).ToString('s')
+        $dn = 0L; try { $dn = [long](([string]$boxes['dennies'].Text) -replace '[^0-9]', '') } catch {}
+        $fm = 0L; try { $fm = [long](([string]$boxes['film'].Text) -replace '[^0-9]', '') } catch {}
+        $script:Profile['dennies'] = $dn
+        $script:Profile['film'] = $fm
+        if ($script:ProfileDlgAvatar) { $script:Profile['avatar'] = $script:ProfileDlgAvatar }
+        Save-Profile
+        $script:ProfileAvatarPath = ''
+        Update-ProfileChip
+        $f.Close()
+    })
+
+    $script:ProfileDlgAvatar = ''
+    $f.Add_Shown({ try { $f.Activate() } catch {} })
+    Scale-ZzzDialog $f
+    [void]$f.ShowDialog($script:Form)
+    try { if ($pv.BackgroundImage) { $pv.BackgroundImage.Dispose() } } catch {}
+    $f.Dispose()
+}
+
+# ----------------------------------------------------------------------------
+# XXMI 一键部署：XXMI Launcher（加载器）+ ZZMI 插件（绝区零模型导入器）
+# ----------------------------------------------------------------------------
+function Get-XxmiState {
+    $roots = New-Object System.Collections.Generic.List[string]
+    foreach ($r in @(
+            (Join-Path $env:APPDATA 'XXMI Launcher'),
+            (Join-Path $env:LOCALAPPDATA 'XXMI Launcher'),
+            (Join-Path $env:LOCALAPPDATA 'Programs\XXMI Launcher'),
+            'E:\XXMI', 'E:\XXMI Launcher', 'E:\XXMI-Launcher', 'D:\XXMI', 'D:\XXMI Launcher', 'C:\XXMI')) {
+        if ($r) { $roots.Add($r) | Out-Null }
+    }
+    foreach ($hk in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+            'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+            'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*')) {
+        try {
+            Get-ItemProperty -Path $hk -ErrorAction SilentlyContinue |
+                Where-Object { $_.DisplayName -like '*XXMI*' -and $_.InstallLocation } |
+                ForEach-Object { $roots.Add([string]$_.InstallLocation) | Out-Null }
+        } catch {}
+    }
+    $launcher = ''; $root = ''
+    foreach ($r in $roots) {
+        if (-not $r) { continue }
+        foreach ($rel in @('Resources\Bin\XXMI Launcher.exe', 'XXMI Launcher.exe', 'Bin\XXMI Launcher.exe')) {
+            $c = Join-Path $r $rel
+            if (Test-Path -LiteralPath $c) { $launcher = $c; $root = $r; break }
+        }
+        if ($launcher) { break }
+    }
+    $zzmi = $false
+    if ($root) {
+        if (Test-Path -LiteralPath (Join-Path $root 'ZZMI\d3d11.dll')) { $zzmi = $true }
+    }
+    return [pscustomobject]@{ Launcher = $launcher; Root = $root; Zzmi = $zzmi }
+}
+
+function Get-XxmiRelease {
+    try {
+        $j = Invoke-RestMethod -Uri 'https://api.github.com/repos/SpectrumQT/XXMI-Launcher/releases/latest' -UserAgent $script:UA -TimeoutSec 20 -ErrorAction Stop
+        $a = @($j.assets) | Where-Object { $_.name -like '*Installer*Online*.msi' } | Select-Object -First 1
+        if (-not $a) { $a = @($j.assets) | Where-Object { $_.name -like '*.msi' } | Select-Object -First 1 }
+        $z = @($j.assets) | Where-Object { $_.name -like '*Portable*.zip' } | Select-Object -First 1
+        if ($a) {
+            return [pscustomobject]@{
+                Version = [string]$j.tag_name
+                Url     = [string]$a.browser_download_url
+                Size    = [long]$a.size
+                ZipUrl  = if ($z) { [string]$z.browser_download_url } else { '' }
+                ZipSize = if ($z) { [long]$z.size } else { 0L }
+            }
+        }
+    } catch {}
+    # 兜底：直连最新已知版本（GitHub API 被墙时还能装）
+    return [pscustomobject]@{
+        Version = 'v2.5.0'
+        Url     = 'https://github.com/SpectrumQT/XXMI-Launcher/releases/download/v2.5.0/XXMI-Launcher-Installer-Online-v2.5.0.msi'
+        Size    = 103527936L
+        ZipUrl  = 'https://github.com/SpectrumQT/XXMI-Launcher/releases/download/v2.5.0/XXMI-Launcher-Portable-v2.5.0.zip'
+        ZipSize = 61136855L
+    }
+}
+
+function Set-XxmiUi([hashtable]$ui, [string]$stage, $pct, [double]$ratio, [System.Drawing.Color]$color) {
+    if (-not $ui) { return }
+    try { if ($stage) { $ui.Lbl.Text = $stage } } catch {}
+    try { if ($null -ne $pct) { $ui.Pct.Text = [string]$pct } } catch {}
+    try {
+        if ($ratio -ge 0) {
+            $w = [int]([Math]::Min(1.0, [Math]::Max(0.0, $ratio)) * ($ui.Track.Width - 2))
+            if ($w -lt 1 -and $ratio -gt 0) { $w = 1 }
+            $ui.Fill.Width = $w
+        }
+    } catch {}
+    if ($color -ne [System.Drawing.Color]::Empty) { try { $ui.Fill.BackColor = $color } catch {} }
+    try { $ui.Lbl.Refresh(); $ui.Pct.Refresh(); $ui.Track.Refresh() } catch {}
+}
+
+function Get-XxmiPortableTarget {
+    # 免安装版落点：用户目录（不需要管理员，跟盘符无关）
+    $p = Join-Path $env:LOCALAPPDATA 'Programs\XXMI Launcher'
+    return $p
+}
+
+function Start-XxmiDownloadAsync([string]$url, [string]$out) {
+    try {
+        $ps = [powershell]::Create()
+        $null = $ps.AddScript({
+                param($u, $o, $ua)
+                try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
+                try {
+                    $wc = New-Object System.Net.WebClient
+                    $wc.Headers.Add('User-Agent', $ua)
+                    $wc.DownloadFile($u, $o)
+                } catch {
+                    $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+                    if (-not (Test-Path -LiteralPath $curl)) { $curl = 'curl.exe' }
+                    & $curl '-s' '-L' '--max-time' '1800' '-A' $ua '-o' $o $u 2>&1 | Out-Null
+                    if (-not (Test-Path -LiteralPath $o)) { throw }
+                    if ((Get-Item -LiteralPath $o).Length -le 0) { throw }
+                }
+            }).AddParameters(@{ u = $url; o = $out; ua = $script:UA })
+        $h = $ps.BeginInvoke()
+        Write-Log ('XXMI 下载开始: ' + $url)
+        return @{ Ps = $ps; Handle = $h }
+    } catch {
+        Write-Log ('XXMI 下载启动失败: ' + $_.Exception.Message)
+        return $null
+    }
+}
+
+function Show-XxmiSetupDialog([switch]$Force) {
+    $st0 = Get-XxmiState
+    if (-not $Force) {
+        if ($st0.Launcher -and $st0.Zzmi) {
+            [void][System.Windows.Forms.MessageBox]::Show("XXMI Launcher 与 ZZMI 插件都已经就位：
+$($st0.Launcher)", '无需部署')
+            return
+        }
+        if ($st0.Launcher -and -not $st0.Zzmi) {
+            # 加载器有了、插件没装：直接打开 XXMI，让官方签名流程去装 ZZMI
+            try { Start-Process -FilePath $st0.Launcher } catch {
+                [void][System.Windows.Forms.MessageBox]::Show("打开失败：$($_.Exception.Message)
+路径：$($st0.Launcher)", 'XXMI')
+                return
+            }
+            [void][System.Windows.Forms.MessageBox]::Show("已打开 XXMI Launcher。
+
+在里面选 Zenless Zone Zero → 点 Install，ZZMI 插件会自动下载部署（约 15 MB，官方签名校验）。
+装完回到这里，这个按钮会自动变灰。", '装 ZZMI 插件')
+            Update-XxmiButton
+            return
+        }
+    }
+
+    $rel = Get-XxmiRelease
+    $f = New-Object System.Windows.Forms.Form
+    $f.Text = '一键部署 XXMI'
+    $f.Width = 672; $f.Height = 372
+    $f.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterParent
+    $f.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
+    $f.MaximizeBox = $false; $f.MinimizeBox = $false
+    $f.BackColor = $script:C_BG
+    $f.ForeColor = $script:C_FG
+    $f.Font = New-ZzzFont (9)
+    $f.TopMost = $true
+
+    $t = New-Object System.Windows.Forms.Label
+    $t.Text = '一键部署 mod 环境'
+    $t.Left = 22; $t.Top = 14; $t.AutoSize = $true
+    $t.Font = New-ZzzFont (11.5) -Heavy
+    $t.ForeColor = $script:C_ACCENT
+    $f.Controls.Add($t)
+
+    $sub = New-Object System.Windows.Forms.Label
+    $sub.Text = '绝区零的 mod 靠这两样才能跑起来：'
+    $sub.Left = 24; $sub.Top = 48; $sub.AutoSize = $true
+    $sub.ForeColor = $script:C_DIM
+    $sub.Font = New-ZzzFont (9)
+    $f.Controls.Add($sub)
+
+    $xxmiTitle = 'XXMI Launcher  ·  ' + [string]$rel.Version
+    $lines = @(
+        @('①', $xxmiTitle, '加载器本体 —— 管插件、注入游戏。下载官方安装包（约 99 MB）后静默装好'),
+        @('②', 'ZZMI 插件', '绝区零专用模型导入器 —— 装完自动打开 XXMI，点一下 Install 即可（约 15 MB）')
+    )
+    $y = 76
+    foreach ($ln in $lines) {
+        $n = New-Object System.Windows.Forms.Label
+        $n.Text = [string]$ln[0]
+        $n.Left = 26; $n.Top = $y; $n.Width = 18; $n.AutoSize = $false
+        $n.ForeColor = $script:C_ACCENT; $n.Font = New-ZzzFont (10) -Heavy
+        $f.Controls.Add($n)
+        $nm = New-Object System.Windows.Forms.Label
+        $nm.Text = [string]$ln[1]
+        $nm.Left = 48; $nm.Top = $y; $nm.AutoSize = $true
+        $nm.ForeColor = $script:C_FG; $nm.Font = New-ZzzFont (9.5) -Heavy
+        $f.Controls.Add($nm)
+        $ds = New-Object System.Windows.Forms.Label
+        $ds.Text = [string]$ln[2]
+        $ds.Left = 48; $ds.Top = ($y + 23); $ds.Width = 590; $ds.Height = 18; $ds.AutoSize = $false
+        $ds.ForeColor = $script:C_DIM; $ds.Font = New-ZzzFont (8.5)
+        $f.Controls.Add($ds)
+        $y += 56
+    }
+
+    $where = New-Object System.Windows.Forms.Label
+    $where.Text = '默认装到 ' + (Join-Path $env:APPDATA 'XXMI Launcher') + '；被系统策略拦了会自动改走免安装版（不要管理员）。' + "
+" + '装好后这个按钮自动变灰；要重装就删掉 XXMI 目录再点一次。'
+    $where.Left = 24; $where.Top = 190; $where.Width = 620; $where.Height = 34; $where.AutoSize = $false
+    $where.ForeColor = $script:C_DIM; $where.Font = New-ZzzFont (8)
+    $f.Controls.Add($where)
+
+    $track = New-Object System.Windows.Forms.Panel
+    $track.Left = 24; $track.Top = 232; $track.Width = 616; $track.Height = 10
+    $track.BackColor = $script:C_LINE
+    $f.Controls.Add($track)
+    $fill = New-Object System.Windows.Forms.Panel
+    $fill.Left = 1; $fill.Top = 1; $fill.Width = 0; $fill.Height = 8
+    $fill.BackColor = $script:C_ACCENT
+    $track.Controls.Add($fill)
+
+    $lblStage = New-Object System.Windows.Forms.Label
+    $lblStage.Text = '准备就绪，点右下角「开始部署」'
+    $lblStage.Left = 24; $lblStage.Top = 248; $lblStage.Width = 616; $lblStage.Height = 20; $lblStage.AutoSize = $false
+    $lblStage.ForeColor = $script:C_FG; $lblStage.Font = New-ZzzFont (9)
+    $f.Controls.Add($lblStage)
+    $lblPct = New-Object System.Windows.Forms.Label
+    $lblPct.Text = ''
+    $lblPct.Left = 24; $lblPct.Top = 264; $lblPct.Width = 616; $lblPct.Height = 20; $lblPct.AutoSize = $false
+    $lblPct.ForeColor = $script:C_DIM; $lblPct.Font = New-ZzzFont (8.5)
+    $f.Controls.Add($lblPct)
+
+    $btnGo = New-FlatButton '开始部署' 118 -Primary
+    $btnGo.Left = 404; $btnGo.Top = 300
+    $btnClose = New-FlatButton '关闭' 100
+    $btnClose.Left = 534; $btnClose.Top = 300
+    $f.Controls.Add($btnGo); $f.Controls.Add($btnClose)
+
+    $ui = @{ Lbl = $lblStage; Pct = $lblPct; Track = $track; Fill = $fill }
+    $script:XxmiCancel = $false
+    $script:XxmiGo = 'deploy'
+    $xxmiTmp = Join-Path $env:TEMP 'xxmi_setup'
+    $xxmiMsi = Join-Path $xxmiTmp ('XXMI-Launcher-Installer-' + ([string]$rel.Version -replace '[^\w\.\-]', '') + '.msi')
+    $script:XxmiRun = @{ Phase = 'idle'; Ps = $null; Handle = $null; Proc = $null; Msi = $xxmiMsi; Size = 0L }
+
+    # 状态机跑在定时器里：全程走正常消息循环，不在模态窗里手工泵消息（会卡死）
+    $tmr = New-Object System.Windows.Forms.Timer
+    $tmr.Interval = 220
+    $script:XxmiTmr = $tmr
+    $tmr.Add_Tick({
+            $r = $script:XxmiRun
+            if (-not $r) { return }
+            $yellow = [System.Drawing.Color]::FromArgb(243, 227, 0)
+            $green = [System.Drawing.Color]::FromArgb(120, 214, 120)
+            $red = [System.Drawing.Color]::FromArgb(235, 96, 74)
+
+            # ---------- 下载阶段（安装包 / 免安装包 共用轮询） ----------
+            if (($r.Phase -eq 'download') -or ($r.Phase -eq 'dlportable')) {
+                $len = 0
+                try { $len = (Get-Item -LiteralPath $r.Msi -ErrorAction Stop).Length } catch {}
+                $isMsi = ($r.Phase -eq 'download')
+                $head = if ($isMsi) { '正在下载 XXMI Launcher …' } else { '安装器被系统策略拦了，正在下载免安装版 …' }
+                if ($r.Handle -and (-not $r.Handle.IsCompleted)) {
+                    if ($r.Size -gt 0) {
+                        $ratio = [Math]::Min(1.0, [double]$len / [double]$r.Size)
+                        Set-XxmiUi $ui $head ('{0:0}%   {1:0.0} / {2:0.0} MB' -f ($ratio * 100), ($len / 1MB), ($r.Size / 1MB)) $ratio $yellow
+                    } else {
+                        Set-XxmiUi $ui $head ('{0:0.0} MB' -f ($len / 1MB)) (-1) $yellow
+                    }
+                    return
+                }
+                if ($r.Handle) {
+                    $okDl = $true
+                    try { $r.Ps.EndInvoke($r.Handle) | Out-Null } catch { $okDl = $false; Write-Log ('XXMI 下载异常: ' + $_.Exception.Message) }
+                    try { $r.Ps.Dispose() } catch {}
+                    $r.Ps = $null; $r.Handle = $null
+                    if ((-not $okDl) -or ($len -le 0)) {
+                        Write-Log 'XXMI 部署: 下载失败'
+                        Set-XxmiUi $ui '下载失败：网络被拦或超时。开代理后重试，或点「打开下载页」手动下' '' 1 $red
+                        $r.Phase = 'idle'
+                        $script:XxmiGo = 'folder'
+                        $btnGo.Text = '打开下载页'
+                        $btnGo.Enabled = $true
+                        $this.Stop()
+                        try { Start-Process ([string]$rel.Url) } catch {}
+                        return
+                    }
+                }
+                if ($len -le 0) {
+                    # 复用已有文件时长度取自磁盘；这里兜底再读一次
+                    try { $len = (Get-Item -LiteralPath $r.Msi -ErrorAction Stop).Length } catch {}
+                }
+                Write-Log ('XXMI 部署: 下载完成 ' + $len + ' 字节')
+                if ($isMsi) {
+                    Set-XxmiUi $ui '下载完成，正在静默安装（1–3 分钟，别关窗口）…' ('{0:0.0} MB' -f ($len / 1MB)) 1 $yellow
+                    $log = Join-Path $xxmiTmp 'install.log'
+                    try {
+                        $r.Proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', ('"' + $r.Msi + '"'), '/qn', '/norestart', '/l*v', ('"' + $log + '"')) -PassThru
+                        $r.Phase = 'install'
+                    } catch {
+                        Write-Log ('XXMI 部署: msiexec 启动失败 ' + $_.Exception.Message)
+                        Set-XxmiUi $ui ('启动安装程序失败：' + $_.Exception.Message) '' 1 $red
+                        $r.Phase = 'idle'; $btnGo.Enabled = $true; $this.Stop()
+                    }
+                } else {
+                    $tgt = [string]$r.Target
+                    Set-XxmiUi $ui ('免安装版已下好，正在解压到 ' + $tgt + ' …') ('{0:0.0} MB' -f ($len / 1MB)) 1 $yellow
+                    $r.Phase = 'busy'
+                    try { $null = New-Item -ItemType Directory -Force -Path $tgt } catch {}
+                    $7z = ''
+                    foreach ($c in @('E:\7-Zip\7z.exe', 'C:\Program Files\7-Zip\7z.exe', 'C:\Program Files (x86)\7-Zip\7z.exe')) {
+                        if (Test-Path -LiteralPath $c) { $7z = $c; break }
+                    }
+                    if ($7z) {
+                        try {
+                            $r.Proc = Start-Process -FilePath $7z -ArgumentList @('x', '-y', ('-o' + $tgt), ('"' + $r.Msi + '"')) -PassThru -WindowStyle Hidden
+                            $r.Phase = 'unzip'
+                        } catch { $7z = '' }
+                    }
+                    if (-not $7z) {
+                        try {
+                            Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue
+                            [IO.Compression.ZipFile]::ExtractToDirectory($r.Msi, $tgt)
+                            $r.Phase = 'verify'
+                        } catch {
+                            Write-Log ('XXMI 部署: 解压失败 ' + $_.Exception.Message)
+                            Set-XxmiUi $ui ('解压失败：' + $_.Exception.Message + '；压缩包在 ' + $xxmiTmp) '' 1 $red
+                            $r.Phase = 'idle'; $script:XxmiGo = 'folder'
+                            $btnGo.Text = '打开下载目录'; $btnGo.Enabled = $true; $this.Stop()
+                        }
+                    }
+                }
+                return
+            }
+
+            switch ([string]$r.Phase) {
+                'install' {
+                    if ($r.Proc -and (-not $r.Proc.HasExited)) { return }
+                    $r.Phase = 'busy'
+                    $code = -1
+                    try { $code = $r.Proc.ExitCode } catch {}
+                    Write-Log ('XXMI 部署: 静默安装结束 code=' + $code)
+                    $now = Get-XxmiState
+                    if ($now.Launcher) {
+                        Write-Log ('XXMI 部署: 安装成功 ' + $now.Launcher)
+                        Set-XxmiUi $ui 'XXMI Launcher 已装好，正在打开它 …' '' 1 $green
+                        try { Start-Process -FilePath $now.Launcher } catch {}
+                        Set-XxmiUi $ui '完成。在 XXMI 里选 Zenless Zone Zero → 点 Install 装 ZZMI 插件，装完本按钮自动变灰' '' 1 $green
+                        $r.Phase = 'done'
+                        $script:XxmiGo = 'open'
+                        $btnGo.Text = '再打开 XXMI'
+                        $btnGo.Enabled = $true
+                        $this.Stop()
+                        Update-XxmiButton
+                        return
+                    }
+                    # 静默安装被系统策略/权限拦（1625、1603 等）→ 换免安装版，全程不用管理员
+                    Write-Log ('XXMI 部署: 静默安装失败 code=' + $code + '，改走免安装版')
+                    $zipPath = Join-Path $xxmiTmp ('XXMI-Launcher-Portable-' + ([string]$rel.Version -replace '[^\w\.\-]', '') + '.zip')
+                    $r.Msi = $zipPath
+                    $r.Target = Get-XxmiPortableTarget
+                    $haveZip = $false
+                    try { $haveZip = ((Test-Path -LiteralPath $zipPath) -and ((Get-Item -LiteralPath $zipPath).Length -gt 30MB)) } catch {}
+                    if ($haveZip) {
+                        $r.Size = (Get-Item -LiteralPath $zipPath).Length
+                        $r.Ps = $null
+                        $r.Handle = $null
+                        $r.Phase = 'dlportable'
+                        Set-XxmiUi $ui '复用已下好的免安装包，准备解压 …' '' 1 $yellow
+                        return
+                    }
+                    Set-XxmiUi $ui '安装器被系统策略拦了（代码 ' + $code + '），正在下载免安装版，不用管理员 …' '' 0.02 $yellow
+                    $r.Size = [long]$rel.ZipSize
+                    $dlz = Start-XxmiDownloadAsync ([string]$rel.ZipUrl) $zipPath
+                    if (-not $dlz) {
+                        Set-XxmiUi $ui ('免安装版也下不下来，压缩包可以手动下。目录：' + $xxmiTmp) '' 1 $red
+                        $r.Phase = 'idle'; $script:XxmiGo = 'folder'
+                        $btnGo.Text = '打开下载目录'; $btnGo.Enabled = $true; $this.Stop()
+                        return
+                    }
+                    $r.Ps = $dlz.Ps; $r.Handle = $dlz.Handle; $r.Phase = 'dlportable'
+                }
+                'unzip' {
+                    if ($r.Proc -and (-not $r.Proc.HasExited)) { return }
+                    $r.Phase = 'busy'
+                    Write-Log 'XXMI 部署: 解压完成，开始校验'
+                    $r.Phase = 'verify'
+                }
+                'verify' {
+                    $r.Phase = 'busy'
+                    $now = Get-XxmiState
+                    Write-Log ('XXMI 部署: 校验结果 Launcher=' + [string]$now.Launcher + ' Zzmi=' + [string]$now.Zzmi)
+                    if ($now.Launcher) {
+                        Set-XxmiUi $ui 'XXMI Launcher 已就位，正在打开它 …' '' 1 $green
+                        try { Start-Process -FilePath $now.Launcher } catch {}
+                        Set-XxmiUi $ui '完成。在 XXMI 里选 Zenless Zone Zero → 点 Install 装 ZZMI 插件，装完本按钮自动变灰' '' 1 $green
+                        $r.Phase = 'done'; $script:XxmiGo = 'open'
+                        $btnGo.Text = '再打开 XXMI'; $btnGo.Enabled = $true; $this.Stop()
+                        Update-XxmiButton
+                    } else {
+                        Set-XxmiUi $ui ('解压完了但没找到 XXMI Launcher.exe，位置：' + [string]$r.Target) '' 1 $red
+                        $r.Phase = 'idle'; $script:XxmiGo = 'folder'
+                        $btnGo.Text = '打开下载目录'; $btnGo.Enabled = $true; $this.Stop()
+                    }
+                }
+                'interactive' {
+                    if ($r.Proc -and (-not $r.Proc.HasExited)) { return }
+                    $r.Phase = 'busy'
+                    $f.TopMost = $true
+                    $now = Get-XxmiState
+                    if ($now.Launcher) {
+                        Set-XxmiUi $ui 'XXMI Launcher 已装好，正在打开它 …' '' 1 $green
+                        try { Start-Process -FilePath $now.Launcher } catch {}
+                        Set-XxmiUi $ui '完成。在 XXMI 里选 Zenless Zone Zero → 点 Install 装 ZZMI 插件，装完本按钮自动变灰' '' 1 $green
+                        $r.Phase = 'done'; $script:XxmiGo = 'open'
+                        $btnGo.Text = '再打开 XXMI'; $btnGo.Enabled = $true; $this.Stop()
+                        Update-XxmiButton
+                    } else {
+                        Set-XxmiUi $ui '还是没装上。安装包已经留着，可以手动双击装：' $xxmiTmp 1 $red
+                        $r.Phase = 'idle'; $script:XxmiGo = 'folder'
+                        $btnGo.Text = '打开安装包目录'; $btnGo.Enabled = $true; $this.Stop()
+                    }
+                }
+            }
+        })
+
+    $btnClose.Add_Click({ $script:XxmiCancel = $true; $f.Close() })
+
+    $btnGo.Add_Click({
+            $r = $script:XxmiRun
+            if ($script:XxmiGo -eq 'open') {
+                $s = Get-XxmiState
+                if ($s.Launcher) { try { Start-Process -FilePath $s.Launcher } catch {} }
+                return
+            }
+            if ($script:XxmiGo -eq 'folder') {
+                try { Start-Process -FilePath 'explorer.exe' -ArgumentList $xxmiTmp } catch {}
+                return
+            }
+            if ($r.Phase -ne 'idle') { return }
+            $btnGo.Enabled = $false
+            $null = New-Item -ItemType Directory -Force -Path $xxmiTmp
+            $r.Msi = $xxmiMsi
+            $haveIt = $false
+            try { $haveIt = ((Test-Path -LiteralPath $xxmiMsi) -and ((Get-Item -LiteralPath $xxmiMsi).Length -gt 30MB)) } catch {}
+            $yellow = [System.Drawing.Color]::FromArgb(243, 227, 0)
+            $red = [System.Drawing.Color]::FromArgb(235, 96, 74)
+            if ($haveIt) {
+                Write-Log 'XXMI 部署: 复用已下好的安装包'
+                Set-XxmiUi $ui '复用上次下好的安装包，正在静默安装（1–3 分钟）…' '' 1 $yellow
+                try {
+                    $r.Proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', ('"' + $xxmiMsi + '"'), '/qn', '/norestart') -PassThru
+                    $r.Phase = 'install'
+                    $this.Start()
+                } catch {
+                    Set-XxmiUi $ui ('启动安装程序失败：' + $_.Exception.Message) '' 1 $red
+                    $btnGo.Enabled = $true
+                }
+                return
+            }
+            Set-XxmiUi $ui '正在连接 GitHub …' '' 0.02 $yellow
+            Write-Log ('XXMI 部署: 开始下载 ' + [string]$rel.Url)
+            $dl = Start-XxmiDownloadAsync ([string]$rel.Url) $xxmiMsi
+            if (-not $dl) {
+                Set-XxmiUi $ui '下载任务没起来（可能被安全软件拦了），点「打开下载页」手动下' '' 1 $red
+                $script:XxmiGo = 'folder'
+                $btnGo.Text = '打开下载页'; $btnGo.Enabled = $true
+                try { Start-Process ([string]$rel.Url) } catch {}
+                return
+            }
+            $r.Ps = $dl.Ps; $r.Handle = $dl.Handle; $r.Size = [long]$rel.Size; $r.Phase = 'download'
+            $this.Start()
+        })
+
+    $f.Add_Shown({ try { $f.Activate() } catch {} })
+    $f.Add_FormClosed({
+            $script:XxmiCancel = $true
+            # 关窗时用 $script: 引用停表：这里 $this 是窗口不是定时器，且函数作用域的 $tmr 在回调里取不到
+            try { if ($script:XxmiTmr) { $script:XxmiTmr.Stop(); $script:XxmiTmr.Dispose(); $script:XxmiTmr = $null } } catch {}
+            $r = $script:XxmiRun
+            if ($r -and $r.Ps) { try { $r.Ps.Stop() } catch {}; try { $r.Ps.Dispose() } catch {} }
+            $script:XxmiRun = $null
+        })
+    Scale-ZzzDialog $f
+    [void]$f.ShowDialog($script:Form)
+    $f.Dispose()
+}
+
+function Update-XxmiButton {
+    if (-not $script:BtnXxmi) { return }
+    $now = [DateTime]::Now
+    if ($script:XxmiCheckAt -and (($now - $script:XxmiCheckAt).TotalMilliseconds -lt 2500)) { return }
+    $script:XxmiCheckAt = $now
+    $st = Get-XxmiState
+    $t = '一键装 XXMI'
+    if ($st.Launcher -and $st.Zzmi) { $t = 'XXMI 已就绪' }
+    elseif ($st.Launcher) { $t = '装 ZZMI 插件' }
+    if ($script:BtnXxmi.Text -ne $t) {
+        $script:BtnXxmi.Text = $t
+        $script:BtnXxmi.Width = Get-BtnWidth $t
+    }
+    $script:BtnXxmi.Enabled = -not ($st.Launcher -and $st.Zzmi)
+    $script:XxmiState = $st
+}
+
+function Show-BackgroundDialog {
+    $f = New-Object System.Windows.Forms.Form
+    $f.Text = '背景设置'
+    $f.Width = 660; $f.Height = 402
+    $f.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterParent
+    $f.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
+    $f.MaximizeBox = $false; $f.MinimizeBox = $false
+    $f.BackColor = $script:C_BG
+    $f.ForeColor = $script:C_FG
+    $f.Font = New-ZzzFont (9)
+    $f.TopMost = $true
+
+    # 进来先记住原始设置，点取消要还原
+    $oldKind = [string]$script:BgKind
+    $oldPath = [string]$script:BgPath
+    $oldScrim = [int]$script:BgScrim
+    $oldMotion = [bool]$script:BgMotion
+
+    $lblTitle = New-Object System.Windows.Forms.Label
+    $lblTitle.Text = '窗口背景'
+    $lblTitle.Left = 22; $lblTitle.Top = 16; $lblTitle.AutoSize = $true
+    $lblTitle.Font = New-ZzzFont (11) -Heavy
+    $lblTitle.ForeColor = $script:C_ACCENT
+
+    # 桌面模糊/透明背景已停用（归档在 archive\透明桌面-已停用），这里只保留渐变/图片/视频
+    $btnGrad = New-FlatButton '橙色渐变' 112
+    $btnGrad.Left = 22; $btnGrad.Top = 48
+    $btnImg = New-FlatButton '选图片…' 104
+    $btnImg.Left = 142; $btnImg.Top = 48
+    $btnVid = New-FlatButton '选视频…' 104
+    $btnVid.Left = 254; $btnVid.Top = 48
+    # 视频背景的动效开关：默认静止（抽一帧铺满、钉在窗口正中、不上下滑）
+    $mSel = '动效：静止'
+    if ($script:BgMotion) { $mSel = '动效：播放' }
+    $btnMotion = New-FlatButton $mSel 116
+    $btnMotion.Left = 366; $btnMotion.Top = 48
+
+    # 预览
+    $prev = New-Object System.Windows.Forms.Panel
+    $prev.Left = 22; $prev.Top = 92; $prev.Width = 288; $prev.Height = 162
+    $prev.BackColor = $script:C_PANEL
+    $prev.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+    $prev.BackgroundImageLayout = [System.Windows.Forms.ImageLayout]::Stretch
+    $script:BgDlgPrev = $prev
+
+    $lblCur = New-Object System.Windows.Forms.Label
+    $lblCur.Left = 326; $lblCur.Top = 96; $lblCur.Width = 300; $lblCur.Height = 46
+    $lblCur.ForeColor = $script:C_FG
+    $lblCur.Font = New-ZzzFont (9)
+
+    $lblTip = New-Object System.Windows.Forms.Label
+    $lblTip.Left = 326; $lblTip.Top = 146; $lblTip.Width = 300; $lblTip.Height = 100
+    $lblTip.ForeColor = $script:C_DIM
+    $lblTip.Font = New-ZzzFont (8.5)
+    $lblTip.Text = '图片：jpg / png / bmp / gif / webp' + "
+" + '视频：mp4 / mov / webm / mkv / avi' + "
+" + '视频默认抽一帧铺满，钉在窗口正中、不上下滑' + "
+" + '要它真动，点「动效」切成播放；取消可还原'
+
+    $lblScrim = New-Object System.Windows.Forms.Label
+    $lblScrim.Text = '压暗遮罩'
+    $lblScrim.Left = 22; $lblScrim.Top = 272; $lblScrim.AutoSize = $true
+    $lblScrim.ForeColor = $script:C_DIM
+    $slScrim = New-Object System.Windows.Forms.Panel
+    $slScrim.Left = 96; $slScrim.Top = 260; $slScrim.Width = 380; $slScrim.Height = 28
+    $slScrim.BackColor = $script:C_BG
+    $slScrim.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $script:BgDlgVal = [int]$script:BgScrim
+    $slScrim.Add_Paint({
+        $g = $_.Graphics
+        $cw = [int]$slScrim.ClientSize.Width; $ch = [int]$slScrim.ClientSize.Height
+        $pad = 9
+        $tw = $cw - $pad * 2
+        $cy = [int]($ch / 2)
+        $frac = 0.0
+        if ($script:BgDlgVal -gt 0) { $frac = ([double]$script:BgDlgVal) / 80.0 }
+        $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+        # 轨道：深色底 + 已选段黄
+        $bBase = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 46, 36, 26))
+        $g.FillRectangle($bBase, $pad, ($cy - 4), $tw, 8)
+        $bBase.Dispose()
+        $vw = [int]($tw * $frac)
+        if ($vw -gt 0) {
+            $bOn = New-Object System.Drawing.SolidBrush($script:C_ACCENT)
+            $g.FillRectangle($bOn, $pad, ($cy - 4), $vw, 8)
+            $bOn.Dispose()
+        }
+        # 滑块：黄圆 + 深色内圈，带一点立体阴影
+        $kx = [int]($pad + $vw)
+        $kb = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(90, 0, 0, 0))
+        $g.FillEllipse($kb, ($kx - 9), ($cy - 7), 18, 18)
+        $kb.Dispose()
+        $kf = New-Object System.Drawing.SolidBrush($script:C_ACCENT)
+        $g.FillEllipse($kf, ($kx - 8), ($cy - 8), 16, 16)
+        $kf.Dispose()
+        $kp = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(255, 20, 16, 10), 2)
+        $g.DrawEllipse($kp, ($kx - 5), ($cy - 5), 10, 10)
+        $kp.Dispose()
+    })
+    $lblScrimVal = New-Object System.Windows.Forms.Label
+    $lblScrimVal.Left = 486; $lblScrimVal.Top = 272; $lblScrimVal.Width = 130
+    $lblScrimVal.ForeColor = $script:C_FG
+
+    $btnOk = New-FlatButton '保存' 90
+    $btnOk.Left = 240; $btnOk.Top = 316
+    $btnOk.DialogResult = [System.Windows.Forms.DialogResult]::OK
+    $btnCancel = New-FlatButton '取消' 90
+    $btnCancel.Left = 346; $btnCancel.Top = 316
+    $btnCancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+
+    foreach ($c in @($lblTitle, $btnGrad, $btnImg, $btnVid, $btnMotion, $prev, $lblCur, $lblTip, $lblScrim, $slScrim, $lblScrimVal, $btnOk, $btnCancel)) { $f.Controls.Add($c) }
+    $f.AcceptButton = $btnOk
+    $f.CancelButton = $btnCancel
+
+    # 预览 + 文字统一刷新
+    $refresh = {
+        try {
+            $w = [int]$prev.ClientSize.Width; $h = [int]$prev.ClientSize.Height
+            if ($w -gt 4 -and $h -gt 4) {
+                $bmp = New-BgPreviewBitmap $w $h
+                $old = $prev.BackgroundImage
+                $prev.BackgroundImage = $bmp
+                if ($old) { try { $old.Dispose() } catch {} }
+            }
+        } catch {}
+        $kn = switch ([string]$script:BgKind) {
+            'image' { '图片' }
+            'video' { '视频' }
+            'blur' { '桌面模糊' }
+            default { '橙色渐变' }
+        }
+        $txt = '当前：' + $kn
+        if ($script:BgKind -ne 'gradient' -and $script:BgPath) {
+            $fn = [IO.Path]::GetFileName([string]$script:BgPath)
+            if ($fn.Length -gt 30) { $fn = $fn.Substring(0, 17) + '…' + $fn.Substring($fn.Length - 11) }
+            $txt += "
+" + $fn
+        }
+        $lblCur.Text = $txt
+        $lblScrimVal.Text = ('遮罩 ' + [int]$script:BgScrim + '%')
+    }
+    & $refresh
+
+    $btnGrad.Add_Click({ Set-Background 'gradient' '' $script:BgDlgVal; & $refresh })
+    $btnImg.Add_Click({
+        $ofd = New-Object System.Windows.Forms.OpenFileDialog
+        $ofd.Title = '选一张图片当背景'
+        $ofd.Filter = '图片 (jpg;png;bmp;gif;webp)|*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.webp|所有文件 (*.*)|*.*'
+        $ofd.CheckFileExists = $true
+        if ($ofd.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK) {
+            Set-Background 'image' $ofd.FileName $script:BgDlgVal
+            if ($script:BgKind -ne 'image') { Show-InfoBox '这张图片读不出来（可能格式不支持或文件损坏），已保持原背景。' '背景' 'Warning' }
+            & $refresh
+        }
+    })
+    $btnVid.Add_Click({
+        $ofd = New-Object System.Windows.Forms.OpenFileDialog
+        $ofd.Title = '选一个视频当背景'
+        $ofd.Filter = '视频 (mp4;mov;webm;mkv;avi;wmv;m4v)|*.mp4;*.mov;*.webm;*.mkv;*.avi;*.wmv;*.m4v|所有文件 (*.*)|*.*'
+        $ofd.CheckFileExists = $true
+        if ($ofd.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK) {
+            Set-Background 'video' $ofd.FileName $script:BgDlgVal
+            if ($script:BgKind -ne 'video') { Show-InfoBox '这个视频播放不了（系统缺少对应解码器，比如部分 mkv/hevc），已保持原背景。换成 mp4(H.264) 一般都能播。' '背景' 'Warning' }
+            & $refresh
+        }
+    })
+    # 静止/播放切换：只有视频背景才有意义，点了立刻重铺一次
+    $btnMotion.Add_Click({
+        $m = -not [bool]$script:BgMotion
+        if ($script:BgKind -eq 'video' -and $script:BgPath) {
+            Set-Background 'video' $script:BgPath ([int]$script:BgDlgVal) $m
+        } else {
+            $script:BgMotion = $m
+        }
+        if ($script:BgMotion) { $btnMotion.Text = '动效：播放' } else { $btnMotion.Text = '动效：静止' }
+        & $refresh
+    })
+    # 自绘滑块：点哪跳哪，按住拖也行
+    $moveTo = {
+        param([int]$x)
+        $cw = [int]$slScrim.ClientSize.Width
+        $tw = $cw - 18
+        if ($tw -le 0) { return }
+        $v = [int][Math]::Round((($x - 9) / [double]$tw) * 80)
+        if ($v -lt 0) { $v = 0 }
+        if ($v -gt 80) { $v = 80 }
+        $script:BgDlgVal = $v
+        Set-BgScrim $v
+        $slScrim.Invalidate()
+        & $refresh
+    }
+    $slScrim.Add_MouseDown({ & $moveTo $_.X })
+    $slScrim.Add_MouseMove({ if ($_.Button -eq [System.Windows.Forms.MouseButtons]::Left) { & $moveTo $_.X } })
+
+    Scale-ZzzDialog $f
+    $dlgResult = $f.ShowDialog($script:Form)
+    try { if ($script:BgDlgPrev -and $script:BgDlgPrev.BackgroundImage) { $script:BgDlgPrev.BackgroundImage.Dispose(); $script:BgDlgPrev.BackgroundImage = $null } } catch {}
+    if ($dlgResult -ne [System.Windows.Forms.DialogResult]::OK) {
+        # 取消：还原原背景
+        Set-Background $oldKind $oldPath $oldScrim $oldMotion
+        return
+    }
+    Save-BackgroundSetting
+}
+
+# 标记某一页内容变了：下次显示时补一次整页重绘（平时靠像素缓存，切换几乎零成本）
+function Set-PageDirty([int]$i) {
+    if (-not $script:PageDirty) { $script:PageDirty = @{ 0 = $false; 1 = $false } }
+    $script:PageDirty[$i] = $true
+}
+
+function Switch-Tab([int]$idx) {
+    try {
+        if (-not $script:PageLayoutSize) { $script:PageLayoutSize = @{ 0 = [System.Drawing.Size]::Empty; 1 = [System.Drawing.Size]::Empty } }
+        $swT = [Diagnostics.Stopwatch]::StartNew()
+        # 只保留真正要显示的那一页：两页同时可见时，后页的子窗口会盖住前页（卡片压到列表上），
+        # 所以这里仍然用 Visible 切换，代价是显示时要整页画一次
+        if ($script:PageBrowse) { $script:PageBrowse.Visible = ($idx -eq 0) }
+        if ($script:PageInstalled) { $script:PageInstalled.Visible = ($idx -eq 1) }
+        if ('ZzzButton' -as [type]) {
+            if ($script:TabBtn1) { $script:TabBtn1.Selected = ($idx -eq 0) }
+            if ($script:TabBtn2) { $script:TabBtn2.Selected = ($idx -eq 1) }
+        }
+        $msVis = $swT.ElapsedMilliseconds
+        if ($idx -eq 1) { try { Update-List -NoNotes; Start-NotesTimer } catch {} }
+        $msList = $swT.ElapsedMilliseconds - $msVis
+        Arrange-UI
+        $msArrange = $swT.ElapsedMilliseconds - $msVis - $msList
+        try {
+            $pg = if ($idx -eq 1) { $script:PageInstalled } else { $script:PageBrowse }
+            if ($pg) {
+                # 尺寸没变就不重排（隐藏期间位置由 Arrange-UI 一直在维持）
+                if ($pg.ClientSize -ne $script:PageLayoutSize[$idx]) {
+                    $pg.PerformLayout()
+                    $script:PageLayoutSize[$idx] = $pg.ClientSize
+                }
+                $msLay = $swT.ElapsedMilliseconds
+                # 一次画完再交出去：分几次画就会出现"半张旧画面 + 半张新画面"的撕裂感
+                $pg.Invalidate($true)
+                $pg.Update()
+                $msUpd = $swT.ElapsedMilliseconds
+            }
+            if ($idx -eq 1 -and $script:ListView) {
+                # 只按需重算列宽；不再整表 Refresh（那会让列表整片重画，看起来像在“刷新”）
+                if ($script:FitListCols) { & $script:FitListCols }
+                # 自绘 ListView 在“行以下的空白区”不会自己擦底，切回来时会露出上一页的残留像素
+                # （截图里表现为列表下方浮着一排卡片）。只补那一条空白，不整表重画，避免"刷新感"
+                try {
+                    $lv = $script:ListView
+                    $hgt = $lv.ClientSize.Height
+                    $top = 0
+                    if ($lv.Items.Count -gt 0) { $top = $lv.Items[$lv.Items.Count - 1].Bounds.Bottom }
+                    if ($top -lt $hgt) {
+                        $rc = New-Object System.Drawing.Rectangle(0, $top, $lv.ClientSize.Width, $hgt - $top)
+                        $lv.Invalidate($rc, $false)
+                        $lv.Update()
+                    }
+                } catch {}
+            }
+        } catch {}
+        Write-Perf ('Switch-Tab idx=' + $idx + ' vis=' + $msVis + ' list=' + $msList + ' arrange=' + $msArrange + ' lay=' + $msLay + ' upd=' + $msUpd + ' total=' + $swT.ElapsedMilliseconds + 'ms')
+    } catch { Write-Log ('Switch-Tab 异常: ' + $_.Exception.Message) }
+}
+
+function Arrange-UI {
+    if ($script:ApplyingUiScale) { return }
+    try {
+        # 主框架：黄条 / 工具栏 / 地址栏 / 切换条 / 内容 / 状态栏（显式定位，不依赖停靠顺序）
+        if ($script:Form -and $script:PageHost) {
+            $cs = $script:Form.ClientSize
+            $W = [int]$cs.Width; $H = [int]$cs.Height
+            $m = 0   # 窗口描边改为浮层（不占内容宽度），内容仍按满宽排
+            $y = $m
+            if ($script:AccentStripe) { $script:AccentStripe.SetBounds($m, $y, ($W - 2 * $m), (Z 2)); $y += (Z 2) }
+            if ($script:ToolBar) { $script:ToolBar.SetBounds($m, $y, ($W - 2 * $m), (Z 48)); $y += (Z 48) }
+            # 右上角个人档案胶囊：与工具条同一行，贴右边
+            if ($script:ProfileChip) {
+                $cw = [int]$script:ProfileChip.Width
+                if (($W - 2 * $m) -ge ($cw + (Z 1010))) {
+                    $script:ProfileChip.Visible = $true
+                    $oldR = $script:ProfileChip.Bounds
+                    $script:ProfileChip.SetBounds((($W - 2 * $m) - $cw - (Z 12)), ($m + (Z 6)), $cw, (Z 40))
+                    try { $script:ProfileChip.BringToFront() } catch {}
+                    if ($oldR -ne $script:ProfileChip.Bounds) {
+                        # 位置变了：把新旧位置都擦一遍，避免留下"重影"
+                        try {
+                            $u = [System.Drawing.Rectangle]::Union($oldR, $script:ProfileChip.Bounds)
+                            $u.Inflate(4, 4)
+                            $script:Form.Invalidate($u, $true)
+                        } catch {}
+                    }
+                } else {
+                    $script:ProfileChip.Visible = $false
+                }
+            }
+            if ($script:TopBar) { $script:TopBar.SetBounds($m, $y, ($W - 2 * $m), (Z 48)); $y += (Z 48) }
+            if ($script:TabBar) { $script:TabBar.SetBounds($m, $y, ($W - 2 * $m), (Z 46)); $y += (Z 46) }
+            $stripH = Z 26
+            if ($script:StatusStrip) { $script:StatusStrip.SetBounds($m, ($H - $stripH - $m), ($W - 2 * $m), $stripH) }
+            $script:PageHost.SetBounds($m, $y, ($W - 2 * $m), [Math]::Max(60, $H - $y - $stripH - $m))
+            # 窗口边缘的 3px 半透明描边，跟着窗口尺寸走，并压在最上层
+            if ($script:EdgeStrips) {
+                $es = $script:EdgeStrips
+                $es[0].SetBounds(0, 0, $W, 3)
+                $es[1].SetBounds(0, ($H - 3), $W, 3)
+                $es[2].SetBounds(0, 0, 3, $H)
+                $es[3].SetBounds(($W - 3), 0, 3, $H)
+                foreach ($s in $es) { try { $s.BringToFront() } catch {} }
+            }
+            # 两个页面用显式尺寸并立即重排（隐藏状态下也排好），显示时不会出现白边/空列表
+            $phs = $script:PageHost.ClientSize
+            foreach ($pg in @($script:PageBrowse, $script:PageInstalled)) {
+                if ($pg) { $pg.SetBounds(0, 0, [int]$phs.Width, [int]$phs.Height); $pg.PerformLayout() }
+            }
+        }
+        # 顶部 URL 栏
+        if ($script:TopBar -and $script:UrlBox -and $script:BtnDl) {            $bw = [int]$script:TopBar.ClientSize.Width
+            if ($bw -gt 300) {
+                $script:BtnDl.Left = $bw - (Z 112) - (Z 14)
+                $script:UrlBox.Width = [Math]::Max((Z 150), $bw - (Z 158) - (Z 112) - (Z 40))
+            }
+        }
+        # 已安装页信息面板
+        if ($script:InfoPanel) {
+            $pw = [int]$script:InfoPanel.ClientSize.Width
+            $ph = [int]$script:InfoPanel.ClientSize.Height
+            $w2 = [Math]::Max((Z 120), $pw - (Z 24))
+            # 预览图按 16:9 撑满面板宽度（原来固定 170 高，宽图被 Zoom 压成一条）
+            $pvh = [int]($w2 * 9 / 16)
+            $capH = [Math]::Max((Z 150), [int]($ph * 0.55))
+            if ($pvh -gt $capH) { $pvh = $capH }
+            if ($pvh -lt (Z 120)) { $pvh = Z 120 }
+            if ($script:PreviewBox) { $script:PreviewBox.SetBounds((Z 10), (Z 10), $w2, $pvh) }
+            $iy = (Z 10) + $pvh + (Z 12)
+            if ($script:InfoName) { $script:InfoName.SetBounds((Z 12), $iy, $w2, (Z 34)); $iy += (Z 32) }
+            if ($script:InfoAuthor) { $script:InfoAuthor.Location = (New-Object System.Drawing.Point((Z 12), $iy)); $iy += (Z 20) }
+            if ($script:InfoAuthorLink) { $script:InfoAuthorLink.Location = (New-Object System.Drawing.Point((Z 12), $iy)); $iy += (Z 22) }
+            if ($script:InfoSource) { $script:InfoSource.SetBounds((Z 12), $iy, $w2, (Z 20)); $iy += (Z 22) }
+            if ($script:InfoCat) { $script:InfoCat.SetBounds((Z 12), $iy, $w2, (Z 18)); $iy += (Z 22) }
+            if ($script:InfoDesc) { $script:InfoDesc.SetBounds((Z 12), $iy, $w2, [Math]::Max((Z 60), $ph - $iy - (Z 14))) }
+        }
+        # 浏览页底部提示右对齐
+        if ($script:BrowseBottom -and $script:BrowseHint) {
+            $ww = [int]$script:BrowseBottom.ClientSize.Width
+            $script:BrowseHint.Left = [Math]::Max((Z 330), $ww - $script:BrowseHint.Width - (Z 14))
+        }
+        # 侧栏 mod 分区：行是画在玻璃面板上的，宽度跟着面板走，这里只需要重排分隔线
+        if ($script:AgePanel -and $script:AgeDivider) {
+            $aw = [int]$script:AgePanel.ClientSize.Width
+            $script:AgeDivider.Width = [Math]::Max((Z 80), $aw - (Z 28))
+        }
+        # 信息面板底部按钮行等分排列
+        if ($script:FitInfoBtns) { & $script:FitInfoBtns }
+
+        # 已安装页左右分栏自适应
+        if ($script:Split) {
+            $sw = [int]$script:Split.ClientSize.Width
+            if ($sw -gt 500) {
+                $sd = [Math]::Max((Z 260), $sw - (Z 344))
+                try { if ($sd -ne $script:Split.SplitterDistance) { $script:Split.SplitterDistance = $sd } } catch {}
+            }
+        }
+        # 已装列表首列自适应
+        if ($script:ListView -and $script:FitListCols) { & $script:FitListCols }
+    } catch { Write-Log ('Arrange-UI 异常: ' + $_.Exception.Message) }
+}
+
+function Test-ControlLayout {
+    $out = @()
+    $stack = New-Object System.Collections.Stack
+    $stack.Push(@{ C = $script:Form; Path = '' })
+    while ($stack.Count -gt 0) {
+        $node = $stack.Pop()
+        $parent = $node.C
+        $path = $node.Path
+        try { $pc = $parent.ClientSize } catch { $pc = New-Object System.Drawing.Size(0, 0) }
+        foreach ($c in $parent.Controls) {
+            if (-not $c.Visible) { continue }
+            $label = ''
+            try { $label = [string]$c.Text } catch {}
+            $label = ($label -replace "`r?`n", ' ')
+            if ($label.Length -gt 18) { $label = $label.Substring(0, 18) + '…' }
+            $childPath = $path + '/' + $c.GetType().Name + '[' + $label + ']'
+            $b = $c.Bounds
+            $flags = @()
+            if ($b.Right -gt $pc.Width + 2 -or $b.Bottom -gt $pc.Height + 2 -or $b.Left -lt -2 -or $b.Top -lt -2) {
+                $flags += ('溢出父容器(父=' + $pc.Width + 'x' + $pc.Height + ', 控件=' + $b.Left + ',' + $b.Top + ',' + $b.Width + 'x' + $b.Height + ')')
+            }
+            if ($c -is [System.Windows.Forms.Label] -and -not $c.AutoSize) {
+                try {
+                    $m = [System.Windows.Forms.TextRenderer]::MeasureText($c.Text, $c.Font, (New-Object System.Drawing.Size([int]([Math]::Max(50, $c.Width)), 2000)), [System.Windows.Forms.TextFormatFlags]::WordBreak)
+                    if ($m.Height -gt $c.Height + 2) {
+                        $flags += ('文字被截断(需要高 ' + $m.Height + ', 实际 ' + $c.Height + ')')
+                    }
+                } catch {}
+            }
+            if ($c -is [System.Windows.Forms.Button] -or $c -is [System.Windows.Forms.ComboBox] -or $c -is [System.Windows.Forms.TextBox]) {
+                if ($b.Width -lt 40) { $flags += ('控件过窄(' + $b.Width + ')') }
+            }
+            if ($flags.Count -gt 0) {
+                $out += ($childPath + ' : ' + ($flags -join ' ; '))
+            }
+            if ($c.HasChildren) { $stack.Push(@{ C = $c; Path = $childPath }) }
+        }
+    }
+    return $out
+}
+
+function Run-LayoutAudit {
+    $script:SelfTestMode = $true
+    Build-UI
+    # 必须先显示窗口，TabControl/分割容器内部才会真正布局
+    try { $script:Form.Show(); $script:Form.CreateControl() | Out-Null; [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 400 } catch {}
+    $log = @()
+    foreach ($sz in @(@(1120, 700), @(1400, 900), @(1600, 960), @(1000, 640), @(1280, 760))) {
+        try {
+            $script:Form.ClientSize = New-Object System.Drawing.Size($sz[0], $sz[1])
+            Arrange-UI
+            $script:Form.PerformLayout()
+            [System.Windows.Forms.Application]::DoEvents()
+            Start-Sleep -Milliseconds 300
+            $log += ('===== 窗口 ' + $sz[0] + 'x' + $sz[1] + ' =====')
+            $issues = @(Test-ControlLayout)
+            if ($issues.Count -eq 0) { $log += '  OK: 无溢出/文字截断/过窄控件' }
+            else { foreach ($i in $issues) { $log += ('  ! ' + $i) } }
+        } catch {
+            $log += ('  审计异常: ' + $_.Exception.Message)
+        }
+    }
+    try { $script:Form.Hide(); $script:Form.Dispose() } catch {}
+    $lf = Join-Path $script:AppDir 'layout_audit.log'
+    try { [IO.File]::WriteAllLines($lf, $log, (New-Object Text.UTF8Encoding($false))) } catch {}
+    Write-Output ('布局审计完成，问题行数: ' + @($log | Where-Object { $_ -like '  !*' }).Count)
+}
+
+function Show-ModDetailDialog($item) {
+    $meta = $item.Tag.Meta
+    $note = [string]$item.Tag.Note
+    $f = New-Object System.Windows.Forms.Form
+    $f.Text = 'mod 详情'
+    $f.Width = 560; $f.Height = 640
+    $f.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterParent
+    $f.TopMost = $true
+    $f.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
+    $f.MaximizeBox = $false; $f.MinimizeBox = $false
+    $f.BackColor = $script:C_BG
+    $f.ForeColor = $script:C_FG
+    $f.Font = New-ZzzFont (9)
+
+    $pic = New-Object System.Windows.Forms.PictureBox
+    $pic.Left = 10; $pic.Top = 10; $pic.Width = 524; $pic.Height = 240
+    $pic.SizeMode = [System.Windows.Forms.PictureBoxSizeMode]::Zoom
+    $pic.BackColor = [System.Drawing.Color]::FromArgb(22, 22, 30)
+    $pic.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+    $iconPath = Get-ModIconPath $meta $item.Tag.Dir.FullName
+    if ($iconPath) { try { $pic.Image = [System.Drawing.Image]::FromFile($iconPath) } catch {} }
+
+    $lblName = New-Object System.Windows.Forms.Label
+    $lblName.Left = 14; $lblName.Top = 258; $lblName.Width = 520; $lblName.Height = 30
+    $lblName.AutoSize = $false
+    $lblName.Font = New-ZzzFont (11.5) -Heavy
+    if ($note) { $lblName.Text = '⚠ ' + $item.Text; $lblName.ForeColor = [System.Drawing.Color]::FromArgb(255, 92, 92) }
+    else { $lblName.Text = $item.Text; $lblName.ForeColor = $script:C_FG }
+
+    $extra = ''
+    if ($meta.likes) { $extra += ' · ♥ ' + [string]$meta.likes }
+    if ($meta.r18) { $extra += ' · 🔞 18+' }
+    if ($meta.installedAt) { $extra += ' · 安装于 ' + [string]$meta.installedAt }
+    $lblInfo = New-Object System.Windows.Forms.Label
+    $lblInfo.Left = 14; $lblInfo.Top = 290; $lblInfo.Width = 520; $lblInfo.Height = 36
+    $lblInfo.AutoSize = $false
+    $lblInfo.Text = ('作者：{0}      来源：{1}      分类：{2}{3}' -f [string]$meta.author, [string]$meta.source, [string]$meta.category, $extra)
+    $lblInfo.ForeColor = $script:C_DIM
+
+    $lblNote = New-Object System.Windows.Forms.Label
+    $lblNote.Left = 14; $lblNote.Top = 330; $lblNote.Width = 520; $lblNote.Height = 24
+    $lblNote.AutoSize = $false
+    if ($note) { $lblNote.Text = '冲突/问题：' + $note; $lblNote.ForeColor = [System.Drawing.Color]::FromArgb(255, 92, 92) }
+    else { $lblNote.Text = '状态：正常'; $lblNote.ForeColor = [System.Drawing.Color]::FromArgb(120, 190, 120) }
+
+    $txtDesc = New-Object System.Windows.Forms.TextBox
+    $txtDesc.Left = 14; $txtDesc.Top = 358; $txtDesc.Width = 520; $txtDesc.Height = 180
+    $txtDesc.Multiline = $true
+    $txtDesc.ReadOnly = $true
+    $txtDesc.ScrollBars = [System.Windows.Forms.ScrollBars]::Vertical
+    $txtDesc.BackColor = $script:C_INPUT
+    $txtDesc.ForeColor = $script:C_FG
+    $txtDesc.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+    $txtDesc.Text = if ($meta.desc) { [string]$meta.desc } else { '（无说明）' }
+
+    $btnSrc = New-FlatButton '打开来源'
+    $btnSrc.Left = 14; $btnSrc.Top = 548; $btnSrc.Width = 100
+    if (-not $meta.url) { $btnSrc.Enabled = $false }
+    $btnDir = New-FlatButton '打开目录'
+    $btnDir.Left = 128; $btnDir.Top = 548; $btnDir.Width = 110
+    $btnEdit = New-FlatButton '编辑信息'
+    $btnEdit.Left = 252; $btnEdit.Top = 548; $btnEdit.Width = 100
+    $btnClose = New-FlatButton '关闭'
+    $btnClose.Left = 424; $btnClose.Top = 548; $btnClose.Width = 100
+
+    foreach ($c in @($pic, $lblName, $lblInfo, $lblNote, $txtDesc, $btnSrc, $btnDir, $btnEdit, $btnClose)) { $f.Controls.Add($c) }
+    $f.AcceptButton = $btnClose
+    $f.CancelButton = $btnClose
+    $btnClose.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    $btnSrc.Add_Click({ Open-UrlOrNothing $meta.url })
+    $btnDir.Add_Click({ try { Open-FolderPath $item.Tag.Dir.FullName } catch { Write-Log ('详情打开文件夹异常: ' + $_.Exception.ToString()) } })
+    $btnEdit.Add_Click({
+        try { $f.Close(); Show-EditDialog $item } catch { Write-Log ('详情编辑异常: ' + $_.Exception.ToString()) }
+    })
+    $f.Add_FormClosed({ try { if ($pic.Image) { $pic.Image.Dispose() } } catch {} })
+    Scale-ZzzDialog $f
+    $f.ShowDialog($script:Form) | Out-Null
+}
+
+function Build-UI {
+    $script:Form = New-Object System.Windows.Forms.Form
+    $script:Form.AutoScaleMode = [System.Windows.Forms.AutoScaleMode]::None
+    $script:Form.Text = '绝区零 MOD 管理器'
+    # 按所选适配档位打开；屏幕放不下时按工作区自动收，居中显示
+    $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    $wantW = [int]$script:WindowProfileInfo.Width
+    $wantH = [int]$script:WindowProfileInfo.Height
+    $winW = [Math]::Min($wantW, [Math]::Max(960, $wa.Width - 40))
+    $winH = [Math]::Min($wantH, [Math]::Max(600, $wa.Height - 40))
+    $script:Form.Width = $winW
+    $script:Form.Height = $winH
+    $minW = [Math]::Min(1000, $winW)
+    $minH = [Math]::Min(640, $winH)
+    $script:Form.MinimumSize = New-Object System.Drawing.Size($minW, $minH)
+    $script:Form.BackColor = $script:C_BG
+    # 窗口边框已去掉（原来是 3px 半透明黄玻璃边，现在整窗就是背景，不再描边）
+    $script:EdgeStrips = @()
+    $script:Form.ForeColor = $script:C_FG
+    $script:Form.Font = New-ZzzFont (9)
+    $script:Form.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
+    $locX = $wa.Left + [int](($wa.Width - $winW) / 2)
+    $locY = $wa.Top + [int](($wa.Height - $winH) / 2)
+    $script:Form.Location = New-Object System.Drawing.Point($locX, $locY)
+    # 开场视频就盖这一块：把窗口几何报给开场线程，它按这个矩形开窗（不是全屏）
+    try {
+        if ('ZzzVideoIntro' -as [type]) {
+            $ib = New-Object System.Drawing.Rectangle($locX, $locY, $winW, $winH)
+            [ZzzVideoIntro]::SetTarget($ib)
+        }
+    } catch {}
+    $script:Form.TopMost = [bool]$script:Settings.alwaysOnTop
+    # 任务栏身份：界面进程其实是 powershell.exe，不设这个任务栏就只会显示 PowerShell 的图标。
+    # 这里和「开始菜单\绝区零MOD管理器.lnk」里的 System.AppUserModel.ID 保持一致，任务栏才认我们自己的 ico
+    try {
+        if (-not ('ZzzAppIdNative' -as [type])) {
+            Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class ZzzAppIdNative { [DllImport("shell32.dll", CharSet=CharSet.Unicode)] public static extern int SetCurrentProcessExplicitAppUserModelID(string id); }'
+        }
+        [void][ZzzAppIdNative]::SetCurrentProcessExplicitAppUserModelID('ZZZModManager.Desktop')
+    } catch { Write-Log ('设置 AppUserModelID 失败: ' + $_.Exception.Message) }
+    # 图标：优先用自绘的「CRT 电视 + 管 + ZZZ」ico（任务栏、Alt-Tab 都跟着变）
+    $icoFile = Join-Path $script:AppDir 'zzz_mod_manager.ico'
+    try {
+        if (Test-Path -LiteralPath $icoFile) { $script:Form.Icon = New-Object System.Drawing.Icon($icoFile, 64, 64) }
+        else { $script:Form.Icon = New-AppIcon 32 }
+    } catch {
+        try { $script:Form.Icon = New-AppIcon 32 } catch {}
+    }
+
+    # ---- 页面容器（必须先加 Fill，再加各 Top 栏，否则会被顶栏压住 / 盖掉切换条）----
+    # 实测：WS_EX_COMPOSITED 会让滚动翻页更贵（52ms/步 vs 10ms），只在需要核对合成效果时用 ZZZ_COMP=1 打开
+    if (('ZzzComposited' -as [type]) -and $env:ZZZ_COMP -eq '1') { $script:PageHost = New-Object ZzzComposited } else { $script:PageHost = New-Object System.Windows.Forms.Panel }
+    $script:PageHost.Dock = [System.Windows.Forms.DockStyle]::None
+    $script:PageHost.BackColor = $script:C_BG
+    $script:Form.Controls.Add($script:PageHost)
+
+    # 板块切换条（绝区零风格：黑底斜纹 + 底部黄线，选中为黄块）
+    if ('ZzzBar' -as [type]) {
+        $script:TabBar = New-Object ZzzBar
+        $script:TabBar.AccentBottom = $true
+        $script:TabBar.HatchAlpha = 6
+        $script:TabBar.BackColor = $script:C_BG
+    } else {
+        $script:TabBar = New-Object System.Windows.Forms.Panel
+        $script:TabBar.BackColor = $script:C_PANEL
+    }
+    $script:TabBar.Dock = [System.Windows.Forms.DockStyle]::None
+    $script:TabBar.Height = 46
+    $script:Form.Controls.Add($script:TabBar)
+
+    # ---- 底部状态栏 ----
+    $strip = New-Object System.Windows.Forms.StatusStrip
+    $strip.BackColor = $script:C_PANEL
+    # 状态栏也是 ToolStrip（自己擦背景），换成同款玻璃渲染器，底部那条才不是死黑
+    if ('ZzzStripRenderer' -as [type]) {
+        try {
+            $stripRnd = New-Object ZzzStripRenderer
+            $stripRnd.Alpha = -1
+            $strip.Renderer = $stripRnd
+            $script:StripRenderer = $stripRnd
+        } catch {}
+    }
+    $strip.SizingGrip = $false
+    $strip.Dock = [System.Windows.Forms.DockStyle]::None
+    $script:StatusStrip = $strip
+    $strip.AutoSize = $false
+    $strip.Height = 26
+    $strip.Padding = New-Object System.Windows.Forms.Padding(12, 0, 12, 0)
+    $strip.Font = New-ZzzFont (8.5)
+    $script:StatusLabel = New-Object System.Windows.Forms.ToolStripStatusLabel
+    $script:StatusLabel.Text = '已启用 0 / 0 个 mod'
+    $script:StatusLabel.ForeColor = [System.Drawing.Color]::FromArgb(214, 216, 222)
+    $script:StatusLabel.Spring = $true
+    $script:StatusLabel.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
+    $script:HintLabel = New-Object System.Windows.Forms.ToolStripStatusLabel
+    $script:HintLabel.Text = '热键 Ctrl+F12 显示/隐藏  ·  改动后请在游戏内按 F10 重新加载'
+    $script:HintLabel.ForeColor = $script:C_DIM
+    $script:HintLabel.Spring = $true
+    $script:HintLabel.TextAlign = [System.Drawing.ContentAlignment]::MiddleRight
+    $strip.Items.Add($script:StatusLabel) | Out-Null
+    $strip.Items.Add($script:HintLabel) | Out-Null
+    $script:Form.Controls.Add($strip)
+
+    # ---- 顶部：下载栏 ----
+    if ('ZzzBar' -as [type]) {
+        $script:TopBar = New-Object ZzzBar
+        $script:TopBar.HatchAlpha = 5
+        $script:TopBar.BackColor = $script:C_BG
+    } else {
+        $script:TopBar = New-Object System.Windows.Forms.Panel
+        $script:TopBar.BackColor = $script:C_PANEL
+    }
+    $script:TopBar.Dock = [System.Windows.Forms.DockStyle]::None
+    $script:TopBar.Height = 48
+    $lblUrl = New-Object System.Windows.Forms.Label
+    $lblUrl.Text = 'GameBanana 链接 / 编号'
+    $lblUrl.Left = 14; $lblUrl.Top = 16; $lblUrl.AutoSize = $true
+    $lblUrl.BackColor = [System.Drawing.Color]::Transparent
+    $lblUrl.ForeColor = $script:C_DIM
+    $lblUrl.Font = New-ZzzFont (9)
+    $script:UrlBox = New-Object System.Windows.Forms.TextBox
+    $script:UrlBox.Left = 158; $script:UrlBox.Top = 13; $script:UrlBox.Width = 560
+    $script:UrlBox.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left
+    $script:UrlBox.BackColor = $script:C_INPUT
+    $script:UrlBox.ForeColor = $script:C_FG
+    $script:UrlBox.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+    $script:UrlBox.Font = New-ZzzFont (9.5)
+    $script:BtnDl = New-FlatButton '下载并安装' 112 -Primary
+    $script:BtnDl.Left = 745; $script:BtnDl.Top = 9; $script:BtnDl.Width = 112
+    $script:BtnDl.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Right
+
+    $script:TopBar.Controls.Add($lblUrl); $script:TopBar.Controls.Add($script:UrlBox); $script:TopBar.Controls.Add($script:BtnDl)
+    $script:Form.Controls.Add($script:TopBar)
+
+    # ---- 工具栏（分组 + 分隔线，按钮宽度按文字实测，杜绝挤压截断）----
+    # 以前这块是实心 FlowLayoutPanel（黑条），现在换成玻璃 FlowLayoutPanel：
+    # 贴的是窗口背后真实的模糊桌面，按钮圆角外也走同一张图，没有黑边
+    if ('ZzzGlassFlow' -as [type]) {
+        $toolBar = New-Object ZzzGlassFlow
+    } else {
+        $toolBar = New-Object System.Windows.Forms.FlowLayoutPanel
+    }
+    $toolBar.Dock = [System.Windows.Forms.DockStyle]::None
+    $script:ToolBar = $toolBar
+    $toolBar.Height = 48
+    $toolBar.BackColor = $script:C_PANEL
+    $toolBar.Padding = New-Object System.Windows.Forms.Padding(12, 9, 12, 9)
+    $toolBar.WrapContents = $false
+    $toolBar.AutoSize = $false
+    $toolBar.FlowDirection = [System.Windows.Forms.FlowDirection]::LeftToRight
+    $btnAllOn = New-FlatButton '全部启用'
+    $btnAllOff = New-FlatButton '全部禁用'
+    $btnRefresh = New-FlatButton '刷新列表'
+    $btnImport = New-FlatButton '导入压缩包'
+    $btnOpen = New-FlatButton 'Mods 文件夹' 110
+    $btnBrowse = New-FlatButton '浏览社区'
+    $btnInstalled = New-FlatButton '已安装 Mod'
+    $btnLaunch = New-FlatButton '启动游戏'
+    $btnHotkey = New-FlatButton '热键设置'
+    $btnSettings = New-FlatButton '设置' 70
+    $btnBg = New-FlatButton '更换背景' 96
+    $btnXxmi = New-FlatButton '一键装 XXMI' 130
+    $script:BtnXxmi = $btnXxmi
+    $btnXxmi.Add_Click({ Show-XxmiSetupDialog })
+    try {
+        $tipXxmi = New-Object System.Windows.Forms.ToolTip
+        $tipXxmi.SetToolTip($btnXxmi, '一键下载并安装 XXMI Launcher，再引导装 ZZMI 插件（绝区零 mod 必备）')
+        $script:XxmiTip = $tipXxmi
+    } catch {}
+    $toolGroups = @(
+        @($btnAllOn, $btnAllOff),
+        @($btnRefresh, $btnImport),
+        @($btnOpen),
+        @($btnXxmi),
+        @($btnLaunch, $btnHotkey, $btnSettings, $btnBg)
+    )
+    $gi = 0
+    foreach ($grp in $toolGroups) {
+        if ($gi -gt 0) { $toolBar.Controls.Add((New-ToolSeparator)) }
+        $bi = 0
+        foreach ($b in $grp) {
+            $gap = if ($bi -lt ($grp.Count - 1)) { 8 } else { 0 }
+            $b.Margin = New-Object System.Windows.Forms.Padding(0, 0, $gap, 0)
+            $toolBar.Controls.Add($b)
+            $bi++
+        }
+        $gi++
+    }
+    $script:Form.Controls.Add($toolBar)
+    # XXMI 部署按钮状态：已装（含 ZZMI 插件）就自动变灰
+    Update-XxmiButton
+    try { $script:Form.Add_Activated({ try { Update-XxmiButton } catch {} }) } catch {}
+    # ---- 右上角个人档案胶囊（游戏头像 / 昵称 / 等级 / 电量 / 丁尼 / 菲林）----
+    if ('ZzzProfile' -as [type]) {
+        Load-Profile
+        $script:ProfileChip = New-Object ZzzProfile
+        $script:ProfileChip.Width = 396
+        $script:ProfileChip.Height = 40
+        $script:ProfileChip.BackColor = $script:C_PANEL
+        $script:ProfileChip.Add_Click({ Show-ProfileDialog })
+        try {
+            $tip = New-Object System.Windows.Forms.ToolTip
+            $tip.SetToolTip($script:ProfileChip, '个人档案：点头像/等级区域编辑昵称、等级、电量、丁尼、菲林')
+            $script:ProfileTip = $tip
+        } catch {}
+        $script:Form.Controls.Add($script:ProfileChip)
+        $script:ProfileTimer = New-Object System.Windows.Forms.Timer
+        $script:ProfileTimer.Interval = 30000
+        $script:ProfileTimer.Add_Tick({ Update-ProfileChip })
+        $script:ProfileTimer.Start()
+        Update-ProfileChip
+    }
+    # 工具栏下方原来有一条 2px 黄色装饰条，横贯整窗太扎眼，这里不再创建
+    # （布局里对 $script:AccentStripe 的判断是 null 安全的）
+    $script:AccentStripe = $null
+
+    # ---- 主体：左右分栏 ----
+    $split = New-Object System.Windows.Forms.SplitContainer
+    $split.Width = 1120
+    $split.Height = 580
+    $split.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $split.Orientation = [System.Windows.Forms.Orientation]::Vertical
+    $split.SplitterWidth = 4
+    $split.BackColor = $script:C_BG
+    $split.FixedPanel = [System.Windows.Forms.FixedPanel]::Panel2
+    $split.SplitterDistance = 690
+    $split.Panel1MinSize = 100
+    $split.Panel2MinSize = 300
+    $script:Split = $split
+    $split.Panel1.BackColor = $script:C_BG
+    $split.Panel2.BackColor = $script:C_PANEL
+
+    # 左侧：mod 列表（ZzzListView = ListView + 原生双缓冲 + 屏蔽背景擦除，专治勾选时整片闪白）
+    $script:ListView = New-Object ZzzListView
+    $script:ListView.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $script:ListView.View = [System.Windows.Forms.View]::Details
+    $script:ListView.CheckBoxes = $true
+    $script:ListView.FullRowSelect = $true
+    $script:ListView.HideSelection = $false
+    $script:ListView.MultiSelect = $true
+    $script:ListView.BorderStyle = [System.Windows.Forms.BorderStyle]::None
+    $script:ListView.BackColor = [System.Drawing.Color]::FromArgb(20, 22, 27)
+    $script:ListView.ForeColor = $script:C_FG
+    $script:ListView.Font = New-ZzzFont (9.5)
+    $script:ListView.ShowItemToolTips = $true
+    $script:ListView.OwnerDraw = $true
+    $script:ListView.Columns.Add('名称', 200) | Out-Null
+    $script:ListView.Columns.Add('作者', 110) | Out-Null
+    $script:ListView.Columns.Add('来源', 80) | Out-Null
+    $script:ListView.Columns.Add('状态', 60) | Out-Null
+    $script:ListView.Columns.Add('备注', 200) | Out-Null
+    $split.Panel1.Controls.Add($script:ListView)
+    # 立即创建窗口句柄，否则首次显示时原生控件会重置 Checked 状态并误触发事件
+    try { $script:ListView.CreateControl() | Out-Null } catch {}
+    # 原生列表控件自绘时最容易闪，必须打开系统级双缓冲（LVS_EX_DOUBLEBUFFER）：
+    # 只设 .NET 的 DoubleBuffered 对 ListView 无效，行一变依旧会"擦背景—逐行重画"分两帧上屏。
+    # 注意：这个扩展样式挂在窗口句柄上，句柄一旦重建就丢了，所以放进函数，由 HandleCreated 反复补设。
+    $script:SetListDoubleBuffer = {
+        try {
+            $lv = $script:ListView
+            if (-not $lv -or -not $lv.IsHandleCreated) { return }
+            $LVM_SETEXTENDEDLISTVIEWSTYLE = 0x1036
+            $LVM_GETEXTENDEDLISTVIEWSTYLE = 0x1037
+            $LVS_EX_DOUBLEBUFFER = 0x00010000
+            [ZzzWin32]::SendMessage($lv.Handle, $LVM_SETEXTENDEDLISTVIEWSTYLE, [IntPtr]$LVS_EX_DOUBLEBUFFER, [IntPtr]$LVS_EX_DOUBLEBUFFER) | Out-Null
+            $cur = [ZzzWin32]::SendMessage($lv.Handle, $LVM_GETEXTENDEDLISTVIEWSTYLE, [IntPtr]0, [IntPtr]0).ToInt64()
+            Write-Log ('列表双缓冲 exStyle=0x{0:X} doublebuffer={1}' -f $cur, (($cur -band $LVS_EX_DOUBLEBUFFER) -ne 0))
+        } catch { Write-Log ('开启列表双缓冲失败: ' + $_.Exception.Message) }
+    }
+    & $script:SetListDoubleBuffer
+    $script:ListView.Add_HandleCreated({ try { & $script:SetListDoubleBuffer } catch {} })
+    # 自绘 ListView 的每一项是直接画在窗口 DC 上的，LVS_EX_DOUBLEBUFFER 对"逐项重画"覆盖不到，
+    # 行状态一变仍能拍到"擦掉一大片、只补回一两行"的中间帧。
+    # 注意：给顶层窗体加 WS_EX_COMPOSITED 实测会把自绘列表画残（表头错位、行丢失、右栏发黑），已放弃。
+    # 列宽铺满：最后一列吃掉剩余宽度，否则表头右侧/空白区会露出系统白底
+    $script:FitListCols = {
+        try {
+            $lv = $script:ListView
+            if (-not $lv -or $lv.Columns.Count -lt 5) { return }
+            # 预留垂直滚动条的宽度：否则列宽总和超过客户区，会冒出横向滚动条
+            # （横向一滚，勾选框的绘制位置和点击判定就对不上）
+            $w = [int]$lv.ClientSize.Width - [int][System.Windows.Forms.SystemInformation]::VerticalScrollBarWidth - 2
+            if ($w -lt (Z 380)) { return }
+            $c0 = [int]([Math]::Max((Z 170), $w * 0.40))
+            $c1 = [int]([Math]::Max((Z 78), $w * 0.14))
+            $c2 = [int]([Math]::Max((Z 56), $w * 0.09))
+            $c3 = Z 60
+            $c4 = [Math]::Max((Z 90), $w - $c0 - $c1 - $c2 - $c3)
+            $lv.Columns[0].Width = $c0
+            $lv.Columns[1].Width = $c1
+            $lv.Columns[2].Width = $c2
+            $lv.Columns[3].Width = $c3
+            $lv.Columns[4].Width = $c4
+        } catch {}
+    }
+    $script:ListView.Add_Resize($script:FitListCols)
+    # 双缓冲：自绘列表必须开，否则滚动/切换会闪
+    try {
+        $pi = $script:ListView.GetType().GetProperty('DoubleBuffered', [System.Reflection.BindingFlags]'Instance,NonPublic')
+        if ($pi) { $pi.SetValue($script:ListView, $true, $null) }
+    } catch {}
+    # 自绘列表：深色表头 + 斑马纹 + 自定义勾选框，和整体皮肤统一
+    # 所有 GDI 对象只建一次：以前每个单元格都 new Brush/Pen/Font，翻一屏要上千次，滚动/切页就卡
+    if (-not $script:DrawCache) {
+        $script:DrawCache = @{
+            RowEven = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(20, 22, 27))
+            RowOdd  = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(24, 26, 32))
+            RowSel  = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(44, 48, 59))
+            Sep     = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(32, 35, 42), 1)
+            HeadBg  = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(30, 33, 41))
+            HeadSep = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(52, 56, 66), 1)
+            AccentB = New-Object System.Drawing.SolidBrush($script:C_ACCENT)
+            CheckP  = New-Object System.Drawing.Pen($script:C_INK, 2)
+            BoxP    = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(90, 95, 105), 1)
+            Bold9   = New-ZzzFont (9) -Heavy
+        }
+    }
+
+    $script:ListView.Add_DrawColumnHeader({
+        $g = $_.Graphics
+        $b = $_.Bounds
+        $dc = $script:DrawCache
+        $g.FillRectangle($dc.HeadBg, $b)
+        $g.DrawLine($dc.HeadSep, $b.Left, $b.Top, $b.Left, $b.Bottom)
+        $g.DrawLine($dc.HeadSep, $b.Left, $b.Bottom - 1, $b.Right, $b.Bottom - 1)
+        $r = New-Object System.Drawing.Rectangle(($b.X + (Z 12)), $b.Y, ($b.Width - (Z 18)), $b.Height)
+        [System.Windows.Forms.TextRenderer]::DrawText($g, $_.Header.Text, $script:ListView.Font, $r,
+            [System.Drawing.Color]::FromArgb(158, 163, 173),
+            ([System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor [System.Windows.Forms.TextFormatFlags]::EndEllipsis -bor [System.Windows.Forms.TextFormatFlags]::NoPrefix))
+    })
+    $script:ListView.Add_DrawItem({ $script:PaintCount = [int]$script:PaintCount + 1; $_.DrawDefault = $false })
+    $script:ListView.Add_DrawSubItem({
+        $item = $_.Item
+        $col = $_.ColumnIndex
+        $g = $_.Graphics
+        $b = $_.Bounds
+        $dc = $script:DrawCache
+        $sel = $item.Selected
+        $br = if ($sel) { $dc.RowSel } elseif (($item.Index % 2) -eq 1) { $dc.RowOdd } else { $dc.RowEven }
+        $g.FillRectangle($br, $b)
+        $g.DrawLine($dc.Sep, $b.Left, $b.Bottom - 1, $b.Right, $b.Bottom - 1)
+
+        $fg = $item.ForeColor
+        if ($sel -and -not $item.Tag.Note) { $fg = $script:C_FG }
+
+        if ($col -eq 0) {
+            # 缩略图
+            try {
+                if ($script:ImageList -and $item.ImageIndex -ge 0 -and $item.ImageIndex -lt $script:ImageList.Images.Count) {
+                    $img = $script:ImageList.Images[$item.ImageIndex]
+                    $ih = [int][Math]::Min((Z 36), $b.Height - (Z 10))
+                    $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+                    $g.DrawImage($img, ($b.X + (Z 8)), ($b.Y + [int](($b.Height - $ih) / 2)), $ih, $ih)
+                }
+            } catch {}
+            # 勾选框
+            $cbx = $b.X + (Z 50); $cby = $b.Y + [int](($b.Height - (Z 15)) / 2)
+            if ($item.Checked) {
+                $g.FillRectangle($dc.AccentB, $cbx, $cby, (Z 15), (Z 15))
+                $g.DrawLines($dc.CheckP, @(
+                    (New-Object System.Drawing.Point(($cbx + (Z 3)), ($cby + (Z 8)))),
+                    (New-Object System.Drawing.Point(($cbx + (Z 6)), ($cby + (Z 11)))),
+                    (New-Object System.Drawing.Point(($cbx + (Z 12)), ($cby + (Z 4))))
+                ))
+            } else {
+                $g.DrawRectangle($dc.BoxP, $cbx + (Z 1), $cby + (Z 1), (Z 13), (Z 13))
+            }
+            $r = New-Object System.Drawing.Rectangle(($b.X + (Z 74)), $b.Y, [Math]::Max((Z 20), $b.Width - (Z 80)), $b.Height)
+            [System.Windows.Forms.TextRenderer]::DrawText($g, $item.Text, $script:ListView.Font, $r, $fg,
+                ([System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor [System.Windows.Forms.TextFormatFlags]::EndEllipsis -bor [System.Windows.Forms.TextFormatFlags]::NoPrefix))
+        } else {
+            $txt = ''
+            if ($col -lt $item.SubItems.Count) { $txt = $item.SubItems[$col].Text }
+            $tf = $script:ListView.Font
+            if ($col -eq 3) {
+                $tf = $dc.Bold9
+                if ($txt -eq '已启用') { $fg = $script:C_ACCENT }
+            }
+            $r = New-Object System.Drawing.Rectangle(($b.X + (Z 8)), $b.Y, [Math]::Max((Z 20), $b.Width - (Z 14)), $b.Height)
+            [System.Windows.Forms.TextRenderer]::DrawText($g, $txt, $tf, $r, $fg,
+                ([System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor [System.Windows.Forms.TextFormatFlags]::EndEllipsis -bor [System.Windows.Forms.TextFormatFlags]::NoPrefix))
+        }
+    })
+
+    # 右侧：信息面板
+    $script:InfoPanel = New-Object System.Windows.Forms.Panel
+    $script:InfoPanel.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $script:InfoPanel.BackColor = $script:C_BG
+
+    # 底部按钮行
+    $btnPanel = New-Object System.Windows.Forms.Panel
+    $btnPanel.Dock = [System.Windows.Forms.DockStyle]::Bottom
+    $btnPanel.Height = 38
+    $btnPanel.BackColor = $script:C_BG
+    $btnInfoSrc = New-FlatButton '打开来源'
+    $btnInfoSrc.Left = 6; $btnInfoSrc.Top = 5; $btnInfoSrc.Width = 82
+    $btnInfoDir = New-FlatButton '打开目录'
+    $btnInfoDir.Left = 94; $btnInfoDir.Top = 5; $btnInfoDir.Width = 96
+    $btnInfoEdit = New-FlatButton '编辑信息'
+    $btnInfoEdit.Left = 196; $btnInfoEdit.Top = 5; $btnInfoEdit.Width = 82
+    $btnInfoDel = New-FlatButton '卸载备份'
+    $btnInfoDel.Left = 284; $btnInfoDel.Top = 5; $btnInfoDel.Width = 96
+    $script:InfoBtnRow = @($btnInfoSrc, $btnInfoDir, $btnInfoEdit, $btnInfoDel)
+    foreach ($c in @($btnInfoSrc, $btnInfoDir, $btnInfoEdit, $btnInfoDel)) { $btnPanel.Controls.Add($c) }
+    $script:InfoPanel.Controls.Add($btnPanel)
+    $script:InfoBtnPanel = $btnPanel
+    # 按钮按面板实际宽度等分（用面板自身 Resize，最可靠）
+    $script:FitInfoBtns = {
+        try {
+            $p = $script:InfoBtnPanel
+            $row = $script:InfoBtnRow
+            if (-not $p -or -not $row -or $row.Count -eq 0) { return }
+            $w = [int]$p.ClientSize.Width
+            $n = $row.Count
+            $gap = Z 6
+            $bw = [Math]::Max((Z 52), [int](($w - $gap * ($n + 1)) / $n))
+            for ($i = 0; $i -lt $n; $i++) {
+                try { $row[$i].Left = $gap + $i * ($bw + $gap); $row[$i].Width = $bw } catch {}
+            }
+        } catch {}
+    }
+    $btnPanel.Add_Resize($script:FitInfoBtns)
+
+    $script:PreviewBox = New-Object System.Windows.Forms.PictureBox
+    $script:PreviewBox.Left = 10; $script:PreviewBox.Top = 10
+    $script:PreviewBox.Width = 300; $script:PreviewBox.Height = 170
+    $script:PreviewBox.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left
+    $script:PreviewBox.SizeMode = [System.Windows.Forms.PictureBoxSizeMode]::Zoom
+    $script:PreviewBox.BackColor = $script:C_BG
+    $script:PreviewBox.BorderStyle = [System.Windows.Forms.BorderStyle]::None
+    $script:InfoName = New-Object System.Windows.Forms.Label
+    $script:InfoName.Left = 10; $script:InfoName.Top = 188
+    $script:InfoName.AutoSize = $false; $script:InfoName.Width = 300; $script:InfoName.Height = 36
+    $script:InfoName.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left
+    $script:InfoName.Font = New-ZzzFont (11) -Heavy
+    $script:InfoName.ForeColor = $script:C_FG
+    $script:InfoAuthor = New-Object System.Windows.Forms.Label
+    $script:InfoAuthor.Left = 10; $script:InfoAuthor.Top = 228
+    $script:InfoAuthor.AutoSize = $true
+    $script:InfoAuthor.ForeColor = $script:C_DIM
+    $script:InfoAuthorLink = New-Object System.Windows.Forms.LinkLabel
+    $script:InfoAuthorLink.Left = 10; $script:InfoAuthorLink.Top = 248
+    $script:InfoAuthorLink.AutoSize = $true
+    $script:InfoAuthorLink.LinkColor = [System.Drawing.Color]::FromArgb(109, 179, 242)
+    $script:InfoAuthorLink.ActiveLinkColor = [System.Drawing.Color]::FromArgb(109, 179, 242)
+    $script:InfoSource = New-Object System.Windows.Forms.LinkLabel
+    $script:InfoSource.Left = 10; $script:InfoSource.Top = 270
+    $script:InfoSource.AutoSize = $false; $script:InfoSource.Width = 300; $script:InfoSource.Height = 20
+    $script:InfoSource.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left
+    $script:InfoSource.LinkColor = [System.Drawing.Color]::FromArgb(109, 179, 242)
+    $script:InfoSource.ActiveLinkColor = [System.Drawing.Color]::FromArgb(109, 179, 242)
+    $script:InfoCat = New-Object System.Windows.Forms.Label
+    $script:InfoCat.Left = 10; $script:InfoCat.Top = 294
+    $script:InfoCat.AutoSize = $false; $script:InfoCat.Width = 300; $script:InfoCat.Height = 18
+    $script:InfoCat.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left
+    $script:InfoCat.ForeColor = $script:C_DIM
+    $script:InfoDesc = New-Object System.Windows.Forms.TextBox
+    $script:InfoDesc.Left = 10; $script:InfoDesc.Top = 316
+    $script:InfoDesc.Width = 300; $script:InfoDesc.Height = 140
+    $script:InfoDesc.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left
+    $script:InfoDesc.Multiline = $true
+    $script:InfoDesc.ReadOnly = $true
+    $script:InfoDesc.ScrollBars = [System.Windows.Forms.ScrollBars]::None
+    $script:InfoDesc.BackColor = $script:C_BG
+    $script:InfoDesc.ForeColor = $script:C_FG
+    $script:InfoDesc.BorderStyle = [System.Windows.Forms.BorderStyle]::None
+    $script:InfoDesc.Font = New-ZzzFont (9)
+    foreach ($c in @($script:PreviewBox, $script:InfoName, $script:InfoAuthor, $script:InfoAuthorLink, $script:InfoSource, $script:InfoCat, $script:InfoDesc)) {
+        $script:InfoPanel.Controls.Add($c)
+    }
+    $split.Panel2.Controls.Add($script:InfoPanel)
+
+    # ================= 页面内容 =================
+    # 容器（PageHost / TabBar）已在 Build-UI 开头创建并加入窗体，这里只建页面本身
+
+    # ===== 选项卡 1：浏览 GameBanana =====
+    $tabBrowse = New-Object System.Windows.Forms.Panel
+    $tabBrowse.Dock = [System.Windows.Forms.DockStyle]::None
+    $tabBrowse.BackColor = $script:C_BG
+    $tabBrowse.Visible = $true
+
+    if (('ZzzFlow' -as [type]) -and $env:ZZZ_NOFLOW -ne '1') { $script:BrowseFlow = New-Object ZzzFlow; try { if ($env:ZZZ_NOSCROLLFX -eq '1') { $script:BrowseFlow.InstantScroll = $true } } catch {} } else { $script:BrowseFlow = New-Object System.Windows.Forms.FlowLayoutPanel }
+    $script:BrowseFlow.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $script:BrowseFlow.AutoScroll = $true
+    $script:BrowseFlow.BackColor = $script:C_BG
+    $script:BrowseFlow.Padding = New-Object System.Windows.Forms.Padding(10, 10, 10, 10)
+    # 打开双缓冲，窗口缩放时不会留下卡片残影
+    try {
+        $pi = $script:BrowseFlow.GetType().GetProperty('DoubleBuffered', [System.Reflection.BindingFlags]'Instance,NonPublic')
+        if ($pi) { $pi.SetValue($script:BrowseFlow, $true, $null) }
+    } catch {}
+    $script:BrowseFlow.Add_ClientSizeChanged({ Update-BrowseHeaderWidths })
+
+    $script:BrowseBottom = if ('ZzzGlassPanel' -as [type]) { New-Object ZzzGlassPanel } else { New-Object System.Windows.Forms.Panel }
+    $script:BrowseBottom.Dock = [System.Windows.Forms.DockStyle]::Bottom
+    $script:BrowseBottom.Height = 46
+    $script:BrowseBottom.BackColor = $script:C_PANEL
+    $script:BtnMore = New-FlatButton '加载更多 ↓'
+    $script:BtnMore.Left = 12; $script:BtnMore.Top = 8; $script:BtnMore.Width = 130
+    $script:BrowseStatus = New-Object System.Windows.Forms.Label
+    $script:BrowseStatus.Left = 158; $script:BrowseStatus.Top = 14
+    $script:BrowseStatus.AutoSize = $true
+    $script:BrowseStatus.BackColor = [System.Drawing.Color]::Transparent
+    $script:BrowseStatus.ForeColor = $script:C_DIM
+    $script:BrowseStatus.Text = '第 1 页'
+    $script:BrowseHint = New-Object System.Windows.Forms.Label
+    $script:BrowseHint.Top = 14; $script:BrowseHint.Height = 20
+    $script:BrowseHint.AutoSize = $true
+    $script:BrowseHint.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left
+    $script:BrowseHint.Left = 700
+    $script:BrowseHint.BackColor = [System.Drawing.Color]::Transparent
+    $script:BrowseHint.ForeColor = $script:C_DIM
+    $script:BrowseHint.Text = '双击卡片打开 GameBanana 页面 · 下载后自动安装并记录来源'
+    $script:BrowseBottom.Controls.Add($script:BtnMore)
+    $script:BrowseBottom.Controls.Add($script:BrowseStatus)
+    $script:BrowseBottom.Controls.Add($script:BrowseHint)
+
+    $browseBar = if ('ZzzGlassPanel' -as [type]) { New-Object ZzzGlassPanel } else { New-Object System.Windows.Forms.Panel }
+    $browseBar.Dock = [System.Windows.Forms.DockStyle]::Top
+    $browseBar.Height = 42
+    $browseBar.BackColor = $script:C_PANEL
+    $script:BrowseBar = $browseBar
+    $script:SearchBox = New-Object System.Windows.Forms.TextBox
+    $script:SearchBox.Left = 12; $script:SearchBox.Top = 8; $script:SearchBox.Width = 230
+    $script:SearchBox.BackColor = $script:C_INPUT
+    $script:SearchBox.ForeColor = $script:C_FG
+    $script:SearchBox.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+    $script:SearchBox.Font = New-ZzzFont (9.5)
+    $btnSearch = New-FlatButton '搜索'
+    $btnSearch.Left = 250; $btnSearch.Top = 7; $btnSearch.Width = 60
+    $lblSort = New-Object System.Windows.Forms.Label
+    $lblSort.Text = '排序'; $lblSort.Left = 326; $lblSort.Top = 13; $lblSort.AutoSize = $false; $lblSort.Width = 30; $lblSort.Height = 24
+    $lblSort.BackColor = [System.Drawing.Color]::Transparent
+    $lblSort.ForeColor = $script:C_DIM
+    $script:SortBox = New-Object System.Windows.Forms.ComboBox
+    $script:SortBox.Left = 356; $script:SortBox.Top = 8; $script:SortBox.Width = 150
+    $script:SortBox.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
+    $script:SortBox.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
+    $script:SortBox.DrawMode = [System.Windows.Forms.DrawMode]::OwnerDrawFixed
+    $script:SortBox.ItemHeight = 22
+    $script:SortBox.BackColor = $script:C_INPUT
+    $script:SortBox.ForeColor = $script:C_FG
+    $script:SortBox.Font = New-ZzzFont (9.5)
+    $script:SortBox.Add_DrawItem({
+        $g = $_.Graphics
+        $i = $_.Index
+        if ($i -lt 0 -or $i -ge $this.Items.Count) { return }
+        $b = $_.Bounds
+        if ($b.Width -le 0) { return }
+        $sel = (($_.State -band [System.Windows.Forms.DrawItemState]::Selected) -ne 0)
+        $bg = if ($sel) { [System.Drawing.Color]::FromArgb(243, 227, 0) } else { $script:C_INPUT }
+        $br = New-Object System.Drawing.SolidBrush($bg)
+        $g.FillRectangle($br, $b)
+        $br.Dispose()
+        $fg = if ($sel) { $script:C_INK } else { $script:C_FG }
+        $r = New-Object System.Drawing.Rectangle(($b.X + (Z 20)), $b.Y, ([int]($b.Width - (Z 34))), $b.Height)
+        [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$this.Items[$i], $this.Font, $r, $fg,
+            ([System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor [System.Windows.Forms.TextFormatFlags]::EndEllipsis -bor [System.Windows.Forms.TextFormatFlags]::NoPrefix))
+    })
+    $script:SortValues = @('default', 'new', 'dl', 'like')
+    $script:SortBox.Items.Add('综合（默认）') | Out-Null
+    $script:SortBox.Items.Add('最新上传') | Out-Null
+    $script:SortBox.Items.Add('总下载排行') | Out-Null
+    $script:SortBox.Items.Add('最受喜爱') | Out-Null
+    $script:SortBox.SelectedIndex = 0
+    $lblCat = New-Object System.Windows.Forms.Label
+    $lblCat.Text = '角色'; $lblCat.Left = 526; $lblCat.Top = 13; $lblCat.AutoSize = $false; $lblCat.Width = 30; $lblCat.Height = 24
+    $lblCat.BackColor = [System.Drawing.Color]::Transparent
+    $lblCat.ForeColor = $script:C_DIM
+    $script:CatBox = New-Object System.Windows.Forms.ComboBox
+    $script:CatBox.Left = 588; $script:CatBox.Top = 6; $script:CatBox.Width = 268
+    $script:CatBox.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
+    $script:CatBox.DrawMode = [System.Windows.Forms.DrawMode]::OwnerDrawFixed
+    $script:CatBox.ItemHeight = 28
+    $script:CatBox.MaxDropDownItems = 16
+    $script:CatBox.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
+    $script:CatBox.BackColor = $script:C_INPUT
+    $script:CatBox.ForeColor = $script:C_FG
+    $script:CatBox.Font = New-ZzzFont (9.5)
+    $script:CatBox.Items.Add('全部角色') | Out-Null
+    $script:CatValues = New-Object System.Collections.ArrayList
+    $script:CatValues.Add('*') | Out-Null
+    # 这里只放“角色小类”（角色皮肤下的子分类）；大区分类（角色皮肤/用户界面/其他杂项/邦布皮肤）由左侧「mod 分区」负责
+    $script:CatDefs = @(
+        @('安比 Anby', 'Anby'), @('妮可 Nicole', 'Nicole'), @('猫又 Nekomata', 'Nekomata'), @('珂蕾妲 Koleda', 'Koleda'),
+        @('可琳 Corin', 'Corin'), @('丽娜 Rina', 'Rina'), @('艾莲 Ellen', 'Ellen'), @('莱卡恩 Lycaon', 'Lycaon'),
+        @('露西 Lucy', 'Lucy'), @('派派 Piper', 'Piper'), @('格莉丝 Grace', 'Grace'), @('简·杜 Jane', 'Jane'),
+        @('青衣 Qingyi', 'Qingyi'), @('朱鸢 Zhu Yuan', 'Zhu Yuan'), @('凯撒 Caesar', 'Caesar'), @('柏妮思 Burnice', 'Burnice'),
+        @('月城柳 Yanagi', 'Yanagi'), @('悠真 Harumasa', 'Harumasa'), @('星见雅 Miyabi', 'Miyabi'), @('耀嘉音 Astra', 'Astra'),
+        @('伊芙琳 Evelyn', 'Evelyn'), @('扳机 Trigger', 'Trigger'), @('波可娜 Pulchra', 'Pulchra'), @('薇薇安 Vivian', 'Vivian'),
+        @('仪玄 Yixuan', 'Yixuan'), @('橘福福 Ju Fufu', 'Ju Fufu'), @('卢西娅 Lucia', 'Lucia'), @('浮波柚叶 Alice', 'Alice'),
+        @('照 Yuzuha', 'Yuzuha'), @('Sunbringer', 'Sunbringer'), @('Dracaene', 'Dracaene'), @('Eldreda', 'Eldreda'),
+        @('Lindverne', 'Lindverne'), @('罗宾 Robin', 'Robin'), @('卡芙卡 Kafka', 'Kafka'), @('Sigrid', 'Sigrid'),
+        @('Dialyn', 'Dialyn'), @('Yidhari', 'Yidhari')
+    )
+    foreach ($catDef in $script:CatDefs) {
+        $script:CatBox.Items.Add($catDef[0]) | Out-Null
+        $script:CatValues.Add($catDef[1]) | Out-Null
+    }
+    $script:CatBox.SelectedIndex = 0
+    $script:CatBox.DropDownWidth = 300
+    # 自绘：人物头像 + 名称
+    $script:CatBox.Add_DrawItem({
+        try {
+        $g = $_.Graphics
+        $i = $_.Index
+        if ($i -lt 0 -or $i -ge $this.Items.Count) { return }
+        $b = $_.Bounds
+        if ($b.Width -le 0) { return }
+        $sel = (($_.State -band [System.Windows.Forms.DrawItemState]::Selected) -ne 0)
+        $bg = if ($sel) { [System.Drawing.Color]::FromArgb(36, 42, 54) } else { $script:C_INPUT }
+        $br = New-Object System.Drawing.SolidBrush($bg)
+        $g.FillRectangle($br, $b)
+        $br.Dispose()
+        $fg = if ($sel) { $script:C_ACCENT } else { $script:C_FG }
+        $key = ''
+        if ($i -lt $script:CatValues.Count) { $key = [string]$script:CatValues[$i] }
+        $txt = [string]$this.Items[$i]
+        $s = Z 22
+        $ix = $b.X + (Z 4)
+        $iy = $b.Y + [int](($b.Height - $s) / 2)
+        $icon = $null
+        $fp = ''
+        if ($key -and $key -ne '*') {
+            $fp = Get-CharIconFile $key
+            if ($fp -and (Test-Path -LiteralPath $fp)) {
+                if (-not $script:CharImgCache.ContainsKey($fp)) {
+                    $img = $null
+                    try { $img = [System.Drawing.Image]::FromFile($fp) } catch { $img = $null }
+                    $script:CharImgCache[$fp] = $img
+                }
+                $icon = $script:CharImgCache[$fp]
+            }
+        }
+        if ($icon) {
+            $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+            $g.DrawImage($icon, (New-Object System.Drawing.Rectangle($ix, $iy, $s, $s)))
+        } else {
+            $bb = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(46, 52, 64))
+            $g.FillRectangle($bb, $ix, $iy, $s, $s)
+            $bb.Dispose()
+            $ch = if ($txt.Length -gt 0) { $txt.Substring(0, 1) } else { '·' }
+            $f2 = New-ZzzFont (8.5 * $script:UiScale) -Heavy
+            $tb = New-Object System.Drawing.SolidBrush($fg)
+            $sf = New-Object System.Drawing.StringFormat
+            $sf.Alignment = [System.Drawing.StringAlignment]::Center
+            $sf.LineAlignment = [System.Drawing.StringAlignment]::Center
+            $rf = New-Object System.Drawing.RectangleF([float]$ix, [float]$iy, [float]$s, [float]$s)
+            $g.DrawString($ch, $f2, $tb, $rf, $sf)
+            $tb.Dispose(); $f2.Dispose(); $sf.Dispose()
+        }
+        $tx = $ix + $s + (Z 7)
+        $r = New-Object System.Drawing.Rectangle($tx, $b.Y, ([int]($b.Right - $tx - (Z 4))), $b.Height)
+        # 粗体 + 轻微前倾（游戏里分类列表的字样）
+        [ZzzFont]::DrawSkew($g, $txt, $this.Font, $r, $fg, (Z 7), [System.Drawing.Color]::Empty, 0)
+        } catch { Write-Log ('CATDRAW ERR ' + $_.Exception.Message) }
+    })
+
+    # 头像下载完成后刷新下拉框（只画一次，不打断浏览）
+    $script:CharIconTimer = New-Object System.Windows.Forms.Timer
+    $script:CharIconTimer.Interval = 500
+    $script:CharIconTimer.Add_Tick({
+        if (-not $script:CharIconPs) { return }
+        $st = ''
+        try { $st = [string]$script:CharIconPs.InvocationStateInfo.State } catch {}
+        if (-not $st -or $st -eq 'Running') { return }
+        try { $script:CharIconTimer.Stop() } catch {}
+        try { $script:CharIconPs.Dispose() } catch {}
+        $script:CharIconPs = $null
+        $script:CharImgCache.Clear()
+        try { if ($script:CatBox) { $script:CatBox.Invalidate() } } catch {}
+        $n = 0
+        try { $n = @(Get-ChildItem -LiteralPath (Join-Path $script:AppDir 'icons') -Filter 'char-*.png' -ErrorAction SilentlyContinue).Count } catch {}
+        Write-Log ('角色头像下载完成: ' + $n + ' 个')
+    })
+    $script:CharIconTimer.Start()
+
+    foreach ($c in @($script:SearchBox, $btnSearch, $lblSort, $script:SortBox, $lblCat, $script:CatBox)) { $browseBar.Controls.Add($c) }
+    $script:SortArrow = New-ComboArrow $script:SortBox $browseBar
+    $script:CatArrow = New-ComboArrow $script:CatBox $browseBar
+    New-ComboFrame $script:SortBox $browseBar
+    New-ComboFrame $script:CatBox $browseBar
+    $lblSort.BringToFront()
+    $lblCat.BringToFront()
+
+    # ===== 左侧栏：年龄筛选板块 =====
+    $browseSplit = New-Object System.Windows.Forms.SplitContainer
+    $browseSplit.Width = 1120
+    $browseSplit.Height = 560
+    $browseSplit.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $browseSplit.Orientation = [System.Windows.Forms.Orientation]::Vertical
+    $browseSplit.FixedPanel = [System.Windows.Forms.FixedPanel]::Panel1
+    $browseSplit.Panel1MinSize = 186
+    $browseSplit.SplitterDistance = 196
+    $browseSplit.SplitterWidth = 3
+    $browseSplit.Panel1.BackColor = $script:C_PANEL
+    # SplitterPanel 是系统内置类，换不了类型：用 Paint 补同一张模糊桌面（自动压暗量）
+    try {
+        if ('ZzzBackdrop' -as [type]) {
+            $browseSplit.Panel1.Add_Paint({
+                try { [void][ZzzBackdrop]::PaintFor($_.Graphics, $this, $false, -1) } catch {}
+            })
+        }
+    } catch {}
+    $browseSplit.Panel2.BackColor = $script:C_BG
+    $script:BrowseSplit = $browseSplit
+
+    $script:AgePanel = if ('ZzzGlassPanel' -as [type]) { New-Object ZzzGlassPanel } else { New-Object System.Windows.Forms.Panel }
+    $script:AgePanel.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $script:AgePanel.BackColor = $script:C_PANEL
+
+    $lblAgeTitle = New-Object System.Windows.Forms.Label
+    $lblAgeTitle.Text = '内容分级'
+    $lblAgeTitle.Left = 14; $lblAgeTitle.Top = 16; $lblAgeTitle.AutoSize = $true
+    $lblAgeTitle.Font = New-ZzzFont (10.5) -Heavy
+    $lblAgeTitle.BackColor = [System.Drawing.Color]::Transparent
+    $lblAgeTitle.ForeColor = $script:C_ACCENT
+
+    $lblAgeSub = New-Object System.Windows.Forms.Label
+    $lblAgeSub.Text = '筛选后自动记住'
+    $lblAgeSub.Left = 15; $lblAgeSub.Top = 46; $lblAgeSub.AutoSize = $true
+    $lblAgeSub.Font = New-ZzzFont (8)
+    $lblAgeSub.BackColor = [System.Drawing.Color]::Transparent
+    $lblAgeSub.ForeColor = $script:C_DIM
+
+    # 原生 RadioButton 不支持透明底，放在玻璃上就是一块黑方块（"按键周围的黑边"）：
+    # 换成自绘的单选行，底色直接贴背后的模糊桌面
+    function New-AgeOption([string]$text, [int]$top) {
+        if ('ZzzOption' -as [type]) {
+            $o = New-Object ZzzOption
+            $o.Left = 8; $o.Top = $top; $o.Width = 172; $o.Height = 27
+        } else {
+            $o = New-Object System.Windows.Forms.RadioButton
+            $o.AutoSize = $true
+            $o.BackColor = $script:C_PANEL
+            $o.Left = 15; $o.Top = $top + 2
+        }
+        $o.Text = $text
+        $o.ForeColor = $script:C_FG
+        return $o
+    }
+
+    $script:RbAll = New-AgeOption '全部内容' 66
+    $script:RbSfw = New-AgeOption '仅全年龄 (SFW)' 94
+    $script:RbR18 = New-AgeOption '仅 18+' 122
+
+    $cf = [string]$script:Settings.contentFilter
+    if ($cf -eq 'sfw') { $script:RbSfw.Checked = $true }
+    elseif ($cf -eq 'r18') { $script:RbR18.Checked = $true }
+    else { $script:RbAll.Checked = $true }
+
+    $script:R18CountLabel = New-Object System.Windows.Forms.Label
+    $script:R18CountLabel.Text = '本页 18+：-'
+    $script:R18CountLabel.Left = 15; $script:R18CountLabel.Top = 160
+    $script:R18CountLabel.AutoSize = $true
+    $script:R18CountLabel.Font = New-ZzzFont (8.5)
+    $script:R18CountLabel.BackColor = [System.Drawing.Color]::Transparent
+    $script:R18CountLabel.ForeColor = $script:C_DIM
+
+    $lblAgeNote = New-Object System.Windows.Forms.Label
+    $lblAgeNote.Text = '18+ 卡片带红色角标'
+    $lblAgeNote.Left = 15; $lblAgeNote.Top = 182
+    $lblAgeNote.AutoSize = $false
+    $lblAgeNote.Width = 150; $lblAgeNote.Height = 18
+    $lblAgeNote.BackColor = [System.Drawing.Color]::Transparent
+    $lblAgeNote.ForeColor = $script:C_DIM
+    $lblAgeNote.Font = New-ZzzFont (8)
+
+    # 分隔线
+    $script:AgeDivider = New-Object System.Windows.Forms.Panel
+    $script:AgeDivider.Left = 14; $script:AgeDivider.Top = 212
+    $script:AgeDivider.Width = 150; $script:AgeDivider.Height = 1
+    $script:AgeDivider.BackColor = $script:C_LINE
+
+    # mod 分区板块
+    $lblZoneTitle = New-Object System.Windows.Forms.Label
+    $lblZoneTitle.Text = 'mod 分区'
+    $lblZoneTitle.Left = 14; $lblZoneTitle.Top = 226; $lblZoneTitle.AutoSize = $true
+    $lblZoneTitle.Font = New-ZzzFont (10.5) -Heavy
+    $lblZoneTitle.BackColor = [System.Drawing.Color]::Transparent
+    $lblZoneTitle.ForeColor = $script:C_ACCENT
+
+    # mod 分区行：不用 ListBox。ListBox 会整块擦自己的底色，侧栏上就挂出一块比周围深一档、
+    # 右边缘还差十几像素的方板（就是那块"多余的遮罩"）。现在行直接画在玻璃面板上，
+    # 行、行间空白、面板边缘都是同一张背景，右边也不再留缝。
+    $script:RootCatItems = New-Object System.Collections.ArrayList
+    $script:RootCatRowTop = 256
+    $script:RootCatRowH = 26
+    $script:RootCatSel = -1
+    $script:RootCatHover = -1
+    $script:RootCatFont = New-ZzzFont (9.5) -Heavy
+
+    function global:Get-RootCatIndexAt([int]$py) {
+        if ($null -eq $script:RootCatItems) { return -1 }
+        if ($py -lt $script:RootCatRowTop) { return -1 }
+        $i = [int][Math]::Floor(($py - $script:RootCatRowTop) / $script:RootCatRowH)
+        if ($i -lt 0 -or $i -ge $script:RootCatItems.Count) { return -1 }
+        return $i
+    }
+
+    function global:Get-RootCatRowRect([int]$i) {
+        $w = 180
+        if ($script:AgePanel) { $w = [int]$script:AgePanel.ClientSize.Width }
+        $ww = [Math]::Max((Z 80), $w - (Z 12))
+        return (New-Object System.Drawing.Rectangle((Z 6), ($script:RootCatRowTop + $i * $script:RootCatRowH), $ww, $script:RootCatRowH))
+    }
+
+    function global:Select-RootCat([int]$idx) {
+        if ($null -eq $script:RootCatItems) { return }
+        if ($idx -lt 0 -or $idx -ge $script:RootCatItems.Count) { return }
+        $changed = ($idx -ne $script:RootCatSel)
+        $script:RootCatSel = $idx
+        if ($script:AgePanel -and -not $script:AgePanel.IsDisposed) { $script:AgePanel.Invalidate() }
+        if (-not $changed) { return }
+        if ($script:PopulatingCats -or -not $script:BrowseInitialized) { return }
+        if ($idx -ge $script:RootCatNames.Count) { return }
+        $script:RootCatFilter = $script:RootCatNames[$idx]
+        # 选了大区分类就把角色小类清空，避免两个过滤器互相打架
+        if ($script:CatBox -and $script:CatBox.SelectedIndex -ne 0) {
+            $script:CatNoReload = $true
+            try { $script:CatBox.SelectedIndex = 0 } finally { $script:CatNoReload = $false }
+        }
+        Load-BrowsePage $true
+    }
+
+    function global:Draw-RootCats([System.Drawing.Graphics]$g) {
+        if (-not $g) { return }
+        if ($null -eq $script:RootCatItems -or $script:RootCatItems.Count -eq 0) { return }
+        $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+        for ($i = 0; $i -lt $script:RootCatItems.Count; $i++) {
+            $b = Get-RootCatRowRect $i
+            $txt = [string]$script:RootCatItems[$i]
+            $sel = ($i -eq $script:RootCatSel)
+            if ($sel) {
+                $rr = New-Object System.Drawing.Rectangle(($b.X + (Z 2)), ($b.Y + (Z 3)), ($b.Width - (Z 4)), ($b.Height - (Z 6)))
+                $gp2 = Get-RoundPath $rr (Z 7)
+                $br = New-Object System.Drawing.SolidBrush($script:C_ACCENT)
+                $g.FillPath($br, $gp2)
+                $br.Dispose(); $gp2.Dispose()
+            } elseif ($i -eq $script:RootCatHover) {
+                $rr = New-Object System.Drawing.Rectangle(($b.X + (Z 2)), ($b.Y + (Z 3)), ($b.Width - (Z 4)), ($b.Height - (Z 6)))
+                $gp2 = Get-RoundPath $rr (Z 7)
+                $br = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(20, 255, 255, 255))
+                $g.FillPath($br, $gp2)
+                $br.Dispose(); $gp2.Dispose()
+            }
+            $fg = if ($sel) { $script:C_INK } else { [System.Drawing.Color]::FromArgb(214, 216, 222) }
+            # 分区图标：来自 GameBanana 的 _sIconUrl，缓存到 icons\cat-*.png
+            $icon = $null
+            $cn = ''
+            if ($i -gt 0 -and $i -lt $script:RootCatNames.Count) { $cn = [string]$script:RootCatNames[$i] }
+            if ($cn -and $script:RootCatIcons.ContainsKey($cn)) {
+                $ip = [string]$script:RootCatIcons[$cn]
+                if ($ip) {
+                    if (-not $script:RootCatImgCache.ContainsKey($ip)) {
+                        $img = $null
+                        try { $img = [System.Drawing.Image]::FromFile($ip) } catch { $img = $null }
+                        $script:RootCatImgCache[$ip] = $img
+                    }
+                    $icon = $script:RootCatImgCache[$ip]
+                }
+            }
+            if ($icon) {
+                $s = Z 18
+                $y = $b.Y + [int](($b.Height - $s) / 2)
+                $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+                $g.DrawImage($icon, (New-Object System.Drawing.Rectangle(($b.X + (Z 12)), $y, $s, $s)))
+                $tx = $b.X + (Z 12) + $s + (Z 8)
+            } else {
+                # 无图标的行（含「全部 mod」）画一个带首字的方块占位，保持对齐
+                $s = Z 18
+                $x0 = $b.X + (Z 12)
+                $y0 = $b.Y + [int](($b.Height - $s) / 2)
+                if ($sel) {
+                    $bb = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(58, 52, 8))
+                } else {
+                    $bb = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(46, 52, 64))
+                }
+                $g.FillRectangle($bb, $x0, $y0, $s, $s)
+                $bb.Dispose()
+                $ch = if ($txt.Length -gt 0) { $txt.Substring(0, 1) } else { '·' }
+                $f2 = New-ZzzFont (8 * $script:UiScale) -Heavy
+                $tb = New-Object System.Drawing.SolidBrush($fg)
+                $sf = New-Object System.Drawing.StringFormat
+                $sf.Alignment = [System.Drawing.StringAlignment]::Center
+                $sf.LineAlignment = [System.Drawing.StringAlignment]::Center
+                $rf = New-Object System.Drawing.RectangleF([float]$x0, [float]$y0, [float]$s, [float]$s)
+                $g.DrawString($ch, $f2, $tb, $rf, $sf)
+                $tb.Dispose(); $f2.Dispose(); $sf.Dispose()
+                $tx = $x0 + $s + (Z 8)
+            }
+            $r = New-Object System.Drawing.Rectangle($tx, $b.Y, ([int]($b.Width - ($tx - $b.X) - (Z 8))), $b.Height)
+            [ZzzFont]::DrawSkew($g, $txt, $script:RootCatFont, $r, $fg, (Z 7), [System.Drawing.Color]::Empty, 0)
+        }
+    }
+
+    $script:AgePanel.Add_Paint({
+        try { Draw-RootCats $_.Graphics }
+        catch {
+            if (-not $script:RootCatPaintErr) {
+                $script:RootCatPaintErr = $true
+                Write-Log ('分区行绘制失败: ' + $_.Exception.ToString())
+            }
+        }
+    })
+    $script:AgePanel.Add_MouseMove({
+        try {
+            $i = Get-RootCatIndexAt $_.Y
+            if ($i -ne $script:RootCatHover) {
+                $script:RootCatHover = $i
+                $script:AgePanel.Cursor = if ($i -ge 0) { [System.Windows.Forms.Cursors]::Hand } else { [System.Windows.Forms.Cursors]::Default }
+                $script:AgePanel.Invalidate()
+            }
+        } catch {}
+    })
+    $script:AgePanel.Add_MouseLeave({
+        try {
+            if ($script:RootCatHover -ne -1) {
+                $script:RootCatHover = -1
+                $script:AgePanel.Cursor = [System.Windows.Forms.Cursors]::Default
+                $script:AgePanel.Invalidate()
+            }
+        } catch {}
+    })
+    $script:AgePanel.Add_MouseClick({
+        try { $i = Get-RootCatIndexAt $_.Y; if ($i -ge 0) { Select-RootCat $i } } catch {}
+    })
+
+
+    foreach ($c in @($lblAgeTitle, $lblAgeSub, $script:RbAll, $script:RbSfw, $script:RbR18, $script:R18CountLabel, $lblAgeNote, $script:AgeDivider, $lblZoneTitle)) { $script:AgePanel.Controls.Add($c) }
+    $browseSplit.Panel1.Controls.Add($script:AgePanel)
+    $browseSplit.Panel2.Controls.Add($script:BrowseFlow)
+    $browseSplit.Panel2.Controls.Add($script:BrowseBottom)
+    $browseSplit.Panel2.Controls.Add($browseBar)
+    $tabBrowse.Controls.Add($browseSplit)
+
+    # ===== 选项卡 2：已安装 Mod =====
+    $tabInstalled = New-Object System.Windows.Forms.Panel
+    $tabInstalled.Dock = [System.Windows.Forms.DockStyle]::None
+    $tabInstalled.BackColor = $script:C_BG
+    $tabInstalled.Visible = $false
+    $tabInstalled.Controls.Add($split)
+
+    $script:PageBrowse = $tabBrowse
+    $script:PageInstalled = $tabInstalled
+
+    # 切换条按钮（切换条容器在 Build-UI 开头已加到窗体，这里只补按钮）
+    $script:TabBtn1 = New-FlatButton '▣ 浏览社区' 168
+    $script:TabBtn1.Left = 12; $script:TabBtn1.Top = 8
+    $script:TabBtn2 = New-FlatButton '已安装 Mod' 132
+    $script:TabBtn2.Left = 188; $script:TabBtn2.Top = 8
+    $script:TabBar.Controls.Add($script:TabBtn1)
+    $script:TabBar.Controls.Add($script:TabBtn2)
+    $script:TabBtn1.Add_Click({ Switch-Tab 0 })
+    $script:TabBtn2.Add_Click({ Switch-Tab 1 })
+    if ('ZzzButton' -as [type]) { $script:TabBtn1.Selected = $true }
+
+    $script:PageHost.Controls.Add($script:PageBrowse)
+    $script:PageHost.Controls.Add($script:PageInstalled)
+    if (-not $script:PageLayoutSize) { $script:PageLayoutSize = @{ 0 = [System.Drawing.Size]::Empty; 1 = [System.Drawing.Size]::Empty } }
+    # 页面像素缓存状态：Painted=这一页是否已经画过一遍；Dirty=内容改过、下次显示要整页重画
+    $script:PagePainted = @{ 0 = $true; 1 = $false }
+    $script:PageDirty = @{ 0 = $false; 1 = $false }
+
+    # ---- 浏览页事件 ----
+    $btnSearch.Add_Click({ Load-BrowsePage $true })
+    $script:SearchBox.Add_KeyDown({
+        if ($_.KeyCode -eq [System.Windows.Forms.Keys]::Enter) { $_.SuppressKeyPress = $true; Load-BrowsePage $true }
+    })
+    $script:SortBox.Add_SelectedIndexChanged({ if ($script:BrowseInitialized) { Load-BrowsePage $true } })
+    $script:CatBox.Add_SelectedIndexChanged({ if ($script:CatNoReload) { return }; if ($script:BrowseInitialized) { Load-BrowsePage $true } })
+    $script:RbAll.Add_CheckedChanged({
+        if ($this.Checked) { if ($script:RbSfw.Checked) { $script:RbSfw.Checked = $false }; if ($script:RbR18.Checked) { $script:RbR18.Checked = $false } }
+        if ($script:BrowseInitialized -and $this.Checked) { Set-R18Filter 'all' }
+    })
+    $script:RbSfw.Add_CheckedChanged({
+        if ($this.Checked) { if ($script:RbAll.Checked) { $script:RbAll.Checked = $false }; if ($script:RbR18.Checked) { $script:RbR18.Checked = $false } }
+        if ($script:BrowseInitialized -and $this.Checked) { Set-R18Filter 'sfw' }
+    })
+    $script:RbR18.Add_CheckedChanged({
+        if ($this.Checked) { if ($script:RbAll.Checked) { $script:RbAll.Checked = $false }; if ($script:RbSfw.Checked) { $script:RbSfw.Checked = $false } }
+        if ($script:BrowseInitialized -and $this.Checked) { Set-R18Filter 'r18' }
+    })
+    $script:BtnMore.Add_Click({ if (-not $script:BrowseDone) { Load-BrowsePage $false } })
+
+    # ---- 事件 ----
+    $script:ListView.Add_ItemChecked({
+        if ($script:Populating) { return }
+        $item = $_.Item
+        if ($item.Checked -eq (Get-ModEnabled $item.Tag.Dir)) { return }
+        try {
+            $newDir = Set-ModEnabled $item.Tag.Dir $item.Checked
+            $item.Tag.Dir = $newDir
+            $item.Tag.BaseName = (Get-BaseName $newDir.Name)
+            $item.SubItems[3].Text = if ($item.Checked) { '已启用' } else { '已禁用' }
+            if ($script:BulkToggling) { Update-StatusCount } else { Refresh-NotesInPlace }
+        } catch {
+            $script:Populating = $true
+            $item.Checked = -not $item.Checked
+            $script:Populating = $false
+            Show-InfoBox ('操作失败：' + $_.Exception.Message + "
+
+" + '如果持续出现「访问被拒绝」，说明安全软件在拦截程序对 Mods 文件夹的改名：请在安全软件（360/电脑管家等）中把本程序目录或 Mods 文件夹加入信任区，或临时退出安全软件再试。') '错误' 'Error'
+        }
+    })
+    $script:ListView.Add_SelectedIndexChanged({
+        if ($script:ListView.SelectedItems.Count -gt 0) { Show-InfoPanel $script:ListView.SelectedItems[0] }
+    })
+    $script:ListView.Add_DoubleClick({
+        $it = $script:ListView.FocusedItem
+        if ($it) { try { Show-ModDetailDialog $it } catch { Write-Log ('详情弹窗异常: ' + $_.Exception.ToString()) } }
+    })
+
+    $script:BtnDl.Add_Click({
+        try { Install-FromGameBanana $script:UrlBox.Text } catch { Show-InfoBox ('下载失败：' + $_.Exception.Message) '错误' 'Error' }
+    })
+    $script:UrlBox.Add_KeyDown({
+        if ($_.KeyCode -eq [System.Windows.Forms.Keys]::Enter) {
+            $_.SuppressKeyPress = $true
+            try { Install-FromGameBanana $script:UrlBox.Text } catch { Show-InfoBox ('下载失败：' + $_.Exception.Message) '错误' 'Error' }
+        }
+    })
+
+    # 点击左侧勾选区域 = 开关这个 mod（自绘的框就是可点区域）
+    $script:ListView.Add_MouseClick({
+        try {
+            $lv = $script:ListView
+            $pt = $lv.PointToClient([System.Windows.Forms.Cursor]::Position)
+            $hit = $lv.HitTest($pt)
+            if (-not $hit.Item) { Write-Log ('勾选点击：未命中行 pt=' + $pt.X + ',' + $pt.Y); return }
+            $relX = $pt.X - $hit.Item.Bounds.X
+            if ($relX -lt 42 -or $relX -gt 76) { Write-Log ('勾选点击：relX=' + $relX + ' 不在 42..76'); return }
+            $it = $hit.Item
+            Write-Log ('勾选点击：relX=' + $relX + ' 行=' + $it.Text + ' Checked=' + $it.Checked + ' enabled=' + (Get-ModEnabled $it.Tag.Dir))
+            try {
+                $p0 = [int]$script:PaintCount
+                Set-ItemEnabled $it (-not $it.Checked) | Out-Null
+                Update-StatusCount
+                Refresh-NotesInPlace
+                try { $script:ListView.Update() } catch {}
+                Write-Perf ('单行切换 repaintRows=' + ([int]$script:PaintCount - $p0))
+            } catch {
+                Write-Log ('切换开关失败: ' + $_.Exception.Message)
+                Show-InfoBox ('操作失败：' + $_.Exception.Message + "
+
+" + '如果一直出现「访问被拒绝」，多半是安全软件在拦截对 Mods 文件夹的改名：把本程序目录或 Mods 文件夹加进信任区，或临时退出安全软件再试。') '错误' 'Error'
+            }
+        } catch { Write-Log ('勾选点击异常: ' + $_.Exception.Message) }
+    })
+
+    $btnAllOn.Add_Click({
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        $p0 = [int]$script:PaintCount
+        $done = 0; $fail = 0
+        $items = @($script:ListView.Items)
+        # 不要在这里 DoEvents / 改窗口光标：逐项泵消息会让列表一行行地补画，看起来就是“闪一下”。
+        # 整个过程在一次消息循环里跑完，最后统一刷新一次。
+        $oldCursor = [System.Windows.Forms.Cursor]::Current
+        try { [System.Windows.Forms.Cursor]::Current = [System.Windows.Forms.Cursors]::WaitCursor } catch {}
+        foreach ($i in $items) {
+            try {
+                Set-ItemEnabled $i $true | Out-Null
+                $done++
+            } catch { $fail++; Write-Log ('全部启用失败 ' + $i.Text + ' : ' + $_.Exception.Message) }
+        }
+        try { [System.Windows.Forms.Cursor]::Current = $oldCursor } catch {}
+        Update-StatusCount
+        Refresh-NotesInPlace
+        try { $script:ListView.Update() } catch {}
+        Write-Log ('全部启用：成功 ' + $done + ' 项，失败 ' + $fail + ' 项')
+        Write-Perf ('全部启用 total=' + $sw.ElapsedMilliseconds + 'ms ok=' + $done + ' fail=' + $fail + ' repaintRows=' + ([int]$script:PaintCount - $p0))
+        if ($fail -gt 0) { Show-InfoBox ('有 ' + $fail + ' 个 mod 改名失败（多为安全软件拦截），其余已处理。') '部分失败' 'Warning' }
+    })
+    $btnAllOff.Add_Click({
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        $p0 = [int]$script:PaintCount
+        $done = 0; $fail = 0
+        $items = @($script:ListView.Items)
+        $oldCursor = [System.Windows.Forms.Cursor]::Current
+        try { [System.Windows.Forms.Cursor]::Current = [System.Windows.Forms.Cursors]::WaitCursor } catch {}
+        foreach ($i in $items) {
+            try {
+                Set-ItemEnabled $i $false | Out-Null
+                $done++
+            } catch { $fail++; Write-Log ('全部禁用失败 ' + $i.Text + ' : ' + $_.Exception.Message) }
+        }
+        try { [System.Windows.Forms.Cursor]::Current = $oldCursor } catch {}
+        Update-StatusCount
+        Refresh-NotesInPlace
+        try { $script:ListView.Update() } catch {}
+        Write-Log ('全部禁用：成功 ' + $done + ' 项，失败 ' + $fail + ' 项')
+        Write-Perf ('全部禁用 total=' + $sw.ElapsedMilliseconds + 'ms ok=' + $done + ' fail=' + $fail + ' repaintRows=' + ([int]$script:PaintCount - $p0))
+        if ($fail -gt 0) { Show-InfoBox ('有 ' + $fail + ' 个 mod 改名失败（多为安全软件拦截），其余已处理。') '部分失败' 'Warning' }
+    })
+    $btnRefresh.Add_Click({ Update-List })
+    $btnImport.Add_Click({ Import-Archive })
+    $btnOpen.Add_Click({ try { Open-ModsFolder } catch { Write-Log ('打开文件夹异常: ' + $_.Exception.ToString()); Show-InfoBox ('打开文件夹出错：' + $_.Exception.Message) '错误' 'Error' } })
+    $btnBrowse.Add_Click({ Switch-Tab 0 })
+    $btnInstalled.Add_Click({ Switch-Tab 1 })
+    $btnLaunch.Add_Click({ Launch-Game })
+    $btnHotkey.Add_Click({ Show-HotkeyDialog })
+    $btnSettings.Add_Click({ try { Show-SettingsDialog } catch { Write-Log ('设置对话框异常: ' + $_.Exception.ToString()); Show-InfoBox ('设置出错：' + $_.Exception.Message) '错误' 'Error' } })
+    $btnBg.Add_Click({ try { Show-BackgroundDialog } catch { Write-Log ('背景设置异常: ' + $_.Exception.ToString()); Show-InfoBox ('背景设置出错：' + $_.Exception.Message) '错误' 'Error' } })
+    $btnInfoSrc.Add_Click({ Open-UrlOrNothing $script:CurrentUrl })
+    $btnInfoDir.Add_Click({ if ($script:InfoModItem) { try { Open-FolderPath $script:InfoModItem.Tag.Dir.FullName } catch { Write-Log ('打开文件夹异常: ' + $_.Exception.ToString()) } } })
+    $btnInfoEdit.Add_Click({ if ($script:InfoModItem) { Show-EditDialog $script:InfoModItem } })
+    $btnInfoDel.Add_Click({
+        $it = $script:InfoModItem
+        if (-not $it) { return }
+        $bkMsg = ('将「{0}」移到备份文件夹？' + "
+" + (Get-ModBackupRoot)) -f $it.Text
+        if (Confirm-Box $bkMsg) {
+            try { Move-ToBackup $it.Tag.Dir.FullName; Update-List } catch { Show-InfoBox ('卸载失败：' + $_.Exception.Message) '错误' 'Error' }
+        }
+    })
+    $script:InfoSource.Add_LinkClicked({ Open-UrlOrNothing $script:CurrentUrl })
+    $script:InfoAuthorLink.Add_LinkClicked({ Open-UrlOrNothing $script:CurrentAuthorUrl })
+
+    # 右键菜单
+    $menu = New-Object System.Windows.Forms.ContextMenuStrip
+    $menu.BackColor = $script:C_PANEL
+    $menu.ForeColor = $script:C_FG
+    $menu.Font = New-ZzzFont (9)
+    $miToggle = $menu.Items.Add('启用 / 禁用')
+    $miSource = $menu.Items.Add('打开来源页面')
+    $miFolder = $menu.Items.Add('打开文件夹')
+    $miExtract = $menu.Items.Add('解压内部压缩包')
+    $miEdit = $menu.Items.Add('编辑信息')
+    $miBackup = $menu.Items.Add('卸载（移到备份）')
+    $script:ListView.ContextMenuStrip = $menu
+    $miToggle.Add_Click({
+        $script:BulkToggling = $true
+        foreach ($it in $script:ListView.SelectedItems) { $it.Checked = -not $it.Checked }
+        $script:BulkToggling = $false
+        Refresh-NotesInPlace
+        try { $script:ListView.Update() } catch {}
+    })
+    $miSource.Add_Click({
+        foreach ($it in $script:ListView.SelectedItems) { if ($it.Tag.Meta.url) { Open-UrlOrNothing ([string]$it.Tag.Meta.url) } }
+    })
+    $miFolder.Add_Click({
+        foreach ($it in $script:ListView.SelectedItems) { try { Open-FolderPath $it.Tag.Dir.FullName } catch { Write-Log ('打开文件夹异常: ' + $_.Exception.ToString()) } }
+    })
+    $miExtract.Add_Click({
+        foreach ($it in $script:ListView.SelectedItems) { try { Extract-InnerArchives $it.Tag.Dir } catch { Show-InfoBox ('解压失败：' + $_.Exception.Message) '错误' 'Error' } }
+    })
+    $miEdit.Add_Click({
+        if ($script:ListView.SelectedItems.Count -gt 0) { Show-EditDialog $script:ListView.SelectedItems[0] }
+    })
+    $miBackup.Add_Click({
+        foreach ($it in $script:ListView.SelectedItems) {
+            if (Confirm-Box ('将「{0}」移到备份文件夹？' -f $it.Text)) {
+                try { Move-ToBackup $it.Tag.Dir.FullName } catch { Show-InfoBox ('卸载失败：' + $_.Exception.Message) '错误' 'Error' }
+            }
+        }
+        Update-List
+    })
+
+    # 关闭 = 隐藏到托盘；真正退出走托盘菜单
+    $script:Form.Add_FormClosing({
+        if (-not $script:ReallyExit) { $_.Cancel = $true; $script:Form.Hide(); Focus-GameWindow }
+    })
+    # 真正退出时把后台还活着的东西一起收掉：视频管线（连带 ffmpeg 子进程）、定时器、单实例文件。
+    # 少了这一步，ffmpeg 有可能在窗口关了以后还挂着解码，任务管理器里就是“僵尸进程”。
+    $script:Form.Add_FormClosed({
+        try { $script:ReallyExit = $true } catch {}
+        try { Stop-BgVideo } catch {}
+        try { if ($script:NotesTimer) { $script:NotesTimer.Stop(); $script:NotesTimer.Dispose() } } catch {}
+        try { if ($script:HotPollTimer) { $script:HotPollTimer.Stop() } } catch {}
+        try { Save-IconPathCache } catch {}
+        try { Save-ScanCacheDisk } catch {}
+        Remove-InstanceLock
+    })
+    # 点击面板时恢复置顶（打开文件夹时曾临时取消置顶）
+    $script:Form.Add_Activated({
+        try { if ([bool]$script:Settings.alwaysOnTop -and -not $script:Form.TopMost) { $script:Form.TopMost = $true } } catch {}
+    })
+
+    Update-HotkeyCaptions
+    # 先按 1080p 基准创建全部控件，再一次性缩放，避免字体被重复放大
+    $script:ApplyingUiScale = $true
+    try {
+        if ([Math]::Abs($script:UiScale - 1.0) -gt 0.001) {
+            $script:Form.Scale([float]$script:UiScale)
+            Scale-ControlFontTree $script:Form ([float]$script:UiScale)
+        }
+    } finally { $script:ApplyingUiScale = $false }
+    Set-MainWindowBounds $script:WindowProfileInfo
+    Update-ScaledMetrics
+    Update-List -NoNotes
+    try { Arrange-UI } catch {}
+    $script:Form.Add_Resize({ try { Arrange-UI } catch {} })
+    $script:Form.Add_Shown({ try { Apply-DarkTitle } catch {} })
+    # 背景最后初始化：此时窗口尺寸、页面容器都已就位，第一帧就能按正确比例合成
+    try { Init-Background } catch { Write-Log ('背景初始化失败: ' + $_.Exception.ToString()) }
+}
+
+function Import-Archive {
+    $ofd = New-Object System.Windows.Forms.OpenFileDialog
+    $ofd.Filter = 'mod 压缩包 (*.zip;*.rar;*.7z)|*.zip;*.rar;*.7z|所有文件 (*.*)|*.*'
+    $ofd.Title = '选择要导入的 mod 压缩包'
+    if ($ofd.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { return }
+
+    $f = New-Object System.Windows.Forms.Form
+    $f.Text = '填写 mod 信息（列表里会显示，方便以后认出它）'
+    $f.Width = 460; $f.Height = 330
+    $f.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterParent
+    $f.TopMost = $true
+    $f.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
+    $f.BackColor = $script:C_BG
+    $f.ForeColor = $script:C_FG
+    $f.Font = New-ZzzFont (9)
+    $rows = @(
+        @('名称', [IO.Path]::GetFileNameWithoutExtension($ofd.FileName)),
+        @('作者', '未知'),
+        @('来源', '手动导入'),
+        @('链接', '')
+    )
+    $boxes = @{}
+    $y = 16
+    foreach ($r in $rows) {
+        $lbl = New-Object System.Windows.Forms.Label
+        $lbl.Text = $r[0]; $lbl.Left = 24; $lbl.Top = $y + 4; $lbl.Width = 50
+        $lbl.ForeColor = $script:C_DIM
+        $tb = New-Object System.Windows.Forms.TextBox
+        $tb.Text = $r[1]; $tb.Left = 86; $tb.Top = $y; $tb.Width = 340
+        $tb.BackColor = $script:C_INPUT; $tb.ForeColor = $script:C_FG
+        $tb.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+        $f.Controls.Add($lbl); $f.Controls.Add($tb)
+        $boxes[$r[0]] = $tb
+        $y += 44
+    }
+    $btnOk = New-FlatButton '导入安装'
+    $btnOk.Left = 130; $btnOk.Top = $y + 8
+    $btnOk.DialogResult = [System.Windows.Forms.DialogResult]::OK
+    $btnCancel = New-FlatButton '取消'
+    $btnCancel.Left = 240; $btnCancel.Top = $y + 8
+    $btnCancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    $f.Controls.Add($btnOk); $f.Controls.Add($btnCancel)
+    $f.AcceptButton = $btnOk; $f.CancelButton = $btnCancel
+    Scale-ZzzDialog $f
+    if ($f.ShowDialog($script:Form) -ne [System.Windows.Forms.DialogResult]::OK) { return }
+    try {
+        Install-ArchiveFile $ofd.FileName $boxes['名称'].Text.Trim() $boxes['作者'].Text.Trim() $boxes['来源'].Text.Trim() $boxes['链接'].Text.Trim()
+    } catch {
+        Show-InfoBox ('导入失败：' + $_.Exception.Message) '错误' 'Error'
+    }
+}
+
+# ----------------------------------------------------------------------------
+# 托盘
+# ----------------------------------------------------------------------------
+function Setup-Tray {
+    $script:Tray = New-Object System.Windows.Forms.NotifyIcon
+    try { $script:Tray.Icon = New-AppIcon 16 } catch {}
+    $script:Tray.Text = '绝区零 MOD 管理器'
+    $script:Tray.Visible = $true
+    $menu = New-Object System.Windows.Forms.ContextMenuStrip
+    $menu.BackColor = $script:C_PANEL
+    $menu.ForeColor = $script:C_FG
+    $menu.Font = New-ZzzFont (9)
+    $mi1 = $menu.Items.Add('显示 / 隐藏面板')
+    $mi2 = $menu.Items.Add('启动游戏')
+    $mi3 = New-Object System.Windows.Forms.ToolStripSeparator
+    $menu.Items.Add($mi3) | Out-Null
+    $mi4 = $menu.Items.Add('退出')
+    $mi1.Add_Click({ Toggle-Panel })
+    $mi2.Add_Click({ Launch-Game })
+    $mi4.Add_Click({ $script:ReallyExit = $true; $script:Form.Close() })
+    $script:Tray.ContextMenuStrip = $menu
+    $script:Tray.Add_DoubleClick({ Toggle-Panel })
+}
+
+# ----------------------------------------------------------------------------
+# 自检（无界面）
+# ----------------------------------------------------------------------------
+function Run-SelfTest {
+    Write-Output '=== ZZZ Mod Manager SelfTest ==='
+    Write-Output ('AppDir    : ' + $script:AppDir)
+    Write-Output ('ModsPath  : ' + $script:Settings.modsPath + '  exists=' + (Test-Path -LiteralPath $script:Settings.modsPath))
+    Write-Output ('7z        : ' + $script:Settings.sevenZip + '  exists=' + (Test-Path -LiteralPath $script:Settings.sevenZip))
+    Write-Output ('ModsVol   : ' + (Get-ModsVolumeRoot))
+    Write-Output ('TempDir   : ' + (Get-WorkTempDir))
+    Write-Output ('BackupDir : ' + (Get-ModBackupRoot))
+    Write-Output ('Catalog   : ' + $script:Catalog.Count + ' entries')
+    $dirs = @(Get-InstalledMods)
+    Write-Output ('Installed : ' + $dirs.Count + ' mod folders')
+    $notes = Get-AllModNotes $dirs
+    foreach ($d in $dirs) {
+        $on = Get-ModEnabled $d
+        $meta = Resolve-ModMeta $d.Name
+        $thumb = Get-ModThumbnail $d $meta $on
+        $note = if ($notes.ContainsKey($d.Name)) { $notes[$d.Name] } else { '' }
+        Write-Output (' - [' + $(if ($on) { 'ON ' } else { 'OFF' }) + '] ' + $d.Name)
+        Write-Output ('     name=' + $meta.name + '  author=' + $meta.author + '  source=' + $meta.source + '  icon=' + ($null -ne $thumb))
+        Write-Output ('     note=' + $note)
+        if ($thumb) { $thumb.Dispose() }
+    }
+    if ($script:HelpersReady) {
+        $hw = New-Object HotKeyWindow
+        $reg = [ZzzWin32]::RegisterHotKey($hw.Handle, 1, [uint32](0x0002 -bor 0x4000), [uint32]0x7B)
+        Write-Output ('Hotkey    : Ctrl+F12 register = ' + $reg)
+        if ($reg) { [ZzzWin32]::UnregisterHotKey($hw.Handle, 1) | Out-Null }
+        $hw.Dispose()
+    } else {
+        Write-Output 'Hotkey    : SKIP (helpers not loaded)'
+    }
+    $json = $script:Catalog | ConvertTo-Json -Depth 8
+    Write-Output ('CatalogJSON : ' + $json.Length + ' chars')
+    Write-Output 'SELFTEST OK'
+}
+
+# ----------------------------------------------------------------------------
+# 主流程
+# ----------------------------------------------------------------------------
+function Test-OtherInstance {
+    $lockFile = Join-Path $script:AppDir 'instance.pid'
+    if (-not (Test-Path -LiteralPath $lockFile)) { return $false }
+    try { $txt = (Get-Content -LiteralPath $lockFile -Raw -ErrorAction Stop).Trim() } catch { return $false }
+    $otherPid = 0
+    if (-not [int]::TryParse($txt, [ref]$otherPid)) { return $false }
+    if ($otherPid -le 0 -or $otherPid -eq $PID) { return $false }
+    try {
+        $p = [System.Diagnostics.Process]::GetProcessById($otherPid)
+        if ($p -and -not $p.HasExited -and $p.MainWindowTitle -like '*绝区零 MOD 管理器*') { return $true }
+    } catch {}
+    return $false
+}
+
+function Write-InstanceLock {
+    try { Set-Content -LiteralPath (Join-Path $script:AppDir 'instance.pid') -Value ([string]$PID) -Encoding ASCII } catch {}
+}
+
+function Remove-InstanceLock {
+    try {
+        $lockFile = Join-Path $script:AppDir 'instance.pid'
+        if (Test-Path -LiteralPath $lockFile) {
+            $v = (Get-Content -LiteralPath $lockFile -Raw).Trim()
+            if ($v -eq [string]$PID) { Remove-Item -LiteralPath $lockFile -Force -ErrorAction SilentlyContinue }
+        }
+    } catch {}
+}
+
+function Start-HotkeyTriggerPolling {
+    $script:HotTriggerFile = Join-Path $script:AppDir 'hotkey.trigger'
+    $script:LastTrigger = ''
+    try {
+        if (Test-Path -LiteralPath $script:HotTriggerFile) {
+            $script:LastTrigger = (Get-Item -LiteralPath $script:HotTriggerFile).LastWriteTimeUtc.Ticks.ToString()
+        }
+    } catch {}
+    $script:HotPollTimer = New-Object System.Windows.Forms.Timer
+    $script:HotPollTimer.Interval = 400
+    $script:HotPollTimer.Add_Tick({
+        try {
+            if (Test-Path -LiteralPath $script:HotTriggerFile) {
+                $stamp = (Get-Item -LiteralPath $script:HotTriggerFile).LastWriteTimeUtc.Ticks.ToString()
+                if ($stamp -ne $script:LastTrigger) {
+                    $script:LastTrigger = $stamp
+                    $want = ''
+                    try { $want = (Get-Content -LiteralPath $script:HotTriggerFile -Raw).Trim() } catch {}
+                    # 双击桌面图标来的是 show：只负责把面板叫出来，不会把已经开着的面板藏起来
+                    if ($want -eq 'show') { Show-Panel } else { Toggle-Panel }
+                }
+            }
+        } catch {}
+    })
+    $script:HotPollTimer.Start()
+}
+
+function Trim-LogFile([string]$path, [int]$maxBytes, [int]$keepLines) {
+    try {
+        if (-not (Test-Path -LiteralPath $path)) { return }
+        if ((Get-Item -LiteralPath $path -Force).Length -le $maxBytes) { return }
+        $lines = @(Get-Content -LiteralPath $path -Encoding UTF8 -ErrorAction Stop)
+        if ($lines.Count -gt $keepLines) { $lines = @($lines[($lines.Count - $keepLines)..($lines.Count - 1)]) }
+        [IO.File]::WriteAllLines($path, $lines, (New-Object System.Text.UTF8Encoding($false)))
+    } catch {}
+}
+
+# 收拾上一次异常退出留下的东西：
+# 1) 死掉的 instance.pid（残留会让新实例误判“已有实例在跑”，双击图标没反应）
+# 2) 没人管的 ffmpeg 子进程（正常退出时管道一断它自己会走，但被强杀/断电时可能留下来空转吃 CPU）
+function Clear-StaleRuntime {
+    try {
+        $lock = Join-Path $script:AppDir 'instance.pid'
+        if (Test-Path -LiteralPath $lock) {
+            $v = 0
+            $txt = ''
+            try { $txt = ((Get-Content -LiteralPath $lock -Raw) -replace '\s', '') } catch {}
+            $alive = $false
+            if ([int]::TryParse($txt, [ref]$v) -and $v -gt 0) {
+                try {
+                    $p = [System.Diagnostics.Process]::GetProcessById($v)
+                    if ($p -and -not $p.HasExited) { $alive = $true }
+                } catch {}
+            }
+            if (-not $alive) {
+                Remove-Item -LiteralPath $lock -Force -ErrorAction SilentlyContinue
+                Write-Log '清理上次残留的 instance.pid'
+            }
+        }
+    } catch {}
+    try {
+        $mine = $script:AppDir.ToLowerInvariant()
+        $n = 0
+        foreach ($fp in @(Get-CimInstance Win32_Process -Filter "Name='ffmpeg.exe'" -ErrorAction SilentlyContinue)) {
+            $cl = [string]$fp.CommandLine
+            if ($cl -and $cl.ToLowerInvariant().Contains($mine)) {
+                try { Stop-Process -Id $fp.ProcessId -Force -ErrorAction Stop; $n++ } catch {}
+            }
+        }
+        if ($n -gt 0) { Write-Log ('清理上次残留的 ffmpeg 进程: ' + $n + ' 个') }
+    } catch {}
+    # 3) 上次留下的 hotkey.trigger（残留会让新实例一启动就把面板又弹一次）
+    try {
+        $tf = Join-Path $script:AppDir 'hotkey.trigger'
+        if (Test-Path -LiteralPath $tf) {
+            $age = ((Get-Date) - (Get-Item -LiteralPath $tf).LastWriteTime).TotalSeconds
+            if ($age -gt 5) { Remove-Item -LiteralPath $tf -Force -ErrorAction SilentlyContinue }
+        }
+    } catch {}
+    # 4) 日志瘦身：天天开的话 debug.log 几个月能涨到几十 MB，读起来也慢
+    Trim-LogFile (Join-Path $script:AppDir 'debug.log') 1048576 400
+    Trim-LogFile (Join-Path $script:AppDir 'perf.log') 524288 300
+}
+
+function Main {
+    if (-not $SmokeTest) {
+        if (Test-OtherInstance) {
+            Show-InfoBox ('绝区零 MOD 管理器已有一个实例在运行。' + "
+" + '若看不到窗口：按 Ctrl+F12（占用时是 Ctrl+F11）呼出面板，或在系统托盘图标上双击。') '提示' 'Information'
+            return
+        }
+        Clear-StaleRuntime
+        Write-InstanceLock
+    }
+    # 开场：直接播包里的开场视频（只盖主窗口那一块，不全屏、无任何交互），
+    # 播完再淡出到界面。界面在后头搭，谁也等不谁
+    if ($script:IntroWanted) {
+        try {
+            $introVid = Join-Path $script:AppDir 'intro-opening.webm'
+            $ffIntro = ''
+            try { $ffIntro = [string](Get-BgFfmpeg) } catch {}
+            if ((Test-Path -LiteralPath $introVid) -and $ffIntro) {
+                [ZzzVideoIntro]::SetVideo($ffIntro, $introVid)
+                [ZzzVideoIntro]::StartThread()
+                $script:IntroStarted = $true
+            } else {
+                Write-Log ('开场跳过: 视频=' + (Test-Path -LiteralPath $introVid) + ' ffmpeg=[' + $ffIntro + ']')
+            }
+        } catch { Write-Log ('开场启动失败: ' + $_.Exception.Message) }
+    }
+    Build-UI
+    Setup-Tray
+    Start-HotkeyTriggerPolling
+    $script:HelperProvidingHotkey = $false
+    $helperFile = Join-Path $script:AppDir 'helper.pid'
+    if (Test-Path -LiteralPath $helperFile) {
+        try {
+            $hpid = [int](Get-Content -LiteralPath $helperFile -Raw).Trim()
+            if ($hpid -gt 0) {
+                $hp = [System.Diagnostics.Process]::GetProcessById($hpid)
+                if ($hp -and -not $hp.HasExited) { $script:HelperProvidingHotkey = $true }
+            }
+        } catch {}
+    }
+    $script:Form.Add_Shown({
+        if (-not $script:BrowseInitialized) {
+            $script:BrowseInitialized = $true
+            Load-RootCategories
+            Load-BrowsePage $true
+            Enrich-CatalogIcons
+            Start-CharIconFetch
+        }
+        try { $script:Form.Activate(); $script:Form.BringToFront() } catch {}
+        if ($TestXxmi) {
+            # 自检：强制打开 XXMI 部署面板，外部截图核对排版
+            $script:XxmiTestTimer = New-Object System.Windows.Forms.Timer
+            $script:XxmiTestTimer.Interval = 4000
+            $script:XxmiTestTimer.Add_Tick({
+                try { $script:XxmiTestTimer.Stop() } catch {}
+                try { Show-XxmiSetupDialog -Force } catch { Write-Log ('TestXxmi 异常: ' + $_.Exception.ToString()) }
+            })
+            $script:XxmiTestTimer.Start()
+        }
+        if ($TestBg) {
+            # 自检：自动打开背景设置对话框，外部截图核对排版
+            $script:BgTestTimer = New-Object System.Windows.Forms.Timer
+            $script:BgTestTimer.Interval = 4000
+            $script:BgTestTimer.Add_Tick({
+                try { $script:BgTestTimer.Stop() } catch {}
+                try { Show-BackgroundDialog } catch { Write-Log ('TestBg 异常: ' + $_.Exception.ToString()) }
+            })
+            $script:BgTestTimer.Start()
+        }
+        # 窗口已经出来了，再补算冲突备注，避免首屏被十几万文件扫描拖住
+        Start-NotesTimer
+        if ($script:FlickerTestMode) {
+            # 自动化闪烁取证：切到已安装页，每隔 1.5s 用真实链路切换第 4 行的启用状态
+            try { Switch-Tab 1 } catch {}
+            $script:FTIndex = 0
+            $ftTimer = New-Object System.Windows.Forms.Timer
+            $ftTimer.Interval = 1500
+            $ftTimer.Add_Tick({
+                $script:FTIndex = [int]$script:FTIndex + 1
+                if ($script:FTIndex -gt 9) { $this.Stop(); $this.Dispose(); return }
+                if ($script:FTIndex -eq 9) {
+                    # 自绘 + 屏蔽背景擦除后，滚动/缩放最容易露残影，这里在进程内自己截图核对
+                    try {
+                        $shotDir = Join-Path $script:AppDir '_shots3'
+                        if (-not (Test-Path $shotDir)) { New-Item -ItemType Directory -Path $shotDir -Force | Out-Null }
+                        $grab = {
+                            param($name)
+                            $b = $script:Form.Bounds
+                            $bmp = New-Object System.Drawing.Bitmap($b.Width, $b.Height)
+                            $g2 = [System.Drawing.Graphics]::FromImage($bmp)
+                            $g2.CopyFromScreen($b.X, $b.Y, 0, 0, (New-Object System.Drawing.Size($b.Width, $b.Height)))
+                            $g2.Dispose()
+                            $bmp.Save((Join-Path $shotDir ($name + '.png')), [System.Drawing.Imaging.ImageFormat]::Png)
+                            $bmp.Dispose()
+                        }
+                        & $grab 's0_top'
+                        $last = $script:ListView.Items.Count - 1
+                        $script:ListView.EnsureVisible($last)
+                        [System.Windows.Forms.Application]::DoEvents()
+                        Start-Sleep -Milliseconds 400
+                        & $grab 's1_bottom'
+                        $script:ListView.EnsureVisible(0)
+                        [System.Windows.Forms.Application]::DoEvents()
+                        Start-Sleep -Milliseconds 400
+                        & $grab 's2_backtop'
+                        $script:Form.Width = $script:Form.Width - 200
+                        [System.Windows.Forms.Application]::DoEvents()
+                        Start-Sleep -Milliseconds 500
+                        & $grab 's3_resize'
+                        Write-Perf 'SCROLLSHOTS OK'
+                    } catch { Write-Perf ('SCROLLSHOTS ERR ' + $_.Exception.Message) }
+                    return
+                }
+                try {
+                    $script:ListView.Update()
+                } catch {}
+                try {
+                    $it = $script:ListView.Items[3]
+                    if (-not $it) { return }
+                    Write-Perf ('FLICKER-TOGGLE ' + $script:FTIndex)
+                    $p0 = [int]$script:PaintCount
+                    $swF = [Diagnostics.Stopwatch]::StartNew()
+                    if ($script:FTIndex -eq 5 -or $script:FTIndex -eq 6) {
+                        # 批量路径：和工具栏"全部禁用/全部启用"完全一致
+                        $want = ($script:FTIndex -eq 6)
+                        foreach ($x in @($script:ListView.Items)) { try { Set-ItemEnabled $x $want | Out-Null } catch {} }
+                        Update-StatusCount
+                        Refresh-NotesInPlace
+                        Write-Perf ('FLICKER-BATCH ' + $want + ' ' + $swF.ElapsedMilliseconds + 'ms repaint=' + ([int]$script:PaintCount - $p0))
+                    } else {
+                        Set-ItemEnabled $it (-not $it.Checked) | Out-Null
+                        Refresh-NotesInPlace
+                        Write-Perf ('FLICKER-DONE ' + $swF.ElapsedMilliseconds + 'ms repaint=' + ([int]$script:PaintCount - $p0))
+                    }
+                    $script:ListView.Update()
+                } catch { Write-Perf ('FLICKER-ERR ' + $_.Exception.Message) }
+            })
+            $ftTimer.Start()
+        }
+        try {
+            $script:Tray.ShowBalloonTip(4000, '绝区零 MOD 管理器已启动', ('面板已打开，按 ' + (Get-HotkeyLabel) + ' 呼出/隐藏。改动 mod 后请在游戏内按 F10 重新加载。'), [System.Windows.Forms.ToolTipIcon]::Info)
+        } catch {}
+    })
+    if ($script:HelperProvidingHotkey) {
+        Write-Log '全局热键由启动器常驻宿主提供（按热键写 hotkey.trigger，程序轮询响应）'
+    } elseif (-not (Register-Hotkey)) {
+        $origKey = [string]$script:Settings.hotkey.key
+        $script:Settings.hotkey.key = 'F11'
+        if (Register-Hotkey) {
+            Save-Settings
+            Update-HotkeyCaptions
+            if ($origKey -eq 'F12') {
+                Show-InfoBox ('Ctrl+F12 已被其他程序占用（如修改器、剪辑软件等）。' + "
+" + '已自动改用 Ctrl+F11，可在「热键设置」中随时修改。') '热键提示' 'Warning'
+            }
+        } else {
+            $script:Settings.hotkey.key = $origKey
+            Show-InfoBox '全局热键注册失败（可能被其他程序占用），可用托盘图标或重新双击快捷方式打开面板。' '提示' 'Warning'
+        }
+    }
+    if ($SmokeTest) { $AutoExit = 8 }
+    if ($SmokeTest) {
+        # 硬看门狗：即使 UI 线程被阻塞也保证冒烟测试能退出
+        $script:SmokeWatchdog = New-Object System.Threading.Timer({ [Environment]::Exit(0) }, $null, 18000, -1)
+    }
+    if ($AutoExit -gt 0) {
+        $script:SmokeTimer = New-Object System.Windows.Forms.Timer
+        $script:SmokeTimer.Interval = $AutoExit * 1000
+        $script:SmokeTimer.Add_Tick({
+            try {
+                Write-Log ('AutoExit tick: closing form')
+                $script:ReallyExit = $true
+                $script:Form.Close()
+                [System.Windows.Forms.Application]::Exit()
+            } catch { Write-Log ('AutoExit tick error: ' + $_.Exception.Message) }
+        })
+        $script:SmokeTimer.Start()
+        Write-Log ('AutoExit timer started: ' + $AutoExit + 's')
+    }
+    $wkTemp = ''; $wkBak = ''
+    try { $wkTemp = Get-WorkTempDir } catch {}
+    try { $wkBak = Get-ModBackupRoot } catch {}
+    Write-Log ('盘位: ModsVol=' + (Get-ModsVolumeRoot) + ' Mods=' + [string]$script:Settings.modsPath + ' Temp=' + $wkTemp + ' Backup=' + $wkBak)
+
+    # 启动后延迟清理过期备份（不跟首屏抢时间；通常只有几项，删起来很快）
+    $script:BackupCleanTimer = New-Object System.Windows.Forms.Timer
+    $script:BackupCleanTimer.Interval = 2500
+    $script:BackupCleanTimer.Add_Tick({
+        $script:BackupCleanTimer.Stop()
+        try {
+            $r = Invoke-BackupCleanup
+            if ($r.removed -gt 0) {
+                Write-Log ('启动清理：删除过期备份 ' + $r.removed + ' 项，释放 ' + $r.freedMB + ' MB')
+                try { $script:StatusLabel.Text = ('已自动清理 ' + $r.removed + ' 份过期备份，释放 ' + $r.freedMB + ' MB') } catch {}
+            }
+        } catch { Write-Log ('启动备份清理异常: ' + $_.Exception.Message) }
+    })
+    $script:BackupCleanTimer.Start()
+
+    if ($TestRank) {
+        # 排行榜自检：等浏览页初始化完，切到对应排序，跑一轮并把结果写日志
+        $script:RankTestTimer = New-Object System.Windows.Forms.Timer
+        $script:RankTestTimer.Interval = 3000
+        $script:RankTestTimer.Add_Tick({
+            $script:RankTestTimer.Stop()
+            $t0 = Get-Date
+            try {
+                $idx = if ($TestRank -eq 'like') { 3 } else { 2 }
+                $script:SortBox.SelectedIndex = $idx
+                $script:BrowseInitialized = $true
+                Load-BrowsePage $true
+                $secs = [math]::Round(((Get-Date) - $t0).TotalSeconds, 1)
+                Write-Log ('TESTRANK ' + $TestRank + ' cards=' + @($script:BrowseCards).Count + ' secs=' + $secs + ' status=' + $script:BrowseStatus.Text)
+                $i = 0
+                foreach ($c in $script:BrowseCards) {
+                    $i++
+                    if ($i -gt 6) { break }
+                    $txt = @()
+                    foreach ($cc in $c.Controls) { if ($cc -is [System.Windows.Forms.Label] -and $cc.Text) { $txt += $cc.Text } }
+                    Write-Log ('TESTRANK #' + $i + ' ' + ($txt -join ' | '))
+                }
+                # 再模拟点一次「加载更多」，确认追加逻辑
+                Load-BrowsePage $false
+                Write-Log ('TESTRANK after-more cards=' + @($script:BrowseCards).Count + ' status=' + $script:BrowseStatus.Text)
+                # 顺手截一张图，供人工核对排版
+                try {
+                    $fb = $script:Form.Bounds
+                    $bmp = New-Object System.Drawing.Bitmap -ArgumentList ([int]$fb.Width), ([int]$fb.Height)
+                    $g = [System.Drawing.Graphics]::FromImage($bmp)
+                    $g.CopyFromScreen($fb.X, $fb.Y, 0, 0, $bmp.Size)
+                    $bmp.Save((Join-Path $script:AppDir ('_rank_' + $TestRank + '.png')), [System.Drawing.Imaging.ImageFormat]::Png)
+                    $g.Dispose(); $bmp.Dispose()
+                    Write-Log ('TESTRANK shot ' + $fb.Width + 'x' + $fb.Height)
+                } catch { Write-Log ('TESTRANK shot err ' + $_.Exception.Message) }
+            } catch {
+                Write-Log ('TESTRANK ERR ' + $_.Exception.Message + ' @ ' + $_.InvocationInfo.PositionMessage)
+            }
+            $script:ReallyExit = $true
+            $script:Form.Close()
+            [System.Windows.Forms.Application]::Exit()
+        })
+        $script:RankTestTimer.Start()
+    }
+
+    if ($TestCat) {
+        # 角色下拉框自检：切到浏览页 → 选中某个角色 → 分别截“闭合”和“展开”两张图
+        $script:CatTestTimer = New-Object System.Windows.Forms.Timer
+        $script:CatTestTimer.Interval = 4000
+        $script:CatTestTimer.Add_Tick({
+            $script:CatTestTimer.Stop()
+            try {
+                if ($script:TabBtn1) { $script:TabBtn1.PerformClick() }
+                try { $script:Form.TopMost = $true } catch {}
+                [System.Windows.Forms.Application]::DoEvents()
+                Start-Sleep -Milliseconds 600
+                $idxSel = [Math]::Min([Math]::Max(0, [int]$TestCatIndex), ($script:CatBox.Items.Count - 1))
+                $script:CatBox.SelectedIndex = $idxSel
+                [System.Windows.Forms.Application]::DoEvents()
+                Start-Sleep -Milliseconds 500
+                $fb = $script:Form.Bounds
+                $bmp = New-Object System.Drawing.Bitmap -ArgumentList ([int]$fb.Width), ([int]$fb.Height)
+                $g = [System.Drawing.Graphics]::FromImage($bmp)
+                $g.CopyFromScreen($fb.X, $fb.Y, 0, 0, $bmp.Size)
+                $bmp.Save((Join-Path $script:AppDir '_cat_closed.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+                $g.Dispose(); $bmp.Dispose()
+                $script:CatBox.DroppedDown = $true
+                [System.Windows.Forms.Application]::DoEvents()
+                Start-Sleep -Milliseconds 900
+                $bmp2 = New-Object System.Drawing.Bitmap -ArgumentList ([int]$fb.Width), ([int]$fb.Height)
+                $g2 = [System.Drawing.Graphics]::FromImage($bmp2)
+                $g2.CopyFromScreen($fb.X, $fb.Y, 0, 0, $bmp2.Size)
+                $bmp2.Save((Join-Path $script:AppDir '_cat_open.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+                $g2.Dispose(); $bmp2.Dispose()
+                $script:CatBox.DroppedDown = $false
+                Write-Log ('TESTCAT ok sel=' + $script:CatBox.SelectedIndex + ' w=' + $script:CatBox.Width + ' itemh=' + $script:CatBox.ItemHeight + ' items=' + $script:CatBox.Items.Count)
+            } catch { Write-Log ('TESTCAT ERR ' + $_.Exception.Message) }
+            $script:ReallyExit = $true
+            $script:Form.Close()
+            [System.Windows.Forms.Application]::Exit()
+        })
+        $script:CatTestTimer.Start()
+    }
+
+    if ($TestBrowse) {
+        # 浏览页自检：切到指定分区，等界面真正空闲后用短定时器轮询，再日志+截图（不能在加载的泵里等待，会死锁）
+        $script:BrowseWaitTicks = 0
+        $script:BrowseShotTimer = New-Object System.Windows.Forms.Timer
+        $script:BrowseShotTimer.Interval = 1500
+        $script:BrowseShotTimer.Add_Tick({
+            $script:BrowseWaitTicks++
+            if ((($script:BrowseBusy -or $script:BrowsePendingReset) -or @($script:ImgQueue).Count -gt 0) -and $script:BrowseWaitTicks -lt 40) { return }
+            $script:BrowseShotTimer.Stop()
+            try {
+                Write-Log ('TESTBROWSE cat=' + $script:RootCatFilter + ' cards=' + @($script:BrowseCards).Count + ' status=' + $script:BrowseStatus.Text)
+                Write-Log ('TESTBROWSE icons: ' + (($script:RootCatIcons.GetEnumerator() | ForEach-Object { $_.Key + '=' + (Split-Path -Leaf $_.Value) }) -join ' ; '))
+                Write-Log ('TESTBROWSE ids: ' + (($script:RootCatNames) -join ',') + ' | ' + (($script:RootCatIds) -join ','))
+                if ($TestMax) {
+                    # 校验运行中缩放不会死循环：缩小→放大，量一下耗时
+                    try {
+                        $t1 = Get-Date
+                        $script:Form.WindowState = [System.Windows.Forms.FormWindowState]::Normal
+                        $script:Form.Size = New-Object System.Drawing.Size(1000, 700)
+                        [System.Windows.Forms.Application]::DoEvents()
+                        Start-Sleep -Milliseconds 300
+                        $script:Form.WindowState = [System.Windows.Forms.FormWindowState]::Maximized
+                        [System.Windows.Forms.Application]::DoEvents()
+                        Start-Sleep -Milliseconds 500
+                        Update-BrowseHeaderWidths
+                        [System.Windows.Forms.Application]::DoEvents()
+                        Write-Log ('TESTBROWSE resize-cycle secs=' + [math]::Round(((Get-Date) - $t1).TotalSeconds, 1) + ' hdrw=' + (@($script:BrowseHeaders) | Select-Object -First 1).Width + ' client=' + $script:BrowseFlow.ClientSize.Width)
+                    } catch { Write-Log ('TESTBROWSE resize err ' + $_.Exception.Message) }
+                }
+                try {
+                    $fb = $script:Form.Bounds
+                    $bmp = New-Object System.Drawing.Bitmap -ArgumentList ([int]$fb.Width), ([int]$fb.Height)
+                    $g = [System.Drawing.Graphics]::FromImage($bmp)
+                    $g.CopyFromScreen($fb.X, $fb.Y, 0, 0, $bmp.Size)
+                    $bmp.Save((Join-Path $script:AppDir ('_browse_' + ($TestBrowse -replace '[^A-Za-z0-9]', '') + '.png')), [System.Drawing.Imaging.ImageFormat]::Png)
+                    $g.Dispose(); $bmp.Dispose()
+                    Write-Log ('TESTBROWSE shot ' + $fb.Width + 'x' + $fb.Height)
+                } catch { Write-Log ('TESTBROWSE shot err ' + $_.Exception.Message) }
+                # 再模拟一次「加载更多」，核对追加与去重
+                try {
+                    Load-BrowsePage $false
+                    Write-Log ('TESTBROWSE more cards=' + @($script:BrowseCards).Count + ' status=' + $script:BrowseStatus.Text)
+                    $fb2 = $script:Form.Bounds
+                    $bmp2 = New-Object System.Drawing.Bitmap -ArgumentList ([int]$fb2.Width), ([int]$fb2.Height)
+                    $g2 = [System.Drawing.Graphics]::FromImage($bmp2)
+                    $g2.CopyFromScreen($fb2.X, $fb2.Y, 0, 0, $bmp2.Size)
+                    $bmp2.Save((Join-Path $script:AppDir ('_browseM_' + ($TestBrowse -replace '[^A-Za-z0-9]', '') + '.png')), [System.Drawing.Imaging.ImageFormat]::Png)
+                    $g2.Dispose(); $bmp2.Dispose()
+                    Write-Log 'TESTBROWSE more shot ok'
+                } catch { Write-Log ('TESTBROWSE more err ' + $_.Exception.Message) }
+            } catch {
+                Write-Log ('TESTBROWSE ERR ' + $_.Exception.Message + ' @ ' + $_.InvocationInfo.PositionMessage)
+            }
+            $script:ReallyExit = $true
+            $script:Form.Close()
+            [System.Windows.Forms.Application]::Exit()
+        })
+
+        $script:BrowseTestTimer = New-Object System.Windows.Forms.Timer
+        $script:BrowseTestTimer.Interval = 3500
+        $script:BrowseTestTimer.Add_Tick({
+            $script:BrowseTestTimer.Stop()
+            try {
+                if ($TestMax) {
+                    $script:Form.WindowState = [System.Windows.Forms.FormWindowState]::Maximized
+                    [System.Windows.Forms.Application]::DoEvents()
+                    Start-Sleep -Milliseconds 400
+                    Update-BrowseHeaderWidths
+                }
+                if ($script:TabBtn1) { $script:TabBtn1.PerformClick() }
+                Load-RootCategories
+                $idx = 0
+                if ($TestBrowse -ne 'all') {
+                    $i = [array]::IndexOf($script:RootCatNames, $TestBrowse)
+                    if ($i -ge 0) { $idx = $i }
+                }
+                $script:PopulatingCats = $false
+                Select-RootCat $idx
+                $script:RootCatFilter = $script:RootCatNames[$idx]
+                $script:BrowseInitialized = $true
+                Load-BrowsePage $true
+            } catch {
+                Write-Log ('TESTBROWSE ERR ' + $_.Exception.Message + ' @ ' + $_.InvocationInfo.PositionMessage)
+            }
+            $script:BrowseShotTimer.Start()
+        })
+        $script:BrowseTestTimer.Start()
+    }
+
+    Write-Log 'Entering Application.Run'
+    if ($script:IntroStarted) {
+        # 先把主窗体在幕布底下显示并画完，再掀幕布：淡出那一层就是真实界面
+        try {
+            if (-not $script:Form.Visible) { $script:Form.Show() }
+            $script:Form.BringToFront()
+            $script:Form.Activate()
+            $script:Form.Update()
+        } catch { Write-Log ('开场前显示主窗体失败: ' + $_.Exception.Message) }
+        try { Show-ZzzIntro } catch { Write-Log ('开场异常: ' + $_.Exception.Message) }
+    }
+    # 全局 UI 异常兜底：任何界面线程异常只写日志，绝不闪退
+    try { [System.Windows.Forms.Application]::add_ThreadException({ Write-Log ('UI线程异常: ' + $_.Exception.ToString()) }) } catch {}
+    [System.Windows.Forms.Application]::Run($script:Form)
+    Write-Log 'Application.Run returned, cleaning up'
+    Unregister-Hotkey
+    Remove-InstanceLock
+    if ($script:Tray) { try { $script:Tray.Visible = $false; $script:Tray.Dispose() } catch {} }
+}
+
+try {
+    if ($SelfTest) { Run-SelfTest }
+    elseif ($CleanupBackup) {
+        $r = Invoke-BackupCleanup
+        Write-Output ('CLEANUP removed=' + $r.removed + ' failed=' + $r.failed + ' freedMB=' + $r.freedMB + ' kept=' + $r.kept + ' days=' + $r.days)
+        Write-Output ('BACKUPDIR ' + (Get-ModBackupRoot) + '  left=' + @(Get-BackupEntries).Count + '  sizeMB=' + (Get-BackupTotalMB))
+    }
+    elseif ($CleanupAll) {
+        $r = Clear-AllBackups
+        Write-Output ('CLEARALL removed=' + $r.removed + ' failed=' + $r.failed + ' freedMB=' + $r.freedMB)
+        Write-Output ('BACKUPDIR ' + (Get-ModBackupRoot) + '  left=' + @(Get-BackupEntries).Count)
+    }
+    elseif ($TestIntro -ge 0) {
+        $script:SelfTestMode = $true
+        $intro = New-Object ZzzIntro
+        $intro.FreezeMs = $TestIntro
+        $intro.Show()
+        [System.Windows.Forms.Application]::DoEvents()
+        Start-Sleep -Milliseconds 400
+        $b = $intro.Bounds
+        $bmp = New-Object System.Drawing.Bitmap -ArgumentList ([int]$b.Width), ([int]$b.Height)
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        $g.CopyFromScreen($b.X, $b.Y, 0, 0, $bmp.Size)
+        $outf = Join-Path $script:AppDir ('_intro_' + $TestIntro + '.png')
+        $bmp.Save($outf, [System.Drawing.Imaging.ImageFormat]::Png)
+        $g.Dispose(); $bmp.Dispose()
+        Write-Output ('INTROSHOT ' + $outf + ' ' + $b.Width + 'x' + $b.Height)
+        $intro.Close()
+        $intro.Dispose()
+    }
+    elseif ($TestSettings) {
+        $script:SelfTestMode = $true
+        $shotTimer = New-Object System.Windows.Forms.Timer
+        $shotTimer.Interval = 1500
+        $shotTimer.Add_Tick({
+            $this.Stop()
+            try {
+                $d = $script:SettingsDlg
+                if ($d) {
+                    $b = $d.Bounds
+                    $bmp = New-Object System.Drawing.Bitmap -ArgumentList ([int]$b.Width), ([int]$b.Height)
+                    $g = [System.Drawing.Graphics]::FromImage($bmp)
+                    $g.CopyFromScreen($b.X, $b.Y, 0, 0, $bmp.Size)
+                    $out = Join-Path $script:AppDir '_settings.png'
+                    $bmp.Save($out, [System.Drawing.Imaging.ImageFormat]::Png)
+                    $g.Dispose(); $bmp.Dispose()
+                    Write-Output ('SETTINGSHOT ' + $out + ' ' + $b.Width + 'x' + $b.Height)
+                } else { Write-Output 'SETTINGSHOT NODLG' }
+                if ($d) { $d.Close() }
+            } catch { Write-Output ('SETTINGSHOT ERR ' + $_.Exception.Message) }
+        })
+        $shotTimer.Start()
+        Show-SettingsDialog
+        Start-Sleep -Milliseconds 400
+    }
+    elseif ($TestInstall -gt 0) {
+        $script:SelfTestMode = $true
+        $script:SuppressDialogs = $true
+        $ok = Install-FromGameBanana ([string]$TestInstall) -Auto
+        if ($ok) { Write-Output 'TESTINSTALL OK' } else { Write-Output 'TESTINSTALL ABORT' }
+    }
+    elseif ($TestOpenFolder) {
+        $script:SelfTestMode = $true
+        Open-FolderPath ([string]$TestOpenFolder)
+        Start-Sleep -Seconds 4
+        Write-Output ('TESTOPENFOLDER opened=' + (Test-FolderWindowOpen ([string]$TestOpenFolder)))
+    }
+    elseif ($TestLayout) {
+        Run-LayoutAudit
+    }
+    elseif ($PerfTest) {
+        $script:SelfTestMode = $true
+        $script:SuppressDialogs = $true
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        Build-UI
+        Write-Output ('BUILD ' + $sw.ElapsedMilliseconds + 'ms')
+        $sw.Restart(); Update-List; Write-Output ('UPDATELIST-1 ' + $sw.ElapsedMilliseconds + 'ms')
+        $sw.Restart(); Update-List; Write-Output ('UPDATELIST-2 ' + $sw.ElapsedMilliseconds + 'ms')
+        $sw.Restart(); Update-List; Write-Output ('UPDATELIST-3 ' + $sw.ElapsedMilliseconds + 'ms')
+        # 批量改名耗时探针：在 Mods 目录建临时空目录，来回改名 15 次×2，不碰真实 mod
+        try {
+            $probe = Join-Path $script:Settings.modsPath '__perfprobe__'
+            if (Test-Path -LiteralPath $probe) { Remove-Item -LiteralPath $probe -Recurse -Force }
+            New-Item -ItemType Directory -Path $probe -Force | Out-Null
+            $sw.Restart()
+            $cur = $probe
+            for ($k = 0; $k -lt 15; $k++) {
+                $di2 = Get-Item -LiteralPath $cur -Force
+                $r1 = Set-ModEnabled $di2 $false
+                $cur = $r1.FullName
+                $di3 = Get-Item -LiteralPath $cur -Force
+                $r2 = Set-ModEnabled $di3 $true
+                $cur = $r2.FullName
+            }
+            Write-Output ('RENAME-30 ' + $sw.ElapsedMilliseconds + 'ms')
+            # 改名后再做一次备注重算（= 点击启用/禁用后的收尾开销）
+            $sw.Restart(); Refresh-NotesInPlace
+            Write-Output ('NOTES-AFTER-TOGGLE ' + $sw.ElapsedMilliseconds + 'ms')
+            Remove-Item -LiteralPath $cur -Recurse -Force
+        } catch { Write-Output ('RENAME-ERR ' + $_.Exception.Message) }
+        $sw.Restart(); Switch-Tab 1; Write-Output ('SWITCH-INSTALLED ' + $sw.ElapsedMilliseconds + 'ms')
+        $sw.Restart(); Switch-Tab 0; Write-Output ('SWITCH-BROWSE ' + $sw.ElapsedMilliseconds + 'ms')
+        $sw.Restart(); Switch-Tab 1; Write-Output ('SWITCH-BACK ' + $sw.ElapsedMilliseconds + 'ms')
+        exit
+    }
+    elseif ($TestRename) {
+        # 改名往返测试：完全走真实改名链路
+        $rp = [string]$TestRename
+        $logf = Join-Path $script:AppDir 'rename_test.log'
+        $out = @()
+        try {
+            $out += '--- whoami /user ---'
+            $out += (& whoami /user 2>&1 | Out-String).Trim()
+            $out += '--- whoami /groups (Mandatory Label 行) ---'
+            $out += (& whoami /groups 2>&1 | Select-String -Pattern 'Mandatory|Restricted|Integrity' | Out-String).Trim()
+        } catch { $out += ('whoami 失败: ' + $_.Exception.Message) }
+        try {
+            $dirInfo = Get-Item -LiteralPath $rp -Force -ErrorAction Stop
+            $out += 'start: ' + $dirInfo.Name
+            $newDir = Set-ModEnabled $dirInfo $false
+            $out += 'disable OK -> ' + $newDir.Name
+            $back = Set-ModEnabled $newDir $true
+            $out += 'enable OK -> ' + $back.Name
+            $out += 'RESULT=OK'
+        } catch {
+            $out += ('ERROR: ' + $_.Exception.Message)
+            $out += 'RESULT=FAIL'
+        }
+        try { [IO.File]::WriteAllLines($logf, $out, (New-Object Text.UTF8Encoding($false))) } catch {}
+        Write-Output ($out -join ' | ')
+    }
+    else { Main }
+    exit 0
+} catch {
+    Write-Log ('未捕获异常: ' + $_.Exception.ToString())
+    if (-not $SelfTest) { Show-InfoBox ('发生错误：' + $_.Exception.Message + "
+" + '详情见 debug.log') '错误' 'Error' }
+    exit 1
+}
