@@ -15,7 +15,7 @@
 
 ## 使用
 
-1. 从 GitHub **Releases** 下载 `绝区零MOD管理器-安装程序.exe`。
+1. 从 GitHub **Releases** 下载 `ZZZModManager-Setup-<版本号>.exe`。
 2. 运行安装程序并按提示完成安装。安装器会请求管理员权限。
 3. 在「设置」中选择实际的 XXMI / ZZMI Mods 目录。
 4. 需要解压 RAR / 7z 时，请安装 [7-Zip](https://www.7-zip.org/)。
