@@ -8,6 +8,7 @@
 - `assets/setup-bg.mp4`：安装器背景视频。
 - `assets/intro-opening.webm`：开场动画。
 - `assets/zzz_mod_manager.ico`：应用图标。
+- `assets/xxmi/` 下的 XXMI Launcher 便携包、ZZMI 插件包（GPL-3.0，第三方作品，见下文）。
 - GameBanana 页面中的 MOD 名称、作者信息、封面和链接。
 - 绝区零及相关游戏名称、角色名称、标志和美术资源。
 
@@ -17,9 +18,13 @@
 
 - **绝区零**：相关游戏及美术资源的权利归各自权利人所有。本项目为非官方工具。
 - **GameBanana**：用于浏览和下载用户发布的 MOD。使用时请遵守网站条款及各个 MOD 作者的许可。
-- **XXMI Launcher / ZZMI**：用于加载 MOD，本项目不捆绑其源码或二进制文件。
+- **XXMI Launcher**：上游 `SpectrumQT/XXMI-Launcher`，GPL-3.0。本仓库 `assets/xxmi/XXMI-Launcher-Portable-v2.5.0.zip` 是其官方 Release 原包（61,136,855 字节，MD5 `059D3298EF72E8EABC1F2327D4CC4B87`），未做任何修改，仅用于让用户离线安装。GPL-3.0 要求分发时能获取对应源码，源码地址：<https://github.com/SpectrumQT/XXMI-Launcher>，许可全文见同仓库 `LICENSE`。
+- **ZZMI 插件**：XXMI 生态里绝区零专用的模型导入器（3DMigoto 系，GPL-3.0）。本仓库 `assets/xxmi/ZZMI-Plugin-1.5.3.zip` 是官方渠道部署到本机的 1.5.3 版本文件（d3d11.dll、d3dcompiler_47.dll、d3dx.ini、Core 目录），去掉用户 MOD、着色器缓存和 ShaderFixes 后打包。上游与许可信息见 <https://github.com/SpectrumQT/XXMI-Launcher> 及其安装的 ZZMI 包。
+- **3DMigoto**：ZZMI 的底层注入框架，GPL-3.0，<https://github.com/bo3b/3Dmigoto>。
 - **7-Zip**：可选解压工具，遵循其自身许可证。
 - **ffmpeg**：可选视频处理工具，遵循其自身许可证；本仓库不附带 ffmpeg 二进制文件。
 - **Microsoft YaHei UI / Noto Sans SC**：仅调用系统或用户机器已有字体，不在本仓库分发字体文件。
+
+`assets/xxmi/` 里的两个压缩包和 `XXMI-Config-Template.json` 会随安装包一起装到程序目录，仅由「一键部署」读取，不会被修改。若你二次分发本项目或其安装包，请一并保留本节说明与上述许可信息。
 
 `mods-catalog.json` 在开源仓库中为空数组，不包含维护者个人 MOD 目录或本机配置。

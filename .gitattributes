@@ -2,6 +2,9 @@
 *.mp4 filter=lfs diff=lfs merge=lfs -text
 *.webm filter=lfs diff=lfs merge=lfs -text
 
+# 离线部署资源里的第三方压缩包同样走 LFS（单个 58MB，且不该被文本化）
+assets/xxmi/*.zip filter=lfs diff=lfs merge=lfs -text
+
 # 二进制资源
 *.ico binary
 *.png binary

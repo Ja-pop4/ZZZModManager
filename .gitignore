@@ -5,6 +5,9 @@ dist/
 *.dll
 *.zip
 
+# 例外：离线部署资源必须入库（走 LFS）
+!assets/xxmi/*.zip
+
 # 用户配置与个人数据
 settings.json
 profile.json

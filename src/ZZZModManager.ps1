@@ -5105,8 +5105,22 @@ function Show-ProfileDialog {
 # ----------------------------------------------------------------------------
 # XXMI 一键部署：XXMI Launcher（加载器）+ ZZMI 插件（绝区零模型导入器）
 # ----------------------------------------------------------------------------
+function Get-XxmiSavedRoot {
+    # 记录上次装到哪儿（客户自己选的目录），下次直接认它
+    $f = Join-Path $script:AppDir 'xxmi-root.txt'
+    if (Test-Path -LiteralPath $f) {
+        try {
+            $v = (Get-Content -LiteralPath $f -Raw -Encoding UTF8).Trim()
+            if ($v) { return $v }
+        } catch {}
+    }
+    return ''
+}
+
 function Get-XxmiState {
     $roots = New-Object System.Collections.Generic.List[string]
+    $saved = Get-XxmiSavedRoot
+    if ($saved) { $roots.Add($saved) | Out-Null }
     foreach ($r in @(
             (Join-Path $env:APPDATA 'XXMI Launcher'),
             (Join-Path $env:LOCALAPPDATA 'XXMI Launcher'),
@@ -5135,6 +5149,13 @@ function Get-XxmiState {
     $zzmi = $false
     if ($root) {
         if (Test-Path -LiteralPath (Join-Path $root 'ZZMI\d3d11.dll')) { $zzmi = $true }
+    }
+    # 插件目录可能被用户在 XXMI 里改到别的盘（配置里 importer_folder 说了算）
+    if (-not $zzmi) {
+        try {
+            $p = Get-XxmiImporterTarget
+            if ($p -and (Test-Path -LiteralPath (Join-Path $p 'd3d11.dll'))) { $zzmi = $true }
+        } catch {}
     }
     return [pscustomobject]@{ Launcher = $launcher; Root = $root; Zzmi = $zzmi }
 }
@@ -5186,6 +5207,129 @@ function Get-XxmiPortableTarget {
     return $p
 }
 
+function Get-XxmiConfigPath {
+    return (Join-Path (Join-Path $env:APPDATA 'XXMI Launcher') 'XXMI Launcher Config.json')
+}
+
+function Get-XxmiOfflineAssets {
+    # 安装包自带的离线资源：程序目录下 xxmi\ 里的两个压缩包 + 一份配置模板
+    $res = [pscustomobject]@{
+        Portable        = ''
+        Plugin          = ''
+        Template        = ''
+        LauncherVersion = ''
+        PluginVersion   = ''
+    }
+    $dir = Join-Path $script:AppDir 'xxmi'
+    if (-not (Test-Path -LiteralPath $dir)) { return $res }
+    try {
+        foreach ($f in @(Get-ChildItem -LiteralPath $dir -File -Filter 'XXMI-Launcher-Portable-*.zip' -ErrorAction Stop | Sort-Object Name)) {
+            if ($f.Length -gt 20MB) {
+                $res.Portable = $f.FullName
+                if ($f.BaseName -match 'v(\d+(?:\.\d+)+)') { $res.LauncherVersion = 'v' + $Matches[1] }
+                break
+            }
+        }
+    } catch {}
+    try {
+        foreach ($f in @(Get-ChildItem -LiteralPath $dir -File -Filter 'ZZMI-Plugin-*.zip' -ErrorAction Stop | Sort-Object Name)) {
+            if ($f.Length -gt 1MB) {
+                $res.Plugin = $f.FullName
+                if ($f.BaseName -match '(\d+(?:\.\d+)+)') { $res.PluginVersion = $Matches[1] }
+                break
+            }
+        }
+    } catch {}
+    $t = Join-Path $dir 'XXMI-Config-Template.json'
+    if (Test-Path -LiteralPath $t) { $res.Template = $t }
+    return $res
+}
+
+function Get-XxmiImporterTarget([string]$Root = '') {
+    # 跟着 XXMI 现有配置走；没有配置就用客户选的安装目录（再不行才用它自己的默认位置）
+    $cfg = Get-XxmiConfigPath
+    if (Test-Path -LiteralPath $cfg) {
+        try {
+            $j = Get-Content -LiteralPath $cfg -Raw -Encoding UTF8 | ConvertFrom-Json
+            $p = [string]$j.Importers.ZZMI.Importer.importer_folder
+            if ($p) { return ($p -replace '/', '\') }
+        } catch {}
+    }
+    if ($Root) { return (Join-Path $Root 'ZZMI') }
+    return (Join-Path (Join-Path $env:APPDATA 'XXMI Launcher') 'ZZMI')
+}
+
+function Expand-XxmiZip([string]$zipPath, [string]$target) {
+    if (-not (Test-Path -LiteralPath $zipPath)) { throw ('缺少压缩包：' + $zipPath) }
+    $null = New-Item -ItemType Directory -Force -Path $target
+    $7z = ''
+    foreach ($c in @((Join-Path $env:ProgramFiles '7-Zip\7z.exe'), (Join-Path ${env:ProgramFiles(x86)} '7-Zip\7z.exe'), 'E:\7-Zip\7z.exe')) {
+        if ($c -and (Test-Path -LiteralPath $c)) { $7z = $c; break }
+    }
+    if ($7z) {
+        $p = Start-Process -FilePath $7z -ArgumentList @('x', '-y', '-bso0', '-bsp0', ('-o' + $target), $zipPath) -PassThru -WindowStyle Hidden
+        $p.WaitForExit()
+        if ($p.ExitCode -eq 0) { return }
+        Write-Log ('XXMI 离线: 7z 解压返回 ' + $p.ExitCode + '，改用内置解压')
+    }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue
+    $tmp = Join-Path $env:TEMP ('xxmi_unzip_' + [Guid]::NewGuid().ToString('N'))
+    try {
+        [IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $tmp)
+        Get-ChildItem -LiteralPath $tmp -Force | ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination $target -Recurse -Force
+        }
+    } finally {
+        try { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue } catch {}
+    }
+}
+
+function Set-XxmiOfflineConfig([string]$importerFolder, [string]$pluginVersion) {
+    # 让 XXMI 认为 ZZMI 已经部署过，不再弹 Install、也不再联网查版本
+    $cfg = Get-XxmiConfigPath
+    $dir = Split-Path -Parent $cfg
+    $null = New-Item -ItemType Directory -Force -Path $dir
+    if (-not (Test-Path -LiteralPath $cfg)) {
+        $tpl = (Get-XxmiOfflineAssets).Template
+        if (-not $tpl) { return $false }
+        $raw = Get-Content -LiteralPath $tpl -Raw -Encoding UTF8
+        $esc = $importerFolder.Replace('\', '\\')
+        $raw = $raw.Replace('__IMPORTER_FOLDER__', $esc)
+        [IO.File]::WriteAllText($cfg, $raw, (New-Object Text.UTF8Encoding($false)))
+        Write-Log ('XXMI 离线: 用模板写了配置 ' + $cfg)
+        return $true
+    }
+    try { Copy-Item -LiteralPath $cfg -Destination ($cfg + '.bak-before-offline') -Force -ErrorAction SilentlyContinue } catch {}
+    try {
+        $j = Get-Content -LiteralPath $cfg -Raw -Encoding UTF8 | ConvertFrom-Json
+        try { $j.Launcher.active_importer = 'ZZMI' } catch {}
+        try {
+            $en = @($j.Launcher.enabled_importers | Where-Object { $_ })
+            if (-not ($en -contains 'ZZMI')) { $j.Launcher.enabled_importers = @($en + 'ZZMI') }
+        } catch {}
+        try {
+            if (-not $j.Packages.packages.ZZMI) {
+                $j.Packages.packages | Add-Member -NotePropertyName 'ZZMI' -NotePropertyValue ([pscustomobject]@{
+                        latest_version = ''; skipped_version = ''; deployed_version = ''
+                        update_check_time = 0; latest_release_notes = ''; deployed_release_notes = ''
+                    })
+            }
+            if ($pluginVersion) {
+                $j.Packages.packages.ZZMI.deployed_version = $pluginVersion
+                $j.Packages.packages.ZZMI.latest_version = $pluginVersion
+            }
+        } catch {}
+        try { $j.Importers.ZZMI.Importer.importer_folder = ($importerFolder -replace '\', '/') } catch {}
+        $json = $j | ConvertTo-Json -Depth 40
+        [IO.File]::WriteAllText($cfg, $json, (New-Object Text.UTF8Encoding($false)))
+        Write-Log ('XXMI 离线: 已更新配置 ' + $cfg)
+        return $true
+    } catch {
+        Write-Log ('XXMI 离线: 写配置失败 ' + $_.Exception.Message)
+        return $false
+    }
+}
+
 function Start-XxmiDownloadAsync([string]$url, [string]$out) {
     try {
         $ps = [powershell]::Create()
@@ -5215,14 +5359,16 @@ function Start-XxmiDownloadAsync([string]$url, [string]$out) {
 
 function Show-XxmiSetupDialog([switch]$Force) {
     $st0 = Get-XxmiState
+    $off = Get-XxmiOfflineAssets
+    $offlineReady = [bool]($off.Portable -or $off.Plugin)
     if (-not $Force) {
         if ($st0.Launcher -and $st0.Zzmi) {
             [void][System.Windows.Forms.MessageBox]::Show("XXMI Launcher 与 ZZMI 插件都已经就位：
 $($st0.Launcher)", '无需部署')
             return
         }
-        if ($st0.Launcher -and -not $st0.Zzmi) {
-            # 加载器有了、插件没装：直接打开 XXMI，让官方签名流程去装 ZZMI
+        if ($st0.Launcher -and -not $st0.Zzmi -and -not $off.Plugin) {
+            # 加载器有了、插件没装、手上也没有离线包：只能让官方流程去装 ZZMI
             try { Start-Process -FilePath $st0.Launcher } catch {
                 [void][System.Windows.Forms.MessageBox]::Show("打开失败：$($_.Exception.Message)
 路径：$($st0.Launcher)", 'XXMI')
@@ -5237,10 +5383,13 @@ $($st0.Launcher)", '无需部署')
         }
     }
 
-    $rel = Get-XxmiRelease
+    # 自带离线包时完全不去碰 GitHub（断网也能走完，且不会卡 20 秒超时）
+    $rel = if ($off.Portable) {
+        [pscustomobject]@{ Version = $(if ($off.LauncherVersion) { $off.LauncherVersion } else { 'v2.5.0' }) }
+    } else { Get-XxmiRelease }
     $f = New-Object System.Windows.Forms.Form
     $f.Text = '一键部署 XXMI'
-    $f.Width = 672; $f.Height = 372
+    $f.Width = 672; $f.Height = 412
     $f.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterParent
     $f.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
     $f.MaximizeBox = $false; $f.MinimizeBox = $false
@@ -5264,9 +5413,16 @@ $($st0.Launcher)", '无需部署')
     $f.Controls.Add($sub)
 
     $xxmiTitle = 'XXMI Launcher  ·  ' + [string]$rel.Version
+    $pluginTitle = 'ZZMI 插件'
+    if ($off.PluginVersion) { $pluginTitle = 'ZZMI 插件  ·  ' + $off.PluginVersion }
+    $d1 = '加载器本体 —— 管插件、注入游戏。下载官方安装包（约 99 MB）后静默装好'
+    $d2 = '绝区零专用模型导入器 —— 装完自动打开 XXMI，点一下 Install 即可（约 15 MB）'
+    if ($off.Portable) { $d1 = '加载器本体 —— 安装包内已内置（约 61 MB），本地解压，不访问 GitHub' }
+    if ($off.Plugin) { $d2 = '绝区零专用模型导入器 —— 安装包内已内置（约 4 MB），本地解压部署，不用点 Install' }
+    if ($st0.Launcher) { $d1 = '已检测到本机 XXMI Launcher，这一步自动跳过' }
     $lines = @(
-        @('①', $xxmiTitle, '加载器本体 —— 管插件、注入游戏。下载官方安装包（约 99 MB）后静默装好'),
-        @('②', 'ZZMI 插件', '绝区零专用模型导入器 —— 装完自动打开 XXMI，点一下 Install 即可（约 15 MB）')
+        @('①', $xxmiTitle, $d1),
+        @('②', $pluginTitle, $d2)
     )
     $y = 76
     foreach ($ln in $lines) {
@@ -5288,15 +5444,64 @@ $($st0.Launcher)", '无需部署')
         $y += 56
     }
 
+    # 安装位置：让客户自己选（默认给一个不需要管理员权限的目录）
+    $lblPath = New-Object System.Windows.Forms.Label
+    $lblPath.Text = '安装位置'
+    $lblPath.Left = 24; $lblPath.Top = 191; $lblPath.Width = 62; $lblPath.Height = 18; $lblPath.AutoSize = $false
+    $lblPath.ForeColor = $script:C_DIM; $lblPath.Font = New-ZzzFont (9)
+    $f.Controls.Add($lblPath)
+
+    $defaultTarget = $null
+    if ($st0.Launcher) { $defaultTarget = [string]$st0.Root }
+    if (-not $defaultTarget) {
+        $savedRoot = Get-XxmiSavedRoot
+        if ($savedRoot) { $defaultTarget = $savedRoot }
+    }
+    if (-not $defaultTarget) { $defaultTarget = Get-XxmiPortableTarget }
+
+    $txtPath = New-Object System.Windows.Forms.TextBox
+    $txtPath.Left = 92; $txtPath.Top = 187; $txtPath.Width = 416; $txtPath.Height = 24
+    $txtPath.Text = $defaultTarget
+    $txtPath.BackColor = $script:C_PANEL
+    $txtPath.ForeColor = $script:C_FG
+    $txtPath.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+    $txtPath.Font = New-ZzzFont (8.5)
+    $f.Controls.Add($txtPath)
+    $script:XxmiTargetPath = $defaultTarget
+
+    $btnPick = New-FlatButton '选择…' 96
+    $btnPick.Left = 518; $btnPick.Top = 186
+    $f.Controls.Add($btnPick)
+    if ($st0.Launcher) {
+        # 已经装过就别让改位置，免得装出第二个副本
+        $txtPath.ReadOnly = $true
+        $btnPick.Enabled = $false
+    }
+    $btnPick.Add_Click({
+            $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+            $dlg.Description = '选择 XXMI Launcher 的安装目录（建议选不需要管理员权限的盘，比如 E:\XXMI）'
+            $dlg.ShowNewFolderButton = $true
+            if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+                $script:XxmiTargetPath = $dlg.SelectedPath
+                $txtPath.Text = $dlg.SelectedPath
+            }
+            try { $dlg.Dispose() } catch {}
+        })
+
     $where = New-Object System.Windows.Forms.Label
-    $where.Text = '默认装到 ' + (Join-Path $env:APPDATA 'XXMI Launcher') + '；被系统策略拦了会自动改走免安装版（不要管理员）。' + "
+    if ($offlineReady) {
+        $where.Text = '离线模式：安装包内已带 XXMI Launcher 与 ZZMI 插件，全程不访问 GitHub，断网也能装。' + "
 " + '装好后这个按钮自动变灰；要重装就删掉 XXMI 目录再点一次。'
-    $where.Left = 24; $where.Top = 190; $where.Width = 620; $where.Height = 34; $where.AutoSize = $false
+    } else {
+        $where.Text = '被系统策略拦了会自动改走免安装版（不要管理员）。' + "
+" + '装好后这个按钮自动变灰；要重装就删掉 XXMI 目录再点一次。'
+    }
+    $where.Left = 24; $where.Top = 218; $where.Width = 620; $where.Height = 34; $where.AutoSize = $false
     $where.ForeColor = $script:C_DIM; $where.Font = New-ZzzFont (8)
     $f.Controls.Add($where)
 
     $track = New-Object System.Windows.Forms.Panel
-    $track.Left = 24; $track.Top = 232; $track.Width = 616; $track.Height = 10
+    $track.Left = 24; $track.Top = 262; $track.Width = 616; $track.Height = 10
     $track.BackColor = $script:C_LINE
     $f.Controls.Add($track)
     $fill = New-Object System.Windows.Forms.Panel
@@ -5306,27 +5511,28 @@ $($st0.Launcher)", '无需部署')
 
     $lblStage = New-Object System.Windows.Forms.Label
     $lblStage.Text = '准备就绪，点右下角「开始部署」'
-    $lblStage.Left = 24; $lblStage.Top = 248; $lblStage.Width = 616; $lblStage.Height = 20; $lblStage.AutoSize = $false
+    $lblStage.Left = 24; $lblStage.Top = 278; $lblStage.Width = 616; $lblStage.Height = 20; $lblStage.AutoSize = $false
     $lblStage.ForeColor = $script:C_FG; $lblStage.Font = New-ZzzFont (9)
     $f.Controls.Add($lblStage)
     $lblPct = New-Object System.Windows.Forms.Label
     $lblPct.Text = ''
-    $lblPct.Left = 24; $lblPct.Top = 264; $lblPct.Width = 616; $lblPct.Height = 20; $lblPct.AutoSize = $false
+    $lblPct.Left = 24; $lblPct.Top = 294; $lblPct.Width = 616; $lblPct.Height = 20; $lblPct.AutoSize = $false
     $lblPct.ForeColor = $script:C_DIM; $lblPct.Font = New-ZzzFont (8.5)
     $f.Controls.Add($lblPct)
 
     $btnGo = New-FlatButton '开始部署' 118 -Primary
-    $btnGo.Left = 404; $btnGo.Top = 300
+    $btnGo.Left = 404; $btnGo.Top = 336
     $btnClose = New-FlatButton '关闭' 100
-    $btnClose.Left = 534; $btnClose.Top = 300
+    $btnClose.Left = 534; $btnClose.Top = 336
     $f.Controls.Add($btnGo); $f.Controls.Add($btnClose)
 
     $ui = @{ Lbl = $lblStage; Pct = $lblPct; Track = $track; Fill = $fill }
     $script:XxmiCancel = $false
     $script:XxmiGo = 'deploy'
+    $script:XxmiOff = $off
     $xxmiTmp = Join-Path $env:TEMP 'xxmi_setup'
     $xxmiMsi = Join-Path $xxmiTmp ('XXMI-Launcher-Installer-' + ([string]$rel.Version -replace '[^\w\.\-]', '') + '.msi')
-    $script:XxmiRun = @{ Phase = 'idle'; Ps = $null; Handle = $null; Proc = $null; Msi = $xxmiMsi; Size = 0L }
+    $script:XxmiRun = @{ Phase = 'idle'; Step = 'launcher'; Ps = $null; Handle = $null; Proc = $null; Msi = $xxmiMsi; Size = 0L }
 
     # 状态机跑在定时器里：全程走正常消息循环，不在模态窗里手工泵消息（会卡死）
     $tmr = New-Object System.Windows.Forms.Timer
@@ -5419,6 +5625,77 @@ $($st0.Launcher)", '无需部署')
             }
 
             switch ([string]$r.Phase) {
+                'local' {
+                    # 离线：解压内置包 → 部署插件 → 写配置 → 校验，全程不联网
+                    $o = $script:XxmiOff
+                    $r.Phase = 'busy'
+                    switch ([string]$r.Step) {
+                        'launcher' {
+                            $cur = Get-XxmiState
+                            if ($cur.Launcher -or (-not [string]$o.Portable)) { $r.Step = 'plugin'; $r.Phase = 'local'; return }
+                            $tgt = [string]$script:XxmiTargetPath
+                            if (-not $tgt) { $tgt = Get-XxmiPortableTarget }
+                            Set-XxmiUi $ui ('离线包：正在解压 XXMI Launcher 到 ' + $tgt + ' …（约 61 MB，十几秒）') '' 0.35 $yellow
+                            try {
+                                Expand-XxmiZip ([string]$o.Portable) $tgt
+                                $r.Target = $tgt
+                                try { [IO.File]::WriteAllText((Join-Path $script:AppDir 'xxmi-root.txt'), $tgt, (New-Object Text.UTF8Encoding($false))) } catch {}
+                                Write-Log ('XXMI 离线: 加载器解压完成 ' + $tgt)
+                            } catch {
+                                Write-Log ('XXMI 离线: 加载器解压失败 ' + $_.Exception.Message)
+                                Set-XxmiUi $ui ('离线包解压失败：' + $_.Exception.Message) '' 1 $red
+                                $r.Phase = 'idle'; $btnGo.Enabled = $true; $this.Stop()
+                                return
+                            }
+                            $r.Step = 'plugin'; $r.Phase = 'local'; return
+                        }
+                        'plugin' {
+                            if ([string]$o.Plugin) {
+                                $tgt = Get-XxmiImporterTarget ([string]$script:XxmiTargetPath)
+                                $r.ImpTarget = $tgt
+                                Set-XxmiUi $ui ('离线包：正在部署 ZZMI 插件到 ' + $tgt + ' …') '' 0.6 $yellow
+                                try {
+                                    Expand-XxmiZip ([string]$o.Plugin) $tgt
+                                    Write-Log ('XXMI 离线: 插件部署完成 ' + $tgt)
+                                } catch {
+                                    Write-Log ('XXMI 离线: 插件解压失败 ' + $_.Exception.Message)
+                                    Set-XxmiUi $ui ('插件解压失败：' + $_.Exception.Message) '' 1 $red
+                                    $r.Phase = 'idle'; $btnGo.Enabled = $true; $this.Stop()
+                                    return
+                                }
+                            }
+                            $r.Step = 'config'; $r.Phase = 'local'; return
+                        }
+                        'config' {
+                            Set-XxmiUi $ui '离线包：写入 XXMI 配置，标记 ZZMI 已部署（免得它再去联网装）…' '' 0.8 $yellow
+                            $pv = ''
+                            if ([string]$o.Plugin) { $pv = if ([string]$o.PluginVersion) { [string]$o.PluginVersion } else { '1.5.3' } }
+                            $imp = [string]$r.ImpTarget
+                            if (-not $imp) { $imp = Get-XxmiImporterTarget ([string]$script:XxmiTargetPath) }
+                            try { [void](Set-XxmiOfflineConfig $imp $pv) } catch {
+                                Write-Log ('XXMI 离线: 写配置异常 ' + $_.Exception.Message)
+                            }
+                            $r.Step = 'verify'; $r.Phase = 'local'; return
+                        }
+                        'verify' {
+                            $now = Get-XxmiState
+                            Write-Log ('XXMI 离线: 校验结果 Launcher=' + [string]$now.Launcher + ' Zzmi=' + [string]$now.Zzmi)
+                            if ($now.Launcher -and $now.Zzmi) {
+                                Set-XxmiUi $ui '离线部署完成（全程没联网），正在打开 XXMI …' '' 1 $green
+                                try { Start-Process -FilePath $now.Launcher } catch {}
+                                Set-XxmiUi $ui '完成。ZZMI 插件已就位，点 Launch 就能进游戏；本按钮已变灰' '' 1 $green
+                                $r.Phase = 'done'; $script:XxmiGo = 'open'
+                                $btnGo.Text = '再打开 XXMI'; $btnGo.Enabled = $true
+                                $this.Stop()
+                                Update-XxmiButton
+                            } else {
+                                Set-XxmiUi $ui '离线部署没走通：没找到 Launcher 或插件。检查安装包里 xxmi 目录是否完整' '' 1 $red
+                                $r.Phase = 'idle'; $btnGo.Enabled = $true; $this.Stop()
+                            }
+                            return
+                        }
+                    }
+                }
                 'install' {
                     if ($r.Proc -and (-not $r.Proc.HasExited)) { return }
                     $r.Phase = 'busy'
@@ -5443,7 +5720,7 @@ $($st0.Launcher)", '无需部署')
                     Write-Log ('XXMI 部署: 静默安装失败 code=' + $code + '，改走免安装版')
                     $zipPath = Join-Path $xxmiTmp ('XXMI-Launcher-Portable-' + ([string]$rel.Version -replace '[^\w\.\-]', '') + '.zip')
                     $r.Msi = $zipPath
-                    $r.Target = Get-XxmiPortableTarget
+                    $r.Target = if ([string]$script:XxmiTargetPath) { [string]$script:XxmiTargetPath } else { Get-XxmiPortableTarget }
                     $haveZip = $false
                     try { $haveZip = ((Test-Path -LiteralPath $zipPath) -and ((Get-Item -LiteralPath $zipPath).Length -gt 30MB)) } catch {}
                     if ($haveZip) {
@@ -5524,6 +5801,21 @@ $($st0.Launcher)", '无需部署')
             }
             if ($r.Phase -ne 'idle') { return }
             $btnGo.Enabled = $false
+            $tp = ([string]$txtPath.Text).Trim()
+            if ($tp) { $script:XxmiTargetPath = $tp }
+            $o = $script:XxmiOff
+            if ($o -and (([string]$o.Portable) -or ([string]$o.Plugin))) {
+                # 有离线包：完全不碰网络，定时器里一步步本地完成
+                Write-Log 'XXMI 部署: 使用安装包内置离线资源'
+                Set-XxmiUi $ui '安装包内已内置离线文件，直接本地解压，全程不联网 …' '' 0.15 ([System.Drawing.Color]::FromArgb(243, 227, 0))
+                $r.Step = 'launcher'
+                $r.Phase = 'local'
+                try { $script:XxmiTmr.Start() } catch {
+                    Set-XxmiUi $ui ('启动部署失败：' + $_.Exception.Message) '' 1 $red
+                    $btnGo.Enabled = $true
+                }
+                return
+            }
             $null = New-Item -ItemType Directory -Force -Path $xxmiTmp
             $r.Msi = $xxmiMsi
             $haveIt = $false

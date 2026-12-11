@@ -54,6 +54,21 @@ Get-ChildItem -LiteralPath $Templates -File | ForEach-Object {
     Copy-Item -LiteralPath $_.FullName -Destination $Stage -Force
 }
 
+# 离线部署资源：XXMI Launcher 便携包 + ZZMI 插件包 + 配置模板，随安装包一起落地
+$XxmiDir = Join-Path $Assets 'xxmi'
+if (-not (Test-Path -LiteralPath $XxmiDir)) { throw "缺少离线资源目录：$XxmiDir" }
+$xxmiFiles = @(Get-ChildItem -LiteralPath $XxmiDir -File)
+if ($xxmiFiles.Count -lt 3) { throw "离线资源不完整：$XxmiDir 里应有便携包、插件包和配置模板。" }
+$portable = $xxmiFiles | Where-Object { $_.Name -like 'XXMI-Launcher-Portable-*.zip' -and $_.Length -gt 20MB } | Select-Object -First 1
+if (-not $portable) { throw "缺少 XXMI 便携包（需大于 20MB）：$XxmiDir" }
+$plugin = $xxmiFiles | Where-Object { $_.Name -like 'ZZMI-Plugin-*.zip' -and $_.Length -gt 1MB } | Select-Object -First 1
+if (-not $plugin) { throw "缺少 ZZMI 插件包（需大于 1MB）：$XxmiDir" }
+New-Item -ItemType Directory -Path (Join-Path $Stage 'xxmi') -Force | Out-Null
+foreach ($f in $xxmiFiles) {
+    Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $Stage 'xxmi') -Force
+}
+Write-Host ("离线资源：{0}（{1:N0} MB）+ {2}（{3:N1} MB）" -f $portable.Name, ($portable.Length / 1MB), $plugin.Name, ($plugin.Length / 1MB))
+
 $commonRefs = @('/r:System.dll', '/r:System.Core.dll', '/r:System.Drawing.dll', '/r:System.Windows.Forms.dll')
 $icon = Join-Path $Assets 'zzz_mod_manager.ico'
 $manifest = Join-Path $Src 'setup.manifest'
@@ -74,8 +89,10 @@ $fs = [IO.File]::Open($Payload, [IO.FileMode]::CreateNew)
 try {
     $zip = New-Object IO.Compression.ZipArchive($fs, [IO.Compression.ZipArchiveMode]::Create)
     try {
-        foreach ($file in (Get-ChildItem -LiteralPath $Stage -File | Sort-Object Name)) {
-            $entry = $zip.CreateEntry($file.Name, [IO.Compression.CompressionLevel]::NoCompression)
+        $stagePrefix = $Stage.TrimEnd('\') + '\'
+        foreach ($file in (Get-ChildItem -LiteralPath $Stage -Recurse -File | Sort-Object FullName)) {
+            $rel = $file.FullName.Substring($stagePrefix.Length).Replace('\', '/')
+            $entry = $zip.CreateEntry($rel, [IO.Compression.CompressionLevel]::NoCompression)
             $stream = $entry.Open()
             try {
                 $bytes = [IO.File]::ReadAllBytes($file.FullName)
@@ -104,8 +121,11 @@ $installerArgs += $wpfRefs | ForEach-Object { "/r:$_" }
 $installerArgs += Join-Path $Src 'installer.cs'
 Invoke-Csc $installerArgs
 
-$stageCount = @(Get-ChildItem -LiteralPath $Stage -File).Count
-if ($stageCount -ne 12) { throw "安装载荷应为 12 个文件，实际为 $stageCount 个。" }
+$stageCount = @(Get-ChildItem -LiteralPath $Stage -Recurse -File).Count
+$expectCount = 12 + $xxmiFiles.Count
+if ($stageCount -ne $expectCount) { throw "安装载荷应为 $expectCount 个文件（含离线资源），实际为 $stageCount 个。" }
+$setupSize = (Get-Item -LiteralPath $Setup).Length
+if ($setupSize -lt 150MB) { throw "安装包只有 $([math]::Round($setupSize/1MB,1)) MB，离线资源没打进去。" }
 $hash = Get-FileHash -Algorithm MD5 -LiteralPath $Setup
 Write-Host "构建完成：$Setup"
 Write-Host "文件大小：$((Get-Item -LiteralPath $Setup).Length) 字节"

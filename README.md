@@ -10,6 +10,7 @@
 - 勾选启用或禁用 MOD，检测资源冲突并管理备份。
 - 自定义渐变、图片或视频背景，支持开场动画。
 - **1920×1080、2560×1440、3840×2160 三档窗口适配**：窗口、控件和文字同步缩放，保存后立即生效并记住选择。
+- **一键部署 XXMI 完全离线**：安装包内自带 XXMI Launcher 便携版和 ZZMI 插件，安装位置可以自己选，断网也能一次装好，不再卡在连 GitHub。
 - 桌面快捷方式、Windows「安装的应用」条目和独立卸载程序。
 - 卸载时默认保留配置，可选择同时删除程序目录内的配置和缓存；不会删除游戏 MOD 文件。
 
@@ -17,7 +18,7 @@
 
 1. 从 GitHub **Releases** 下载 `ZZZModManager-Setup-<版本号>.exe`。
 2. 运行安装程序并按提示完成安装。安装器会请求管理员权限。
-3. 在「设置」中选择实际的 XXMI / ZZMI Mods 目录。
+3. 需要搭 mod 环境就点「一键装 XXMI」→「开始部署」，离线包会本地解压，安装位置可自选；之后在「设置」里确认 XXMI / ZZMI 的 Mods 目录。
 4. 需要解压 RAR / 7z 时，请安装 [7-Zip](https://www.7-zip.org/)。
 5. 视频背景和开场动画需要系统中可找到 `ffmpeg.exe`；没有 ffmpeg 时仍可使用渐变背景和其余功能。
 
@@ -50,7 +51,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 dist\绝区零MOD管理器-安装程序.exe
 ```
 
-脚本会检查 PowerShell 语法与 UTF-8 BOM，编译主程序组件、启动器、卸载器和安装器，并核对 12 个安装载荷文件。
+脚本会检查 PowerShell 语法与 UTF-8 BOM，编译主程序组件、启动器、卸载器和安装器，并核对 15 个安装载荷文件（含 `assets/xxmi/` 下 3 个离线部署资源）。
 
 ## 仓库结构
 
@@ -71,6 +72,7 @@ docs\                使用说明、素材说明和 GitHub 发布指南
 ```text
 *.mp4
 *.webm
+assets/xxmi/*.zip
 ```
 
 请先安装 Git LFS，再提交这些资源。**安装 exe 不提交到源码仓库**，而是作为 GitHub Release 附件上传。完整步骤见 [GitHub 发布指南](docs/GITHUB发布.md)。

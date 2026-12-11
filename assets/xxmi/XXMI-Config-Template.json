@@ -1,0 +1,819 @@
+{
+    "Launcher":  {
+                     "auto_update":  true,
+                     "pre_release":  false,
+                     "update_channel":  "AUTO",
+                     "auto_close":  true,
+                     "start_timeout":  30,
+                     "gui_theme":  "Default",
+                     "theme_mode":  "System",
+                     "active_importer":  "ZZMI",
+                     "enabled_importers":  [
+                                               "ZZMI"
+                                           ],
+                     "log_level":  "DEBUG",
+                     "config_version":  "2.4.8",
+                     "theme_dev_mode":  false,
+                     "github_token":  "",
+                     "verify_ssl":  true,
+                     "proxy":  {
+                                   "enable":  false,
+                                   "type":  "HTTPS",
+                                   "host":  "",
+                                   "port":  "",
+                                   "use_credentials":  false,
+                                   "user":  "",
+                                   "password":  "",
+                                   "proxy_dns_via_socks5":  true
+                               },
+                     "credits_shown":  false,
+                     "locale":  "CN",
+                     "window_scale":  "AUTO",
+                     "custom_window_scale":  100,
+                     "nogui_context":  {
+
+                                       }
+                 },
+    "Packages":  {
+                     "packages":  {
+                                      "Launcher":  {
+                                                       "latest_version":  "2.5.0",
+                                                       "skipped_version":  "",
+                                                       "deployed_version":  "2.5.0",
+                                                       "update_check_time":  0,
+                                                       "latest_release_notes":  "## Additions\r\n- **[WWMI]:** **Skip Kuro Games Launcher** option for **Game Launch \u003e Steam** mode.\r\n- **[WWMI]:** **Steam** and **Epic Games** **Game Launch** modes support for **Client Resource Quality** option.\r\n- **[WWMI]:** Automatic game resource tier detection and validation.\r\n\r\n## Adjustments\r\n- **[WWMI]:** Removed **Steam**-specific WuWa installation folder validation (no longer required).\r\n- **[WWMI]:** Use `Engine.ini` instead of `UserEngine.ini` to configure `DistanceLODBaseFOV` setting.\r\n- **[WWMI]:** Avoid writing `Engine.ini` when **Configure Game Settings** is disabled.\r\n\r\n## Bugfixes\r\n- **[GIMI]:** Fixed **Unlock FPS** being wrongly affected by **WWMI \u003e Game Launch** option.\r\n- **[SRMI \u0026 ZZMI]:** Fixed **Direct Game Launch** for **EGS** installation being wrongly affected by **WWMI \u003e Game Launch** option.\r\n- **[ZZMI]:** Fixed **Configure Game Settings** being wrongly affected by **WWMI \u003e Game Launch** option.\r\n\r\n",
+                                                       "deployed_release_notes":  "## Additions\r\n- **[WWMI]:** **Skip Kuro Games Launcher** option for **Game Launch \u003e Steam** mode.\r\n- **[WWMI]:** **Steam** and **Epic Games** **Game Launch** modes support for **Client Resource Quality** option.\r\n- **[WWMI]:** Automatic game resource tier detection and validation.\r\n\r\n## Adjustments\r\n- **[WWMI]:** Removed **Steam**-specific WuWa installation folder validation (no longer required).\r\n- **[WWMI]:** Use `Engine.ini` instead of `UserEngine.ini` to configure `DistanceLODBaseFOV` setting.\r\n- **[WWMI]:** Avoid writing `Engine.ini` when **Configure Game Settings** is disabled.\r\n\r\n## Bugfixes\r\n- **[GIMI]:** Fixed **Unlock FPS** being wrongly affected by **WWMI \u003e Game Launch** option.\r\n- **[SRMI \u0026 ZZMI]:** Fixed **Direct Game Launch** for **EGS** installation being wrongly affected by **WWMI \u003e Game Launch** option.\r\n- **[ZZMI]:** Fixed **Configure Game Settings** being wrongly affected by **WWMI \u003e Game Launch** option.\r\n\r\n"
+                                                   },
+                                      "XXMI":  {
+                                                   "latest_version":  "1.4.6",
+                                                   "skipped_version":  "",
+                                                   "deployed_version":  "1.4.6",
+                                                   "update_check_time":  0,
+                                                   "latest_release_notes":  "## Bugfixes\r\n- Fixed false-positive anti-virus triggers caused by COM wrappers\u0027 vtables corruption by [COMDAT folding](https://github.com/SpectrumQT/XXMI-Libs-Package/commit/9bc9b468e21f3f3f856e62056ba029e17f884736).\r\n- Fixed Optiscaler co-injection crash caused by `DXGIDevice` COM wrapper vtable corruption.\r\n\r\n## Optimizations\r\n- Added low level `ps-t` and `cb` slots caching (kudos to [Satan1c](https://github.com/Satan1c)).\r\n    * Reduces repeated [resource metadata](https://github.com/SpectrumQT/XXMI-Libs-Package/blob/master/docs/ini-language-extensions/resources/resource-metadata.md) access time for same resource.\r\n\t* Reduces total number of related D3D API calls by skipping duplicate and intermediate ones.\r\n- Increased mod INI files parsing speed (kudos to [Satan1c](https://github.com/Satan1c)).\r\n\t\r\n\r\n",
+                                                   "deployed_release_notes":  "## Bugfixes\r\n- Fixed false-positive anti-virus triggers caused by COM wrappers\u0027 vtables corruption by [COMDAT folding](https://github.com/SpectrumQT/XXMI-Libs-Package/commit/9bc9b468e21f3f3f856e62056ba029e17f884736).\r\n- Fixed Optiscaler co-injection crash caused by `DXGIDevice` COM wrapper vtable corruption.\r\n\r\n## Optimizations\r\n- Added low level `ps-t` and `cb` slots caching (kudos to [Satan1c](https://github.com/Satan1c)).\r\n    * Reduces repeated [resource metadata](https://github.com/SpectrumQT/XXMI-Libs-Package/blob/master/docs/ini-language-extensions/resources/resource-metadata.md) access time for same resource.\r\n\t* Reduces total number of related D3D API calls by skipping duplicate and intermediate ones.\r\n- Increased mod INI files parsing speed (kudos to [Satan1c](https://github.com/Satan1c)).\r\n\t\r\n\r\n"
+                                               },
+                                      "GI-FPS-Unlocker":  {
+                                                              "latest_version":  "",
+                                                              "skipped_version":  "",
+                                                              "deployed_version":  "",
+                                                              "update_check_time":  0,
+                                                              "latest_release_notes":  "",
+                                                              "deployed_release_notes":  ""
+                                                          },
+                                      "GIMI":  {
+                                                   "latest_version":  "",
+                                                   "skipped_version":  "",
+                                                   "deployed_version":  "",
+                                                   "update_check_time":  0,
+                                                   "latest_release_notes":  "",
+                                                   "deployed_release_notes":  ""
+                                               },
+                                      "SRMI":  {
+                                                   "latest_version":  "",
+                                                   "skipped_version":  "",
+                                                   "deployed_version":  "",
+                                                   "update_check_time":  0,
+                                                   "latest_release_notes":  "",
+                                                   "deployed_release_notes":  ""
+                                               },
+                                      "WWMI":  {
+                                                   "latest_version":  "",
+                                                   "skipped_version":  "",
+                                                   "deployed_version":  "",
+                                                   "update_check_time":  0,
+                                                   "latest_release_notes":  "",
+                                                   "deployed_release_notes":  ""
+                                               },
+                                      "ZZMI":  {
+                                                   "latest_version":  "1.5.3",
+                                                   "skipped_version":  "",
+                                                   "deployed_version":  "1.5.3",
+                                                   "update_check_time":  0,
+                                                   "latest_release_notes":  "## Adjustments\n- SlotFix, TTL and HP Library update to work on latest version of the game\n\r\n",
+                                                   "deployed_release_notes":  "## Adjustments\n- SlotFix, TTL and HP Library update to work on latest version of the game\n\r\n"
+                                               },
+                                      "EFMI":  {
+                                                   "latest_version":  "",
+                                                   "skipped_version":  "",
+                                                   "deployed_version":  "",
+                                                   "update_check_time":  0,
+                                                   "latest_release_notes":  "",
+                                                   "deployed_release_notes":  ""
+                                               },
+                                      "HIMI":  {
+                                                   "latest_version":  "",
+                                                   "skipped_version":  "",
+                                                   "deployed_version":  "",
+                                                   "update_check_time":  0,
+                                                   "latest_release_notes":  "",
+                                                   "deployed_release_notes":  ""
+                                               }
+                                  }
+                 },
+    "Importers":  {
+                      "WWMI":  {
+                                   "Importer":  {
+                                                    "game_exe_names":  [
+                                                                           "Wuthering Waves.exe"
+                                                                       ],
+                                                    "process_exe_names":  [
+                                                                              "Client-Win64-Shipping.exe"
+                                                                          ],
+                                                    "process_exe_rel_paths":  [
+                                                                                  "Client/Binaries/Win64"
+                                                                              ],
+                                                    "game_folder_names":  [
+                                                                              "Wuthering Waves Game"
+                                                                          ],
+                                                    "game_folder_children":  [
+                                                                                 "Client",
+                                                                                 "Data"
+                                                                             ],
+                                                    "launcher_folder_names":  [
+
+                                                                              ],
+                                                    "launcher_folder_files":  [
+
+                                                                              ],
+                                                    "package_name":  "",
+                                                    "importer_folder":  "WWMI/",
+                                                    "game_folder":  "",
+                                                    "launcher_folder":  "",
+                                                    "use_launch_options":  false,
+                                                    "overwrite_ini":  true,
+                                                    "process_priority":  "NORMAL",
+                                                    "process_timeout":  30,
+                                                    "xxmi_dll_inject_mode":  "DIRECT",
+                                                    "xxmi_dll_init_delay":  500,
+                                                    "window_mode":  "BORDERLESS",
+                                                    "run_pre_launch_enabled":  false,
+                                                    "run_pre_launch":  "",
+                                                    "run_pre_launch_signature":  "",
+                                                    "run_pre_launch_wait":  true,
+                                                    "custom_launch":  "",
+                                                    "custom_launch_signature":  "",
+                                                    "run_post_load_enabled":  false,
+                                                    "run_post_load":  "",
+                                                    "run_post_load_signature":  "",
+                                                    "run_post_load_wait":  true,
+                                                    "extra_libraries_enabled":  false,
+                                                    "extra_libraries":  "",
+                                                    "extra_libraries_signature":  "",
+                                                    "deployed_migoto_signatures":  {
+
+                                                                                   },
+                                                    "shortcut_deployed":  false,
+                                                    "d3dx_ini":  {
+                                                                     "core":  {
+                                                                                  "Loader":  {
+                                                                                                 "loader":  "XXMI Launcher.exe"
+                                                                                             }
+                                                                              },
+                                                                     "enforce_rendering":  {
+                                                                                               "Rendering":  {
+                                                                                                                 "texture_hash":  1,
+                                                                                                                 "track_texture_updates":  1,
+                                                                                                                 "track_region_hashes":  0,
+                                                                                                                 "allow_buffer_resize":  1
+                                                                                                             }
+                                                                                           },
+                                                                     "enable_hunting":  {
+                                                                                            "Hunting":  {
+                                                                                                            "hunting":  {
+                                                                                                                            "on":  2,
+                                                                                                                            "off":  0
+                                                                                                                        }
+                                                                                                        }
+                                                                                        },
+                                                                     "dump_shaders":  {
+                                                                                          "Hunting":  {
+                                                                                                          "marking_actions":  {
+                                                                                                                                  "on":  "clipboard hlsl asm regex",
+                                                                                                                                  "off":  "clipboard"
+                                                                                                                              }
+                                                                                                      }
+                                                                                      }
+                                                                 },
+                                                    "configure_game":  true,
+                                                    "launch_count":  0,
+                                                    "game":  "WUTHERING_WAVES",
+                                                    "game_launch":  "DIRECT",
+                                                    "game_process_exe_enabled":  false,
+                                                    "game_process_exe":  "Client-Win64-Shipping.exe",
+                                                    "start_method":  "NATIVE",
+                                                    "configure_platform_launch_options":  true,
+                                                    "skip_platform_game_launcher":  true,
+                                                    "d3d11_mode_cmd_args":  "-dx11",
+                                                    "d3d11_mode_cmd_args_warned":  false,
+                                                    "custom_launch_inject_mode":  "OPTION_REMOVED",
+                                                    "custom_launch_enabled":  false,
+                                                    "process_start_method":  "OPTION_REMOVED",
+                                                    "launch_options":  "-SkipSplash",
+                                                    "unlock_fps":  false,
+                                                    "force_max_lod_bias":  false,
+                                                    "disable_wounded_fx":  false,
+                                                    "disable_wounded_fx_warned":  false,
+                                                    "mesh_lod_distance_lod_base_fov":  165,
+                                                    "resource_tier":  "HD",
+                                                    "resource_tier_warned":  false
+                                                },
+                                   "Migoto":  {
+                                                  "manage_xxmi_dll_config":  true,
+                                                  "enforce_rendering":  true,
+                                                  "enable_hunting":  false,
+                                                  "clear_unknown_settings":  true,
+                                                  "dump_shaders":  false,
+                                                  "mute_warnings":  true,
+                                                  "input":  true,
+                                                  "input_disable_mode":  "MODS",
+                                                  "toggle_input":  "ctrl alt shift VK_END",
+                                                  "log_level":  "DISABLED",
+                                                  "unsafe_mode":  false,
+                                                  "unsafe_mode_signature":  ""
+                                              }
+                               },
+                      "ZZMI":  {
+                                   "Importer":  {
+                                                    "game_exe_names":  [
+                                                                           "ZenlessZoneZero.exe",
+                                                                           "ZenlessZoneZeroBeta.exe"
+                                                                       ],
+                                                    "process_exe_names":  [
+
+                                                                          ],
+                                                    "process_exe_rel_paths":  [
+
+                                                                              ],
+                                                    "game_folder_names":  [
+                                                                              "ZenlessZoneZero Game"
+                                                                          ],
+                                                    "game_folder_children":  [
+                                                                                 "ZenlessZoneZero_Data"
+                                                                             ],
+                                                    "launcher_folder_names":  [
+
+                                                                              ],
+                                                    "launcher_folder_files":  [
+
+                                                                              ],
+                                                    "package_name":  "",
+                                                    "importer_folder":  "__IMPORTER_FOLDER__",
+                                                    "game_folder":  "",
+                                                    "launcher_folder":  "",
+                                                    "use_launch_options":  true,
+                                                    "overwrite_ini":  true,
+                                                    "process_priority":  "NORMAL",
+                                                    "process_timeout":  30,
+                                                    "xxmi_dll_inject_mode":  "HOOK",
+                                                    "xxmi_dll_init_delay":  0,
+                                                    "window_mode":  "BORDERLESS",
+                                                    "run_pre_launch_enabled":  false,
+                                                    "run_pre_launch":  "",
+                                                    "run_pre_launch_signature":  "",
+                                                    "run_pre_launch_wait":  true,
+                                                    "custom_launch":  "",
+                                                    "custom_launch_signature":  "",
+                                                    "run_post_load_enabled":  false,
+                                                    "run_post_load":  "",
+                                                    "run_post_load_signature":  "",
+                                                    "run_post_load_wait":  true,
+                                                    "extra_libraries_enabled":  false,
+                                                    "extra_libraries":  "",
+                                                    "extra_libraries_signature":  "",
+                                                    "deployed_migoto_signatures":  {
+                                                                                       "d3d11.dll":  "MGUCMH8zMpmq09mxuXMTsHQdDRvZ9gyEgwvx/tdUY6vAja45LWAi5Wrbs5Z9nsyaA4iyzgIxAIKPWWcj9Sdg105qxgJeUoywtblixtS9lhmXna7RXP055t2sU1HRf4O7p1TKRRVVEg==",
+                                                                                       "d3dcompiler_47.dll":  "MGYCMQDPDWwdEJAphmZDeJw2zCxTIAQ11mPeqitU6lDacdvjV1wrJZdF7rnEwKO+Mzt357UCMQCdN//SWzq8ElH3IISuRmDch1IceKNrZXhl0/d0Duz/ME+C+eprX0vXZriTqvy6TqU="
+                                                                                   },
+                                                    "shortcut_deployed":  true,
+                                                    "d3dx_ini":  {
+                                                                     "core":  {
+                                                                                  "Loader":  {
+                                                                                                 "loader":  "XXMI Launcher.exe"
+                                                                                             }
+                                                                              },
+                                                                     "enforce_rendering":  {
+                                                                                               "Rendering":  {
+                                                                                                                 "texture_hash":  0,
+                                                                                                                 "track_texture_updates":  0,
+                                                                                                                 "track_region_hashes":  0,
+                                                                                                                 "allow_buffer_resize":  1
+                                                                                                             }
+                                                                                           },
+                                                                     "enable_hunting":  {
+                                                                                            "Hunting":  {
+                                                                                                            "hunting":  {
+                                                                                                                            "on":  2,
+                                                                                                                            "off":  0
+                                                                                                                        }
+                                                                                                        }
+                                                                                        },
+                                                                     "dump_shaders":  {
+                                                                                          "Hunting":  {
+                                                                                                          "marking_actions":  {
+                                                                                                                                  "on":  "clipboard hlsl asm regex",
+                                                                                                                                  "off":  "clipboard"
+                                                                                                                              }
+                                                                                                      }
+                                                                                      }
+                                                                 },
+                                                    "configure_game":  true,
+                                                    "launch_count":  21,
+                                                    "game":  "ZENLESS_ZONE_ZERO",
+                                                    "game_launch":  "DIRECT",
+                                                    "game_process_exe_enabled":  false,
+                                                    "game_process_exe":  "ZenlessZoneZero.exe",
+                                                    "start_method":  "NATIVE",
+                                                    "configure_platform_launch_options":  true,
+                                                    "skip_platform_game_launcher":  true,
+                                                    "d3d11_mode_cmd_args":  "",
+                                                    "d3d11_mode_cmd_args_warned":  false,
+                                                    "custom_launch_inject_mode":  "OPTION_REMOVED",
+                                                    "custom_launch_enabled":  false,
+                                                    "process_start_method":  "OPTION_REMOVED",
+                                                    "launch_options":  ""
+                                                },
+                                   "Migoto":  {
+                                                  "manage_xxmi_dll_config":  true,
+                                                  "enforce_rendering":  true,
+                                                  "enable_hunting":  false,
+                                                  "clear_unknown_settings":  true,
+                                                  "dump_shaders":  false,
+                                                  "mute_warnings":  true,
+                                                  "input":  true,
+                                                  "input_disable_mode":  "MODS",
+                                                  "toggle_input":  "ctrl alt shift VK_END",
+                                                  "log_level":  "DISABLED",
+                                                  "unsafe_mode":  false,
+                                                  "unsafe_mode_signature":  ""
+                                              }
+                               },
+                      "EFMI":  {
+                                   "Importer":  {
+                                                    "game_exe_names":  [
+                                                                           "Endfield.exe"
+                                                                       ],
+                                                    "process_exe_names":  [
+
+                                                                          ],
+                                                    "process_exe_rel_paths":  [
+
+                                                                              ],
+                                                    "game_folder_names":  [
+                                                                              "EndField Game"
+                                                                          ],
+                                                    "game_folder_children":  [
+                                                                                 "Endfield_Data"
+                                                                             ],
+                                                    "launcher_folder_names":  [
+                                                                                  "GRYPHLINK",
+                                                                                  "Hypergryph Launcher"
+                                                                              ],
+                                                    "launcher_folder_files":  [
+                                                                                  "Launcher.exe"
+                                                                              ],
+                                                    "package_name":  "",
+                                                    "importer_folder":  "EFMI/",
+                                                    "game_folder":  "",
+                                                    "launcher_folder":  "",
+                                                    "use_launch_options":  true,
+                                                    "overwrite_ini":  true,
+                                                    "process_priority":  "NORMAL",
+                                                    "process_timeout":  60,
+                                                    "xxmi_dll_inject_mode":  "DIRECT",
+                                                    "xxmi_dll_init_delay":  0,
+                                                    "window_mode":  "BORDERLESS",
+                                                    "run_pre_launch_enabled":  false,
+                                                    "run_pre_launch":  "",
+                                                    "run_pre_launch_signature":  "",
+                                                    "run_pre_launch_wait":  true,
+                                                    "custom_launch":  "",
+                                                    "custom_launch_signature":  "",
+                                                    "run_post_load_enabled":  false,
+                                                    "run_post_load":  "",
+                                                    "run_post_load_signature":  "",
+                                                    "run_post_load_wait":  true,
+                                                    "extra_libraries_enabled":  false,
+                                                    "extra_libraries":  "",
+                                                    "extra_libraries_signature":  "",
+                                                    "deployed_migoto_signatures":  {
+
+                                                                                   },
+                                                    "shortcut_deployed":  false,
+                                                    "d3dx_ini":  {
+                                                                     "core":  {
+                                                                                  "Loader":  {
+                                                                                                 "loader":  "XXMI Launcher.exe"
+                                                                                             }
+                                                                              },
+                                                                     "enforce_rendering":  {
+                                                                                               "Rendering":  {
+                                                                                                                 "texture_hash":  0,
+                                                                                                                 "track_texture_updates":  0,
+                                                                                                                 "track_region_hashes":  1,
+                                                                                                                 "track_implicit_index_buffers":  1,
+                                                                                                                 "allow_buffer_resize":  0
+                                                                                                             }
+                                                                                           },
+                                                                     "enable_hunting":  {
+                                                                                            "Hunting":  {
+                                                                                                            "hunting":  {
+                                                                                                                            "on":  2,
+                                                                                                                            "off":  0
+                                                                                                                        }
+                                                                                                        }
+                                                                                        },
+                                                                     "dump_shaders":  {
+                                                                                          "Hunting":  {
+                                                                                                          "marking_actions":  {
+                                                                                                                                  "on":  "clipboard hlsl asm regex",
+                                                                                                                                  "off":  "clipboard"
+                                                                                                                              }
+                                                                                                      }
+                                                                                      }
+                                                                 },
+                                                    "configure_game":  true,
+                                                    "launch_count":  0,
+                                                    "game":  "ARKNIGHTS_ENDFIELD",
+                                                    "game_launch":  "DIRECT",
+                                                    "game_process_exe_enabled":  false,
+                                                    "game_process_exe":  "Endfield.exe",
+                                                    "start_method":  "NATIVE",
+                                                    "configure_platform_launch_options":  true,
+                                                    "skip_platform_game_launcher":  true,
+                                                    "d3d11_mode_cmd_args":  "-force-d3d11",
+                                                    "d3d11_mode_cmd_args_warned":  false,
+                                                    "custom_launch_inject_mode":  "OPTION_REMOVED",
+                                                    "custom_launch_enabled":  false,
+                                                    "process_start_method":  "OPTION_REMOVED",
+                                                    "launch_options":  ""
+                                                },
+                                   "Migoto":  {
+                                                  "manage_xxmi_dll_config":  true,
+                                                  "enforce_rendering":  true,
+                                                  "enable_hunting":  false,
+                                                  "clear_unknown_settings":  true,
+                                                  "dump_shaders":  false,
+                                                  "mute_warnings":  true,
+                                                  "input":  true,
+                                                  "input_disable_mode":  "MODS",
+                                                  "toggle_input":  "ctrl alt shift VK_END",
+                                                  "log_level":  "DISABLED",
+                                                  "unsafe_mode":  false,
+                                                  "unsafe_mode_signature":  ""
+                                              }
+                               },
+                      "SRMI":  {
+                                   "Importer":  {
+                                                    "game_exe_names":  [
+                                                                           "StarRail.exe"
+                                                                       ],
+                                                    "process_exe_names":  [
+
+                                                                          ],
+                                                    "process_exe_rel_paths":  [
+
+                                                                              ],
+                                                    "game_folder_names":  [
+                                                                              "Star Rail Games"
+                                                                          ],
+                                                    "game_folder_children":  [
+                                                                                 "StarRail_Data"
+                                                                             ],
+                                                    "launcher_folder_names":  [
+
+                                                                              ],
+                                                    "launcher_folder_files":  [
+
+                                                                              ],
+                                                    "package_name":  "",
+                                                    "importer_folder":  "SRMI/",
+                                                    "game_folder":  "",
+                                                    "launcher_folder":  "",
+                                                    "use_launch_options":  true,
+                                                    "overwrite_ini":  true,
+                                                    "process_priority":  "NORMAL",
+                                                    "process_timeout":  30,
+                                                    "xxmi_dll_inject_mode":  "HOOK",
+                                                    "xxmi_dll_init_delay":  0,
+                                                    "window_mode":  "BORDERLESS",
+                                                    "run_pre_launch_enabled":  false,
+                                                    "run_pre_launch":  "",
+                                                    "run_pre_launch_signature":  "",
+                                                    "run_pre_launch_wait":  true,
+                                                    "custom_launch":  "",
+                                                    "custom_launch_signature":  "",
+                                                    "run_post_load_enabled":  false,
+                                                    "run_post_load":  "",
+                                                    "run_post_load_signature":  "",
+                                                    "run_post_load_wait":  true,
+                                                    "extra_libraries_enabled":  false,
+                                                    "extra_libraries":  "",
+                                                    "extra_libraries_signature":  "",
+                                                    "deployed_migoto_signatures":  {
+
+                                                                                   },
+                                                    "shortcut_deployed":  false,
+                                                    "d3dx_ini":  {
+                                                                     "core":  {
+                                                                                  "Loader":  {
+                                                                                                 "loader":  "XXMI Launcher.exe"
+                                                                                             }
+                                                                              },
+                                                                     "enforce_rendering":  {
+                                                                                               "Rendering":  {
+                                                                                                                 "texture_hash":  0,
+                                                                                                                 "track_texture_updates":  0,
+                                                                                                                 "track_region_hashes":  0,
+                                                                                                                 "track_implicit_index_buffers":  1,
+                                                                                                                 "allow_buffer_resize":  1
+                                                                                                             }
+                                                                                           },
+                                                                     "enable_hunting":  {
+                                                                                            "Hunting":  {
+                                                                                                            "hunting":  {
+                                                                                                                            "on":  2,
+                                                                                                                            "off":  0
+                                                                                                                        }
+                                                                                                        }
+                                                                                        },
+                                                                     "dump_shaders":  {
+                                                                                          "Hunting":  {
+                                                                                                          "marking_actions":  {
+                                                                                                                                  "on":  "clipboard hlsl asm regex",
+                                                                                                                                  "off":  "clipboard"
+                                                                                                                              }
+                                                                                                      }
+                                                                                      }
+                                                                 },
+                                                    "configure_game":  true,
+                                                    "launch_count":  0,
+                                                    "game":  "HONKAI_STAR_RAIL",
+                                                    "game_launch":  "DIRECT",
+                                                    "game_process_exe_enabled":  false,
+                                                    "game_process_exe":  "StarRail.exe",
+                                                    "start_method":  "NATIVE",
+                                                    "configure_platform_launch_options":  true,
+                                                    "skip_platform_game_launcher":  true,
+                                                    "d3d11_mode_cmd_args":  "",
+                                                    "d3d11_mode_cmd_args_warned":  false,
+                                                    "custom_launch_inject_mode":  "OPTION_REMOVED",
+                                                    "custom_launch_enabled":  false,
+                                                    "process_start_method":  "OPTION_REMOVED",
+                                                    "launch_options":  "",
+                                                    "unlock_fps":  false
+                                                },
+                                   "Migoto":  {
+                                                  "manage_xxmi_dll_config":  true,
+                                                  "enforce_rendering":  true,
+                                                  "enable_hunting":  false,
+                                                  "clear_unknown_settings":  true,
+                                                  "dump_shaders":  false,
+                                                  "mute_warnings":  true,
+                                                  "input":  true,
+                                                  "input_disable_mode":  "MODS",
+                                                  "toggle_input":  "ctrl alt shift VK_END",
+                                                  "log_level":  "DISABLED",
+                                                  "unsafe_mode":  false,
+                                                  "unsafe_mode_signature":  ""
+                                              }
+                               },
+                      "GIMI":  {
+                                   "Importer":  {
+                                                    "game_exe_names":  [
+                                                                           "GenshinImpact.exe",
+                                                                           "YuanShen.exe"
+                                                                       ],
+                                                    "process_exe_names":  [
+
+                                                                          ],
+                                                    "process_exe_rel_paths":  [
+
+                                                                              ],
+                                                    "game_folder_names":  [
+                                                                              "Genshin Impact Game"
+                                                                          ],
+                                                    "game_folder_children":  [
+                                                                                 "GenshinImpact_Data"
+                                                                             ],
+                                                    "launcher_folder_names":  [
+
+                                                                              ],
+                                                    "launcher_folder_files":  [
+
+                                                                              ],
+                                                    "package_name":  "",
+                                                    "importer_folder":  "GIMI/",
+                                                    "game_folder":  "",
+                                                    "launcher_folder":  "",
+                                                    "use_launch_options":  true,
+                                                    "overwrite_ini":  true,
+                                                    "process_priority":  "NORMAL",
+                                                    "process_timeout":  30,
+                                                    "xxmi_dll_inject_mode":  "HOOK",
+                                                    "xxmi_dll_init_delay":  0,
+                                                    "window_mode":  "BORDERLESS",
+                                                    "run_pre_launch_enabled":  false,
+                                                    "run_pre_launch":  "",
+                                                    "run_pre_launch_signature":  "",
+                                                    "run_pre_launch_wait":  true,
+                                                    "custom_launch":  "",
+                                                    "custom_launch_signature":  "",
+                                                    "run_post_load_enabled":  false,
+                                                    "run_post_load":  "",
+                                                    "run_post_load_signature":  "",
+                                                    "run_post_load_wait":  true,
+                                                    "extra_libraries_enabled":  false,
+                                                    "extra_libraries":  "",
+                                                    "extra_libraries_signature":  "",
+                                                    "deployed_migoto_signatures":  {
+
+                                                                                   },
+                                                    "shortcut_deployed":  false,
+                                                    "d3dx_ini":  {
+                                                                     "core":  {
+                                                                                  "Loader":  {
+                                                                                                 "loader":  "XXMI Launcher.exe"
+                                                                                             }
+                                                                              },
+                                                                     "enforce_rendering":  {
+                                                                                               "Rendering":  {
+                                                                                                                 "texture_hash":  0,
+                                                                                                                 "track_texture_updates":  0,
+                                                                                                                 "track_region_hashes":  0,
+                                                                                                                 "allow_buffer_resize":  1
+                                                                                                             }
+                                                                                           },
+                                                                     "enable_hunting":  {
+                                                                                            "Hunting":  {
+                                                                                                            "hunting":  {
+                                                                                                                            "on":  2,
+                                                                                                                            "off":  0
+                                                                                                                        }
+                                                                                                        }
+                                                                                        },
+                                                                     "dump_shaders":  {
+                                                                                          "Hunting":  {
+                                                                                                          "marking_actions":  {
+                                                                                                                                  "on":  "clipboard hlsl asm regex",
+                                                                                                                                  "off":  "clipboard"
+                                                                                                                              }
+                                                                                                      }
+                                                                                      }
+                                                                 },
+                                                    "configure_game":  true,
+                                                    "launch_count":  0,
+                                                    "game":  "GENSHIN_IMPACT",
+                                                    "game_launch":  "DIRECT",
+                                                    "game_process_exe_enabled":  false,
+                                                    "game_process_exe":  "GenshinImpact.exe",
+                                                    "start_method":  "SHELL",
+                                                    "configure_platform_launch_options":  true,
+                                                    "skip_platform_game_launcher":  true,
+                                                    "d3d11_mode_cmd_args":  "",
+                                                    "d3d11_mode_cmd_args_warned":  false,
+                                                    "custom_launch_inject_mode":  "OPTION_REMOVED",
+                                                    "custom_launch_enabled":  false,
+                                                    "process_start_method":  "OPTION_REMOVED",
+                                                    "launch_options":  "",
+                                                    "unlock_fps":  false,
+                                                    "unlock_fps_value":  120,
+                                                    "disable_dcr":  true,
+                                                    "enable_hdr":  false
+                                                },
+                                   "Migoto":  {
+                                                  "manage_xxmi_dll_config":  true,
+                                                  "enforce_rendering":  true,
+                                                  "enable_hunting":  false,
+                                                  "clear_unknown_settings":  true,
+                                                  "dump_shaders":  false,
+                                                  "mute_warnings":  true,
+                                                  "input":  true,
+                                                  "input_disable_mode":  "MODS",
+                                                  "toggle_input":  "ctrl alt shift VK_END",
+                                                  "log_level":  "DISABLED",
+                                                  "unsafe_mode":  false,
+                                                  "unsafe_mode_signature":  ""
+                                              }
+                               },
+                      "HIMI":  {
+                                   "Importer":  {
+                                                    "game_exe_names":  [
+                                                                           "BH3.exe"
+                                                                       ],
+                                                    "process_exe_names":  [
+
+                                                                          ],
+                                                    "process_exe_rel_paths":  [
+
+                                                                              ],
+                                                    "game_folder_names":  [
+                                                                              "Honkai Impact 3rd game"
+                                                                          ],
+                                                    "game_folder_children":  [
+                                                                                 "BH3_Data"
+                                                                             ],
+                                                    "launcher_folder_names":  [
+
+                                                                              ],
+                                                    "launcher_folder_files":  [
+
+                                                                              ],
+                                                    "package_name":  "",
+                                                    "importer_folder":  "HIMI/",
+                                                    "game_folder":  "",
+                                                    "launcher_folder":  "",
+                                                    "use_launch_options":  true,
+                                                    "overwrite_ini":  true,
+                                                    "process_priority":  "NORMAL",
+                                                    "process_timeout":  30,
+                                                    "xxmi_dll_inject_mode":  "HOOK",
+                                                    "xxmi_dll_init_delay":  0,
+                                                    "window_mode":  "BORDERLESS",
+                                                    "run_pre_launch_enabled":  false,
+                                                    "run_pre_launch":  "",
+                                                    "run_pre_launch_signature":  "",
+                                                    "run_pre_launch_wait":  true,
+                                                    "custom_launch":  "",
+                                                    "custom_launch_signature":  "",
+                                                    "run_post_load_enabled":  false,
+                                                    "run_post_load":  "",
+                                                    "run_post_load_signature":  "",
+                                                    "run_post_load_wait":  true,
+                                                    "extra_libraries_enabled":  false,
+                                                    "extra_libraries":  "",
+                                                    "extra_libraries_signature":  "",
+                                                    "deployed_migoto_signatures":  {
+
+                                                                                   },
+                                                    "shortcut_deployed":  false,
+                                                    "d3dx_ini":  {
+                                                                     "core":  {
+                                                                                  "Loader":  {
+                                                                                                 "loader":  "XXMI Launcher.exe"
+                                                                                             }
+                                                                              },
+                                                                     "enforce_rendering":  {
+                                                                                               "Rendering":  {
+                                                                                                                 "texture_hash":  0,
+                                                                                                                 "track_texture_updates":  0,
+                                                                                                                 "track_region_hashes":  0,
+                                                                                                                 "allow_buffer_resize":  1
+                                                                                                             }
+                                                                                           },
+                                                                     "enable_hunting":  {
+                                                                                            "Hunting":  {
+                                                                                                            "hunting":  {
+                                                                                                                            "on":  2,
+                                                                                                                            "off":  0
+                                                                                                                        }
+                                                                                                        }
+                                                                                        },
+                                                                     "dump_shaders":  {
+                                                                                          "Hunting":  {
+                                                                                                          "marking_actions":  {
+                                                                                                                                  "on":  "clipboard hlsl asm regex",
+                                                                                                                                  "off":  "clipboard"
+                                                                                                                              }
+                                                                                                      }
+                                                                                      }
+                                                                 },
+                                                    "configure_game":  true,
+                                                    "launch_count":  0,
+                                                    "game":  "HONKAI_IMPACT",
+                                                    "game_launch":  "DIRECT",
+                                                    "game_process_exe_enabled":  false,
+                                                    "game_process_exe":  "BH3.exe",
+                                                    "start_method":  "NATIVE",
+                                                    "configure_platform_launch_options":  true,
+                                                    "skip_platform_game_launcher":  true,
+                                                    "d3d11_mode_cmd_args":  "",
+                                                    "d3d11_mode_cmd_args_warned":  false,
+                                                    "custom_launch_inject_mode":  "OPTION_REMOVED",
+                                                    "custom_launch_enabled":  false,
+                                                    "process_start_method":  "OPTION_REMOVED",
+                                                    "launch_options":  "",
+                                                    "unlock_fps":  false,
+                                                    "unlock_fps_value":  120,
+                                                    "disable_dcr":  true,
+                                                    "enable_hdr":  false
+                                                },
+                                   "Migoto":  {
+                                                  "manage_xxmi_dll_config":  true,
+                                                  "enforce_rendering":  true,
+                                                  "enable_hunting":  false,
+                                                  "clear_unknown_settings":  true,
+                                                  "dump_shaders":  false,
+                                                  "mute_warnings":  true,
+                                                  "input":  true,
+                                                  "input_disable_mode":  "MODS",
+                                                  "toggle_input":  "ctrl alt shift VK_END",
+                                                  "log_level":  "DISABLED",
+                                                  "unsafe_mode":  false,
+                                                  "unsafe_mode_signature":  ""
+                                              }
+                               }
+                  },
+    "Security":  {
+                     "user_signature":  "MGUCMQDzrNHu/YxDTT+0BEm6QO+1uRpX1DtIn8TnKmA+zjJpS8d0GiLuL11MkpB4fNbiV0gCMCa+Gex4sn6SURblMSHTnsze2b3Cs/DTLc/iJQYpZnFplnis3N31BytGIpHcjXj/dw=="
+                 }
+}
