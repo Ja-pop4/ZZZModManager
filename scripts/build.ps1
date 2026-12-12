@@ -12,7 +12,7 @@ $Build = Join-Path $Root 'build'
 $Stage = Join-Path $Build 'stage'
 $Dist = Join-Path $Root 'dist'
 $Payload = Join-Path $Build 'payload.zip'
-$Setup = Join-Path $Dist '绝区零MOD管理器-安装程序.exe'
+$Setup = Join-Path $Dist '绝区零MOD管理器-安装程序-v1.3.exe'
 $Csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 
 function Invoke-Csc([string[]]$Arguments) {
@@ -69,15 +69,75 @@ foreach ($f in $xxmiFiles) {
 }
 Write-Host ("离线资源：{0}（{1:N0} MB）+ {2}（{3:N1} MB）" -f $portable.Name, ($portable.Length / 1MB), $plugin.Name, ($plugin.Length / 1MB))
 
+# 一条龙安装包：随管理器内置，点击头像面板即可打开安装向导，无需代理下载
+$OdDir = Join-Path $Assets 'onedragon'
+$OdInstaller = Join-Path $OdDir 'OneDragon-Installer.exe'
+if (-not (Test-Path -LiteralPath $OdInstaller)) { throw "缺少一条龙内置安装包：$OdInstaller" }
+if ((Get-Item -LiteralPath $OdInstaller).Length -lt 90MB) { throw "一条龙内置安装包不完整：$OdInstaller" }
+New-Item -ItemType Directory -Path (Join-Path $Stage 'onedragon') -Force | Out-Null
+Copy-Item -LiteralPath $OdInstaller -Destination (Join-Path $Stage 'onedragon\OneDragon-Installer.exe') -Force
+Write-Host ("一条龙内置安装包：{0:N1} MB" -f ((Get-Item -LiteralPath $OdInstaller).Length / 1MB))
+
+$WebViewDir = Join-Path $Root 'vendor\webview2'
+$webviewCore = Join-Path $WebViewDir 'Microsoft.Web.WebView2.Core.dll'
+$webviewForms = Join-Path $WebViewDir 'Microsoft.Web.WebView2.WinForms.dll'
+$webviewLoader = Join-Path $WebViewDir 'WebView2Loader.dll'
+foreach ($p in @($webviewCore, $webviewForms, $webviewLoader)) {
+    if (-not (Test-Path -LiteralPath $p)) { throw "缺少 WebView2 依赖：$p" }
+}
+$webui = Join-Path $Src 'webui\index.html'
+if (-not (Test-Path -LiteralPath $webui)) { throw "缺少网页界面：$webui" }
+
 $commonRefs = @('/r:System.dll', '/r:System.Core.dll', '/r:System.Drawing.dll', '/r:System.Windows.Forms.dll')
 $icon = Join-Path $Assets 'zzz_mod_manager.ico'
 $manifest = Join-Path $Src 'setup.manifest'
 
 Invoke-Csc (@('/nologo', '/target:library', '/optimize+', '/platform:anycpu',
-    "/out:$(Join-Path $Stage 'zzzhelpers.dll')") + $commonRefs + (Join-Path $Src 'helpers.cs'))
+    "/out:$(Join-Path $Stage 'zzzhelpers.dll')") + $commonRefs + @(
+    (Join-Path $Src 'helpers.cs'), (Join-Path $Src 'modern-folder-dialog.cs')
+))
 
 Invoke-Csc (@('/nologo', '/target:winexe', '/optimize+', '/platform:anycpu',
     "/out:$(Join-Path $Stage '绝区零MOD管理器.exe')", "/win32icon:$icon") + $commonRefs + (Join-Path $Src 'launcher.cs'))
+
+# WebView2 网页外壳（64 位）与它的 .NET / 原生加载器
+Invoke-Csc (@('/nologo', '/target:winexe', '/optimize+', '/platform:x64',
+    "/out:$(Join-Path $Stage 'ZzzWebShell.exe')", "/win32icon:$icon") + $commonRefs + @(
+    '/r:System.Web.Extensions.dll',
+    '/r:System.Net.Http.dll',
+    "/r:$webviewCore",
+    "/r:$webviewForms",
+    (Join-Path $Src 'webshell.cs'),
+    (Join-Path $Src 'modern-folder-dialog.cs')
+))
+foreach ($dep in @($webviewCore, $webviewForms, $webviewLoader)) {
+    Copy-Item -LiteralPath $dep -Destination $Stage -Force
+}
+New-Item -ItemType Directory -Path (Join-Path $Stage 'webui') -Force | Out-Null
+Copy-Item -LiteralPath $webui -Destination (Join-Path $Stage 'webui\index.html') -Force
+$webIcon = Join-Path $Src 'webui\app-icon.png'
+if (-not (Test-Path -LiteralPath $webIcon)) { throw "缺少网页图标：$webIcon" }
+Copy-Item -LiteralPath $webIcon -Destination (Join-Path $Stage 'webui\app-icon.png') -Force
+$odIcon = Join-Path $Src 'webui\onedragon-icon.png'
+if (-not (Test-Path -LiteralPath $odIcon)) { throw "缺少一条龙图标：$odIcon" }
+Copy-Item -LiteralPath $odIcon -Destination (Join-Path $Stage 'webui\onedragon-icon.png') -Force
+$animDir = Join-Path $Src 'webui\animations'
+if (-not (Test-Path -LiteralPath $animDir)) { throw "缺少启动动画目录：$animDir" }
+New-Item -ItemType Directory -Path (Join-Path $Stage 'webui\animations') -Force | Out-Null
+Get-ChildItem -LiteralPath $animDir -File | ForEach-Object {
+    Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $Stage 'webui\animations') -Force
+}
+
+# 创意工坊直连下载组件：DepotDownloader（含许可证）
+$ToolsDir = Join-Path $Src 'tools'
+if (Test-Path -LiteralPath $ToolsDir) {
+    New-Item -ItemType Directory -Path (Join-Path $Stage 'tools') -Force | Out-Null
+    Get-ChildItem -LiteralPath $ToolsDir -File | ForEach-Object {
+        Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $Stage 'tools') -Force
+    }
+    $depot = Join-Path $Stage 'tools\DepotDownloader.exe'
+    if (-not (Test-Path -LiteralPath $depot)) { throw "缺少创意工坊直连组件：$depot" }
+}
 
 Invoke-Csc (@('/nologo', '/target:winexe', '/optimize+', '/platform:anycpu',
     "/out:$(Join-Path $Stage '卸载绝区零MOD管理器.exe')", "/win32icon:$icon", "/win32manifest:$manifest",
@@ -118,12 +178,13 @@ $installerArgs = @('/nologo', '/target:winexe', '/optimize+', '/platform:anycpu'
     "/resource:$Payload,payload.zip", "/resource:$setupBg,setup-bg.mp4", "/resource:$icon,app.ico",
     '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll') + $commonRefs
 $installerArgs += $wpfRefs | ForEach-Object { "/r:$_" }
+$installerArgs += Join-Path $Src 'modern-folder-dialog.cs'
 $installerArgs += Join-Path $Src 'installer.cs'
 Invoke-Csc $installerArgs
 
 $stageCount = @(Get-ChildItem -LiteralPath $Stage -Recurse -File).Count
-$expectCount = 12 + $xxmiFiles.Count
-if ($stageCount -ne $expectCount) { throw "安装载荷应为 $expectCount 个文件（含离线资源），实际为 $stageCount 个。" }
+$expectCount = 29
+if ($stageCount -ne $expectCount) { throw "安装载荷应为 $expectCount 个文件（含网页壳与离线资源），实际为 $stageCount 个。" }
 $setupSize = (Get-Item -LiteralPath $Setup).Length
 if ($setupSize -lt 150MB) { throw "安装包只有 $([math]::Round($setupSize/1MB,1)) MB，离线资源没打进去。" }
 $hash = Get-FileHash -Algorithm MD5 -LiteralPath $Setup

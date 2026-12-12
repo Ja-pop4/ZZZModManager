@@ -38,3 +38,8 @@ Desktop.ini
 .vs/
 .vscode/
 .idea/
+
+# 本地备份与补丁残留
+backup-e-config-*/
+*.bak
+*.bak-*

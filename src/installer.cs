@@ -32,6 +32,21 @@ static class Program
 
     internal static string DefaultDir()
     {
+        // 升级安装时优先落回旧目录，settings.json / MOD 目录 / 壁纸配置才能原样保留。
+        try
+        {
+            using (Microsoft.Win32.RegistryKey key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
+                @"Software\Microsoft\Windows\CurrentVersion\Uninstall\ZZZModManager"))
+            {
+                if (key != null)
+                {
+                    object old = key.GetValue("InstallLocation");
+                    string oldDir = old == null ? "" : old.ToString();
+                    if (!string.IsNullOrEmpty(oldDir) && Directory.Exists(oldDir) && CanWriteDir(oldDir)) return oldDir;
+                }
+            }
+        }
+        catch { }
         // 有些电脑会限制 AppData\Local / 桌面等位置写入，固定装那里会在点「立即安装」时
         // 直接“访问被拒绝”。启动时按顺序探测，默认就填一个真正可写的目录。
         foreach (string d in DirCandidates())
@@ -48,10 +63,11 @@ static class Program
         const string name = "绝区零MOD管理器";
         return new string[]
         {
+            Path.Combine("E:\\", name),
+            Path.Combine("D:\\", name),
+            Path.Combine("F:\\", name),
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), name),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), name),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), name),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), name)
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), name)
         };
     }
 
@@ -112,6 +128,8 @@ static class Program
             try
             {
                 Installer.Extract(silent, null);
+                // 静默安装也按用户要求放桌面快捷方式；自动化覆盖安装不会漏。
+                try { Installer.MakeShortcut(silent); } catch (Exception ex) { Log("silent shortcut ERR " + ex.Message); }
                 Log("silent ok");
                 return 0;
             }
@@ -208,7 +226,7 @@ static class Installer
                 string exe = Path.Combine(dir, "绝区零MOD管理器.exe");
                 string uninstall = Path.Combine(dir, "卸载绝区零MOD管理器.exe");
                 key.SetValue("DisplayName", "绝区零mod管理器");
-                key.SetValue("DisplayVersion", "1.2.0");
+                key.SetValue("DisplayVersion", "1.3");
                 key.SetValue("DisplayIcon", exe);
                 key.SetValue("InstallLocation", dir);
                 key.SetValue("UninstallString", "\"" + uninstall + "\"");
@@ -920,15 +938,22 @@ class SetupWindow : Window
 
     void BrowseDir()
     {
-        using (System.Windows.Forms.FolderBrowserDialog d = new System.Windows.Forms.FolderBrowserDialog())
+        string selected = null;
+        var owner = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        try { selected = ZzzModernFolderDialog.Show(owner, "选择安装目录（会在这个目录下放程序本体）", txtPath.Text.Trim()); }
+        catch
         {
-            d.Description = "选择安装目录（会在这个目录下放程序本体）";
-            try { d.SelectedPath = txtPath.Text; } catch { }
-            if (d.ShowDialog() == System.Windows.Forms.DialogResult.OK)
+            using (System.Windows.Forms.FolderBrowserDialog d = new System.Windows.Forms.FolderBrowserDialog())
             {
-                txtPath.Text = Path.Combine(d.SelectedPath, "绝区零MOD管理器");
-                UpdatePathTip();
+                d.Description = "选择安装目录（会在这个目录下放程序本体）";
+                try { d.SelectedPath = txtPath.Text; } catch { }
+                if (d.ShowDialog() == System.Windows.Forms.DialogResult.OK) selected = d.SelectedPath;
             }
+        }
+        if (!string.IsNullOrEmpty(selected))
+        {
+            txtPath.Text = Path.Combine(selected, "绝区零MOD管理器");
+            UpdatePathTip();
         }
     }
 

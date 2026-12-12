@@ -16,6 +16,8 @@ param(
     [string]$TestOpenFolder = '',  # 自动化测试：调用打开文件夹链路并输出结果
     [string]$TestRename = '',  # 自动化测试：对指定文件夹做改名往返测试
     [switch]$TestLayout,      # 自动化测试：多种窗口尺寸下的布局审计
+    [string]$DumpJson = '',   # WebView2 外壳用：把已安装 mod / 壁纸库导出成 JSON，无界面
+    [switch]$Bridge,          # WebView2 后端：常驻进程，按行 JSON 收发（list/toggle/refresh）
     [switch]$PerfTest,        # 性能测试：构建界面并重复刷新，输出耗时
     [switch]$FlickerTest,     # 闪烁取证：界面里定时切换勾选状态，配合外部连拍帧
     [switch]$CleanupBackup,   # 只做备份清理：无界面清掉过期备份并打印结果
@@ -25,6 +27,7 @@ param(
     [string]$TestBrowse = '',  # 浏览页自检：分区名（如 UI）或 all，核对图标与单批 50 个并截图
     [switch]$TestMax,         # 自检时把窗口最大化，用来验证拉大后的栅格排版
     [switch]$TestBg,          # 自检：启动后自动打开「背景设置」对话框（截图核对用）
+    [switch]$TestWe,          # 自检：只扫描 Wallpaper Engine 壁纸库并打印结果（无界面）
     [switch]$TestCat,         # 自检：展开角色/分类下拉框并截图（核对头像）
     [int]$TestCatIndex = 9,   # 自检时选中的下拉项下标
     [switch]$TestXxmi,        # 自检：强制打开「一键部署 XXMI」面板（不看本机是否已装）
@@ -38,7 +41,7 @@ $ErrorActionPreference = 'Stop'
 # 不然这些模式会多等两秒、还会抢占桌面（截图自检会拍到幕布）
 $script:IntroWanted = (-not $NoIntro) -and ($env:ZZZ_NOINTRO -ne '1') -and
     (-not ($SelfTest -or $TestLayout -or $PerfTest -or $FlickerTest -or $SmokeTest -or
-            $TestSettings -or $TestBg -or $TestCat -or $TestXxmi -or $CleanupBackup -or $CleanupAll)) -and
+            $TestSettings -or $TestBg -or $TestCat -or $TestXxmi -or $TestWe -or $CleanupBackup -or $CleanupAll)) -and
     ($TestBrowse -eq '') -and ($TestRank -eq '') -and ($TestOpenFolder -eq '') -and
     ($TestRename -eq '') -and ($TestInstall -le 0) -and ($TestIntro -lt 0) -and ($AutoExit -le 0)
 
@@ -120,6 +123,10 @@ public static class ZzzWin32
     public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
     [DllImport("user32.dll")]
     public static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")]
+    public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")]
+    public static extern bool BringWindowToTop(IntPtr hWnd);
     [DllImport("user32.dll")]
     public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 }
@@ -294,6 +301,26 @@ function Get-ZzzPortableDefaults {
                      (Join-Path $appdata 'XXMI Launcher\Mods'))) {
         if ($c -and (Test-Path -LiteralPath $c)) { $mods = $c; break }
     }
+    # 便携版可能被放在 E:\xxml... 这类自定义目录，启动时扫一遍盘根目录
+    $portableRoots = New-Object System.Collections.ArrayList
+    try {
+        foreach ($drv in @(Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue)) {
+            $r = [string]$drv.Root
+            if (-not $r -or -not (Test-Path -LiteralPath $r)) { continue }
+            try {
+                foreach ($d in @(Get-ChildItem -LiteralPath $r -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '(?i)^(xxml|xxmi)' })) {
+                    if (-not $portableRoots.Contains($d.FullName)) { [void]$portableRoots.Add($d.FullName) }
+                }
+            } catch {}
+        }
+    } catch {}
+    foreach ($pr in $portableRoots) {
+        foreach ($rel in @('ZZMI\Mods', 'Mods')) {
+            $c = Join-Path $pr $rel
+            if (Test-Path -LiteralPath $c) { $mods = $c; break }
+        }
+        if (Test-Path -LiteralPath $mods) { break }
+    }
 
     # ② 7-Zip（安装版 / 便携版 / PATH / 本程序目录）
     $seven = ''
@@ -311,6 +338,10 @@ function Get-ZzzPortableDefaults {
     if ($pf)   { [void]$xc.Add((Join-Path $pf 'XXMI Launcher\XXMI Launcher.exe')) }
     if ($pf86) { [void]$xc.Add((Join-Path $pf86 'XXMI Launcher\XXMI Launcher.exe')) }
     $xc.Add((Join-Path $script:AppDir 'XXMI Launcher.exe'))
+    foreach ($pr in $portableRoots) {
+        [void]$xc.Add((Join-Path $pr 'Resources\Bin\XXMI Launcher.exe'))
+        [void]$xc.Add((Join-Path $pr 'XXMI Launcher.exe'))
+    }
     try {
         foreach ($d in @('Desktop', 'Programs')) {
             $dd = [Environment]::GetFolderPath($d)
@@ -353,6 +384,16 @@ $script:DefaultSettings = @{
     launchGame  = @{
         exe  = [string]$pd.xxmi
         args = '--nogui --xxmi ZZMI'
+    }
+    # 开场动画与启动游戏动画分开保存；1 个=固定，多个=每次随机
+    animations  = @{
+        opening = @('intro-opening.webm')
+        launch  = @(
+            'webui\animations\launch-scene.webm',
+            'webui\animations\launch-zzz-seed.mp4',
+            'webui\animations\launch-ellen.mp4',
+            'webui\animations\launch-yeshunguang.mp4'
+        )
     }
     # 窗口背景：gradient / image / video（桌面模糊 blur 已停用，见 archive\透明桌面-已停用）
     # 新装默认底：随包的 fairy 静帧（bg-default.png），没有这张图才退本机壁纸视频 / 橙色渐变
@@ -551,13 +592,13 @@ function Save-Catalog {
     Write-Utf8NoBom $script:CatalogFile (($script:Catalog | ConvertTo-Json -Depth 8))
 }
 
-function Set-CatalogEntry($entry) {
+function Set-CatalogEntry($entry, [bool]$Save = $true) {
     $found = $false
     for ($i = 0; $i -lt $script:Catalog.Count; $i++) {
         if ($script:Catalog[$i].folder -eq $entry.folder) { $script:Catalog[$i] = $entry; $found = $true; break }
     }
     if (-not $found) { $script:Catalog += $entry }
-    Save-Catalog
+    if ($Save) { Save-Catalog }
 }
 
 # ----------------------------------------------------------------------------
@@ -567,6 +608,27 @@ function Get-InstalledMods {
     $p = $script:Settings.modsPath
     if ([string]::IsNullOrWhiteSpace($p) -or -not (Test-Path -LiteralPath $p)) { return @() }
     @(Get-ChildItem -LiteralPath $p -Directory | Sort-Object { Get-BaseName $_.Name })
+}
+
+function Test-ModFolderDisplayable([string]$Path) {
+    # ZZMI 会递归读取 Mods；管理器也必须识别“外层只有 .locktest，真正 ini/dds 在子目录”的 MOD。
+    # 找到第一份有效载荷就立即停止，避免为了判断一个目录而遍历完整大 MOD。
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return $false }
+    $payloadExt = @('.ini', '.dds', '.buf', '.ib', '.vb', '.fmt', '.json', '.xml', '.cfg', '.hlsl', '.png', '.jpg', '.jpeg', '.webp', '.zip', '.7z', '.rar', '.pak', '.bin')
+    $files = @(Get-ChildItem -LiteralPath $Path -File -Force -ErrorAction SilentlyContinue)
+    foreach ($f in $files) {
+        if ($payloadExt -contains $f.Extension.ToLowerInvariant()) { return $true }
+    }
+    try {
+        foreach ($f in [IO.Directory]::EnumerateFiles($Path, '*', [IO.SearchOption]::AllDirectories)) {
+            if ($payloadExt -contains [IO.Path]::GetExtension($f).ToLowerInvariant()) { return $true }
+        }
+    } catch {
+        foreach ($f in @(Get-ChildItem -LiteralPath $Path -File -Recurse -Force -ErrorAction SilentlyContinue)) {
+            if ($payloadExt -contains $f.Extension.ToLowerInvariant()) { return $true }
+        }
+    }
+    return $false
 }
 
 function Get-BaseName([string]$name) {
@@ -972,13 +1034,39 @@ function Unregister-Hotkey {
 # ----------------------------------------------------------------------------
 # GameBanana
 # ----------------------------------------------------------------------------
+# 线路顺序：系统代理 -> 宽带直连 -> GameBanana 官方备用 API / 文件 CDN。
+$script:ZzzSystemWebProxy = $null
+try { $script:ZzzSystemWebProxy = [Net.WebRequest]::GetSystemWebProxy() } catch {}
+function Test-ZzzSystemProxy([string]$Url = 'https://gamebanana.com/') {
+    foreach ($k in @('HTTPS_PROXY','https_proxy','HTTP_PROXY','http_proxy','ALL_PROXY','all_proxy')) {
+        if ([Environment]::GetEnvironmentVariable($k)) { return $true }
+    }
+    if (-not $script:ZzzSystemWebProxy) { return $false }
+    try {
+        $u = [uri]$Url
+        $p = $script:ZzzSystemWebProxy.GetProxy($u)
+        return ($p -and $p.AbsoluteUri.TrimEnd('/') -ne $u.AbsoluteUri.TrimEnd('/'))
+    } catch { return $false }
+}
+function Set-ZzzDirectNetwork {
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls11 } catch {}
+    try { [Net.WebRequest]::DefaultWebProxy = [Net.GlobalProxySelection]::GetEmptyWebProxy() } catch {}
+}
+function Set-ZzzPreferredNetwork {
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls11 } catch {}
+    try { $script:ZzzSystemWebProxy = [Net.WebRequest]::GetSystemWebProxy() } catch {}
+    if (Test-ZzzSystemProxy) { [Net.WebRequest]::DefaultWebProxy = $script:ZzzSystemWebProxy }
+    else { Set-ZzzDirectNetwork }
+}
+Set-ZzzPreferredNetwork
+
 function Save-GBFile([string]$url, [string]$outFile, [int]$timeoutSec = 15) {
     try {
         Invoke-WebRequest -Uri $url -OutFile $outFile -UserAgent $script:UA -UseBasicParsing -TimeoutSec $timeoutSec -ErrorAction Stop
         if ((Test-Path -LiteralPath $outFile) -and (Get-Item -LiteralPath $outFile).Length -gt 0) { return $true }
     } catch {}
     try {
-        $wc = New-Object System.Net.WebClient
+        $wc = (New-Object System.Net.WebClient -Property @{ Proxy = [System.Net.WebRequest]::DefaultWebProxy })
         $wc.Headers.Add('User-Agent', $script:UA)
         $wc.DownloadFile($url, $outFile)
         if ((Test-Path -LiteralPath $outFile) -and (Get-Item -LiteralPath $outFile).Length -gt 0) { return $true }
@@ -986,30 +1074,79 @@ function Save-GBFile([string]$url, [string]$outFile, [int]$timeoutSec = 15) {
     try {
         $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
         if (-not (Test-Path -LiteralPath $curl)) { $curl = 'curl.exe' }
-        $null = Start-Process -FilePath $curl -ArgumentList '-s', '-L', '--max-time', ('' + $timeoutSec), '-A', $script:UA, '-o', ('"{0}"' -f $outFile), ('"{0}"' -f $url) -Wait -WindowStyle Hidden -ErrorAction Stop
+        $null = Start-Process -FilePath $curl -ArgumentList '-s', '-L', '--noproxy', '*', '--max-time', ('' + $timeoutSec), '-A', $script:UA, '-o', ('"{0}"' -f $outFile), ('"{0}"' -f $url) -Wait -WindowStyle Hidden -ErrorAction Stop
         if ((Test-Path -LiteralPath $outFile) -and (Get-Item -LiteralPath $outFile).Length -gt 0) { return $true }
     } catch {}
     return $false
 }
 
-function Get-GBProfile([int]$id) {
+function Get-GBProfilePrimary([int]$id) {
     $u = ('https://gamebanana.com/apiv11/Mod/{0}/ProfilePage' -f $id)
-    try { return Invoke-RestMethod -Uri $u -UserAgent $script:UA -TimeoutSec 15 -ErrorAction Stop } catch {}
+    return Invoke-RestMethod -Uri $u -UserAgent $script:UA -TimeoutSec 10 -ErrorAction Stop
+}
+
+function Invoke-GBCoreData([string]$Url) {
+    Set-ZzzPreferredNetwork
+    try { return Invoke-RestMethod -Uri $Url -UserAgent $script:UA -TimeoutSec 10 -ErrorAction Stop } catch {}
     try {
-        $wc = New-Object System.Net.WebClient
-        $wc.Headers.Add('User-Agent', $script:UA)
-        return ($wc.DownloadString($u) | ConvertFrom-Json)
-    } catch {}
-    $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
-    if (-not (Test-Path -LiteralPath $curl)) { $curl = 'curl.exe' }
-    $tmp = Join-Path $env:TEMP ('gbcurl_' + [guid]::NewGuid().ToString('N') + '.json')
-    $null = Start-Process -FilePath $curl -ArgumentList '-s', '-L', '--max-time', '15', '-A', $script:UA, '-o', ('"{0}"' -f $tmp), ('"{0}"' -f $u) -Wait -WindowStyle Hidden -ErrorAction SilentlyContinue
-    if ((Test-Path -LiteralPath $tmp) -and (Get-Item -LiteralPath $tmp).Length -gt 0) {
-        $j = [IO.File]::ReadAllText($tmp)
-        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
-        if ($j) { return ($j | ConvertFrom-Json) }
+        Set-ZzzDirectNetwork
+        return Invoke-RestMethod -Uri $Url -UserAgent $script:UA -TimeoutSec 10 -ErrorAction Stop
+    } finally { Set-ZzzPreferredNetwork }
+}
+
+$script:GBCoreFields = 'name,description,text,creator,Owner().name,Category().name,RootCategory().name,catid,Game().name,Files().aFiles(),Preview().sSubFeedImageUrl(),Preview().sStructuredDataFullsizeUrl(),Url().sProfileUrl(),Nsfw().bIsNsfw(),likes,downloads,date,mdate,udate,is_obsolete,RootCategory().id'
+function Convert-GBCoreProfile([int]$Id, [object[]]$Record) {
+    $r = @($Record)
+    if ($r.Count -lt 20 -or -not [string]$r[0]) { throw ('官方备用 API 未返回 MOD #' + $Id) }
+    $files = @()
+    if ($r[9]) { $files = @($r[9].PSObject.Properties | ForEach-Object { $_.Value }) }
+    $imgs = @()
+    $img = [string]$r[10]
+    if ($img) {
+        $cut = $img.LastIndexOf('/')
+        if ($cut -gt 8) {
+            $imgs += [pscustomobject]@{
+                _sBaseUrl = $img.Substring(0, $cut); _sFile220 = $img.Substring($cut + 1)
+                _sFile530 = $img.Substring($cut + 1); _sFile = $img.Substring($cut + 1)
+            }
+        }
     }
-    throw '无法连接 GameBanana（PowerShell / WebClient / curl 均失败），请检查网络或代理设置'
+    $isZzz = ([string]$r[8] -eq 'Zenless Zone Zero')
+    return [pscustomobject]@{
+        _idRow = $Id; _sName = [string]$r[0]; _sDescription = [string]$r[1]; _sText = [string]$r[2]
+        _aSubmitter = [pscustomobject]@{ _sName = [string]$r[4] }
+        _aCategory = [pscustomobject]@{ _sName = [string]$r[5] }
+        _aRootCategory = [pscustomobject]@{ _sName = [string]$r[6]; _idRow = $(if ($r.Count -gt 20 -and $r[20]) { [int]$r[20] } else { [int]$r[7] }) }
+        _aGame = [pscustomobject]@{ _sName = [string]$r[8]; _idRow = $(if ($isZzz) { 19567 } else { 0 }) }
+        _aFiles = $files; _aPreviewMedia = [pscustomobject]@{ _aImages = $imgs }; _sImageUrl = $img
+        _sProfileUrl = [string]$r[12]; _bIsNsfw = [bool]$r[13]
+        _nLikeCount = [int]$r[14]; _nDownloadCount = [int]$r[15]
+        _tsDateAdded = [long]$r[16]; _sDateAdded = (Format-UnixDate $r[16])
+        _bIsObsolete = ([string]$r[19] -eq 'true')
+    }
+}
+
+function Get-GBCoreProfile([int]$Id) {
+    $u = 'https://api.gamebanana.com/Core/Item/Data?itemtype=Mod&itemid=' + $Id + '&fields=' + $script:GBCoreFields
+    $raw = @(Invoke-GBCoreData $u)
+    $r = $(if ($raw.Count -eq 1 -and $raw[0] -is [Array]) { @($raw[0]) } else { $raw })
+    return Convert-GBCoreProfile $Id $r
+}
+
+function Get-GBProfile([int]$id) {
+    Set-ZzzPreferredNetwork
+    try {
+        $p = Get-GBProfilePrimary $id
+        if ($p -and $p._sName) { $script:LastGBRoute = $(if (Test-ZzzSystemProxy) { 'proxy' } else { 'direct' }); return $p }
+    } catch {}
+    try {
+        Set-ZzzDirectNetwork
+        $p = Get-GBProfilePrimary $id
+        if ($p -and $p._sName) { $script:LastGBRoute = 'direct'; return $p }
+    } catch {} finally { Set-ZzzPreferredNetwork }
+    $p = Get-GBCoreProfile $id
+    if ($p -and $p._sName) { $script:LastGBRoute = 'official-api'; return $p }
+    throw ('没读到 MOD 信息（#' + $id + '）')
 }
 
 function Get-GBProfileFast([int]$id) {
@@ -1097,18 +1234,56 @@ function Get-GBFeed([int]$page, [string]$sort, [string]$search) {
     return Invoke-RestMethod -Uri ('https://gamebanana.com/apiv11/Game/{0}/Subfeed?{1}' -f $script:GBGameId, $qs) -UserAgent $script:UA -TimeoutSec 40 -ErrorAction Stop
 }
 
-function Get-GBImageUrl($record) {
-    $imgs = @($record._aPreviewMedia._aImages)
-    if ($imgs.Count -eq 0) { return $null }
-    $i = $imgs[0]
-    $base = [string]$i._sBaseUrl
-    if ($base -eq '') { return $null }
-    $file = ''
-    if ($i._sFile530) { $file = [string]$i._sFile530 }
-    if ($file -eq '') { $file = [string]$i._sFile }
-    if ($file -eq '') { return $null }
-    return ($base + '/' + $file)
+function Join-GBImageUrl([string]$base, [string]$file) {
+    if (-not $file) { return '' }
+    if ($file -match '^https?://') { return $file }
+    if (-not $base) { return '' }
+    return ($base.TrimEnd('/') + '/' + $file.TrimStart('/'))
 }
+
+function Get-GBImageUrl($record) {
+    # 列表卡片只需要小图：优先 220，降低首屏和翻页时的图片下载量；详情页仍用 530。
+    foreach ($i in @($record._aPreviewMedia._aImages)) {
+        if (-not $i) { continue }
+        foreach ($key in @('_sFile220', '_sFile530', '_sFile', '_sFile100')) {
+            $file = [string]$i.$key
+            if ($file) {
+                $u = Join-GBImageUrl ([string]$i._sBaseUrl) $file
+                if ($u) { return $u }
+            }
+        }
+    }
+    # 没有预览图的 MOD 用分区/游戏图标兜底，避免卡片整块空白。
+    foreach ($obj in @($record._aRootCategory, $record._aCategory, $record._aGame)) {
+        if ($obj -and $obj._sIconUrl) { return [string]$obj._sIconUrl }
+    }
+    foreach ($key in @('_sImageUrl', '_sThumbUrl', '_sIconUrl')) {
+        $u = [string]$record.$key
+        if ($u) { return $u }
+    }
+    return ''
+}
+
+function Get-GBImageList($record, [int]$max = 6) {
+    $list = New-Object System.Collections.ArrayList
+    foreach ($i in @($record._aPreviewMedia._aImages)) {
+        if (-not $i) { continue }
+        $u = ''
+        foreach ($key in @('_sFile530', '_sFile220', '_sFile', '_sFile100')) {
+            $file = [string]$i.$key
+            if ($file) { $u = Join-GBImageUrl ([string]$i._sBaseUrl) $file; if ($u) { break } }
+        }
+        if ($u -and -not $list.Contains($u)) { $null = $list.Add($u) }
+        if ($list.Count -ge $max) { break }
+    }
+    if ($list.Count -eq 0) {
+        foreach ($obj in @($record._aRootCategory, $record._aCategory, $record._aGame)) {
+            if ($obj -and $obj._sIconUrl) { $null = $list.Add([string]$obj._sIconUrl); break }
+        }
+    }
+    return @($list)
+}
+
 
 function Format-UnixDate($ts) {
     try { return [DateTimeOffset]::FromUnixTimeSeconds([double]$ts).LocalDateTime.ToString('yyyy-MM-dd') } catch { return '' }
@@ -1193,7 +1368,7 @@ function Get-RootCatIconPath([string]$name, [string]$url) {
     if ((Test-Path -LiteralPath $p) -and (Get-Item -LiteralPath $p).Length -gt 0) { return $p }
     try {
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls11
-        $wc = New-Object System.Net.WebClient
+        $wc = (New-Object System.Net.WebClient -Property @{ Proxy = [System.Net.WebRequest]::DefaultWebProxy })
         $wc.Headers.Add('User-Agent', $script:UA)
         $bytes = $wc.DownloadData($url)
         if ($bytes -and $bytes.Length -gt 0) {
@@ -1372,7 +1547,7 @@ function Start-CharIconFetch {
                 try { if ((Test-Path -LiteralPath $out) -and (Get-Item -LiteralPath $out).Length -gt 0) { continue } } catch {}
                 try {
                     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls11
-                    $wc = New-Object System.Net.WebClient
+                    $wc = (New-Object System.Net.WebClient -Property @{ Proxy = [System.Net.WebRequest]::DefaultWebProxy })
                     $wc.Headers.Add('User-Agent', $ua)
                     $wc.DownloadFile([string]$map[$k], $out)
                 } catch {}
@@ -1402,7 +1577,7 @@ function Load-RootCategories {
             $u = 'https://gamebanana.com/apiv11/Game/19567/ProfilePage'
             try { return Invoke-RestMethod -Uri $u -UserAgent $ua -TimeoutSec 12 -ErrorAction Stop } catch {}
             try {
-                $wc = New-Object System.Net.WebClient
+                $wc = (New-Object System.Net.WebClient -Property @{ Proxy = [System.Net.WebRequest]::DefaultWebProxy })
                 $wc.Headers.Add('User-Agent', $ua)
                 return ($wc.DownloadString($u) | ConvertFrom-Json)
             } catch {}
@@ -1844,6 +2019,105 @@ function Format-Count($n) {
 # ---------------------------- 排行榜（下载量 / 点赞） ----------------------------
 # GameBanana 的 Subfeed 接口只支持 default / new 两种排序，下载量也不在列表里。
 # 所以排行榜 = 抓若干页候选 → 批量补下载量 → 本地按指标排序。
+function Test-ZhTextIsChinese([string]$Text) {
+    if ([string]::IsNullOrWhiteSpace($Text)) { return $true }
+    $cjk = [regex]::Matches($Text, '[\u4e00-\u9fff]').Count
+    return ($cjk -gt [Math]::Max(3, [int]($Text.Length * 0.3)))
+}
+
+function ConvertTo-ZhChunk([string]$Text) {
+    $u = 'https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-CN&dt=t&q=' + [uri]::EscapeDataString($Text)
+    $r = Invoke-RestMethod -Uri $u -UserAgent $script:UA -TimeoutSec 15 -ErrorAction Stop
+    $sb = New-Object System.Text.StringBuilder
+    foreach ($seg in @($r[0])) {
+        if ($seg -and $seg.Count -ge 1 -and $seg[0]) { [void]$sb.Append([string]$seg[0]) }
+    }
+    return $sb.ToString()
+}
+
+function ConvertTo-ZhText([string]$Text) {
+    if ([string]::IsNullOrWhiteSpace($Text)) { return '' }
+    if (Test-ZhTextIsChinese $Text) { return $Text }
+    $paras = @($Text -split "`r?`n")
+    $out = New-Object System.Collections.ArrayList
+    foreach ($p in $paras) {
+        if ($p -eq '') { $null = $out.Add(''); continue }
+        $start = 0
+        while ($start -lt $p.Length) {
+            $n = [Math]::Min(900, $p.Length - $start)
+            $chunk = $p.Substring($start, $n)
+            try { $null = $out.Add((ConvertTo-ZhChunk $chunk)) } catch { $null = $out.Add($chunk) }
+            $start += $n
+        }
+    }
+    return ($out -join "`n")
+}
+
+function Translate-GBTextBatch([string[]]$Texts, [int]$MaxSeconds = 30) {
+    if (-not $script:ZhCache) { $script:ZhCache = @{} }
+    $need = @($Texts | Where-Object { $_ } | Select-Object -Unique | Where-Object { -not $script:ZhCache.ContainsKey($_) })
+    if ($need.Count -eq 0) {
+        return @($Texts | ForEach-Object { if ($_ -and $script:ZhCache.ContainsKey($_)) { $script:ZhCache[$_] } else { $_ } })
+    }
+    $workers = [Math]::Min(4, $need.Count)
+    $chunks = @{}
+    for ($i = 0; $i -lt $need.Count; $i++) {
+        $k = $i % $workers
+        if (-not $chunks.ContainsKey($k)) { $chunks[$k] = New-Object System.Collections.ArrayList }
+        $null = $chunks[$k].Add($need[$i])
+    }
+    $jobs = @()
+    foreach ($k in @($chunks.Keys)) {
+        $ps = [powershell]::Create()
+        $null = $ps.AddScript({
+            param($texts, $ua)
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+            function Test-Cn([string]$t) {
+                if ([string]::IsNullOrWhiteSpace($t)) { return $true }
+                $c = [regex]::Matches($t, '[\u4e00-\u9fff]').Count
+                return ($c -gt [Math]::Max(3, [int]($t.Length * 0.3)))
+            }
+            function One([string]$t) {
+                if ([string]::IsNullOrWhiteSpace($t) -or (Test-Cn $t)) { return $t }
+                $u = 'https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-CN&dt=t&q=' + [uri]::EscapeDataString($t)
+                $r = Invoke-RestMethod -Uri $u -UserAgent $ua -TimeoutSec 15 -ErrorAction Stop
+                $sb = New-Object System.Text.StringBuilder
+                foreach ($seg in @($r[0])) {
+                    if ($seg -and $seg.Count -ge 1 -and $seg[0]) { [void]$sb.Append([string]$seg[0]) }
+                }
+                return $sb.ToString()
+            }
+            $res = @{}
+            foreach ($t in $texts) {
+                try { $res[[string]$t] = (One $t) } catch { $res[[string]$t] = $t }
+            }
+            return $res
+        }).AddParameters(@{ texts = @($chunks[$k]); ua = $script:UA })
+        $jobs += @{ ps = $ps; h = $ps.BeginInvoke() }
+    }
+    $t0 = Get-Date
+    while ($true) {
+        $allDone = $true
+        foreach ($j in $jobs) { if (-not $j.h.IsCompleted) { $allDone = $false; break } }
+        if ($allDone) { break }
+        if (((Get-Date) - $t0).TotalSeconds -gt $MaxSeconds) { break }
+        try { [System.Windows.Forms.Application]::DoEvents() } catch {}
+        Start-Sleep -Milliseconds 60
+    }
+    foreach ($j in $jobs) {
+        try {
+            $out = $j.ps.EndInvoke($j.h)
+            foreach ($o in @($out)) {
+                if ($o -is [hashtable]) {
+                    foreach ($kk in @($o.Keys)) { $script:ZhCache[[string]$kk] = $o[$kk] }
+                }
+            }
+        } catch { Write-Log ('汉化失败: ' + $_.Exception.Message) }
+        try { $j.ps.Dispose() } catch {}
+    }
+    return @($Texts | ForEach-Object { if ($_ -and $script:ZhCache.ContainsKey($_)) { $script:ZhCache[$_] } else { $_ } })
+}
+
 function Get-GBStatsBatch([string[]]$ids, [int]$maxSeconds = 30) {
     if (-not $script:StatCache) { $script:StatCache = @{} }
     $need = @($ids | Where-Object { $_ } | Select-Object -Unique | Where-Object { -not $script:StatCache.ContainsKey($_) })
@@ -1878,7 +2152,7 @@ function Get-GBStatsBatch([string[]]$ids, [int]$maxSeconds = 30) {
         foreach ($j in $jobs) { if (-not $j.h.IsCompleted) { $allDone = $false; break } }
         if ($allDone) { break }
         if (((Get-Date) - $t0).TotalSeconds -gt $maxSeconds) { break }
-        [System.Windows.Forms.Application]::DoEvents()
+        try { [System.Windows.Forms.Application]::DoEvents() } catch {}
         Start-Sleep -Milliseconds 60
     }
     foreach ($j in $jobs) {
@@ -1929,7 +2203,7 @@ function Get-GBFeedBatch([int[]]$pages, [string]$sortKey, [string]$searchText, [
                 try { $out[[int]$pg] = Invoke-RestMethod -Uri $u -UserAgent $ua -TimeoutSec 14 -ErrorAction Stop }
                 catch {
                     try {
-                        $wc = New-Object System.Net.WebClient
+                        $wc = (New-Object System.Net.WebClient -Property @{ Proxy = [System.Net.WebRequest]::DefaultWebProxy })
                         $wc.Headers.Add('User-Agent', $ua)
                         $out[[int]$pg] = ($wc.DownloadString($u) | ConvertFrom-Json)
                     } catch { $out[[int]$pg] = $null }
@@ -1971,7 +2245,7 @@ function Get-GBFeedPumped([int]$page, [string]$sortKey, [string]$searchText, [in
         $u = 'https://gamebanana.com/apiv11/Game/19567/Subfeed?' + $qs
         try { return Invoke-RestMethod -Uri $u -UserAgent $ua -TimeoutSec 15 -ErrorAction Stop } catch {}
         try {
-            $wc = New-Object System.Net.WebClient
+            $wc = (New-Object System.Net.WebClient -Property @{ Proxy = [System.Net.WebRequest]::DefaultWebProxy })
             $wc.Headers.Add('User-Agent', $ua)
             return ($wc.DownloadString($u) | ConvertFrom-Json)
         } catch {}
@@ -1979,7 +2253,7 @@ function Get-GBFeedPumped([int]$page, [string]$sortKey, [string]$searchText, [in
         if (-not (Test-Path -LiteralPath $curl)) { $curl = 'curl.exe' }
         $tmp = Join-Path (Get-WorkTempDir) ('gbcurl_' + [guid]::NewGuid().ToString('N') + '.json')
         try {
-            $null = Start-Process -FilePath $curl -ArgumentList '-s', '-L', '--max-time', '15', '-A', $ua, '-o', ('"{0}"' -f $tmp), ('"{0}"' -f $u) -Wait -WindowStyle Hidden -ErrorAction Stop
+            $null = Start-Process -FilePath $curl -ArgumentList '-s', '-L', '--noproxy', '*', '--max-time', '15', '-A', $ua, '-o', ('"{0}"' -f $tmp), ('"{0}"' -f $u) -Wait -WindowStyle Hidden -ErrorAction Stop
             if ((Test-Path -LiteralPath $tmp) -and (Get-Item -LiteralPath $tmp).Length -gt 0) {
                 $j = [IO.File]::ReadAllText($tmp)
                 Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
@@ -1990,15 +2264,20 @@ function Get-GBFeedPumped([int]$page, [string]$sortKey, [string]$searchText, [in
     } @{ page = $page; sortKey = $sortKey; searchText = $searchText; ua = $script:UA } $timeoutSec
 }
 
-# 按"根分区（Category）"取模组列表：Subfeed 不支持按分区过滤，Mod/Index 支持，且能一次 50 条
-function Get-GBIndexPumped([int]$page, [int]$catId, [int]$perPage = 50) {
+# 按"根分区（Category）"或整个游戏取列表：Mod/Index 支持分区、官方 Generic 排序
+function Get-GBIndexPumped([int]$page, [int]$catId, [int]$perPage = 50, [string]$sortAlias = '', [int]$gameId = 0, [string]$contentRating = '') {
     return Invoke-GBWithPump {
-        param($page, $catId, $perPage, $ua)
+        param($page, $catId, $perPage, $sortAlias, $gameId, $contentRating, $ua)
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls11
-        $u = ('https://gamebanana.com/apiv11/Mod/Index?_nPage={0}&_nPerpage={1}&_aFilters%5BGeneric_Category%5D={2}' -f $page, $perPage, $catId)
+        $qs = '_nPage={0}&_nPerpage={1}' -f $page, $perPage
+        if ($sortAlias) { $qs += '&_sSort=' + $sortAlias }
+        if ($catId -gt 0) { $qs += '&_aFilters%5BGeneric_Category%5D=' + $catId }
+        if ($gameId -gt 0) { $qs += '&_aFilters%5BGeneric_Game%5D=' + $gameId }
+        if ($contentRating) { $qs += '&_aFilters%5BGeneric_ContentRatings%5D=' + [uri]::EscapeDataString($contentRating) }
+        $u = 'https://gamebanana.com/apiv11/Mod/Index?' + $qs
         try { return Invoke-RestMethod -Uri $u -UserAgent $ua -TimeoutSec 15 -ErrorAction Stop } catch {}
         try {
-            $wc = New-Object System.Net.WebClient
+            $wc = (New-Object System.Net.WebClient -Property @{ Proxy = [System.Net.WebRequest]::DefaultWebProxy })
             $wc.Headers.Add('User-Agent', $ua)
             return ($wc.DownloadString($u) | ConvertFrom-Json)
         } catch {}
@@ -2006,7 +2285,7 @@ function Get-GBIndexPumped([int]$page, [int]$catId, [int]$perPage = 50) {
         if (-not (Test-Path -LiteralPath $curl)) { $curl = 'curl.exe' }
         $tmp = Join-Path (Get-WorkTempDir) ('gbcurl_' + [guid]::NewGuid().ToString('N') + '.json')
         try {
-            $null = Start-Process -FilePath $curl -ArgumentList '-s', '-L', '--max-time', '15', '-A', $ua, '-o', ('"{0}"' -f $tmp), ('"{0}"' -f $u) -Wait -WindowStyle Hidden -ErrorAction Stop
+            $null = Start-Process -FilePath $curl -ArgumentList '-s', '-L', '--noproxy', '*', '--max-time', '15', '-A', $ua, '-o', ('"{0}"' -f $tmp), ('"{0}"' -f $u) -Wait -WindowStyle Hidden -ErrorAction Stop
             if ((Test-Path -LiteralPath $tmp) -and (Get-Item -LiteralPath $tmp).Length -gt 0) {
                 $j = [IO.File]::ReadAllText($tmp)
                 Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
@@ -2014,7 +2293,7 @@ function Get-GBIndexPumped([int]$page, [int]$catId, [int]$perPage = 50) {
             }
         } catch {}
         throw '网络请求全部失败'
-    } @{ page = $page; catId = $catId; perPage = $perPage; ua = $script:UA } 40
+    } @{ page = $page; catId = $catId; perPage = $perPage; sortAlias = $sortAlias; gameId = $gameId; contentRating = $contentRating; ua = $script:UA } 40
 }
 
 function Load-RankBrowse([string]$sort, [string]$search, [bool]$reset) {    if (-not $script:StatCache) { $script:StatCache = @{} }
@@ -2285,7 +2564,7 @@ function Enrich-CatalogIcons {
                 try { $p = Invoke-RestMethod -Uri $pu -UserAgent $ua -TimeoutSec 12 -ErrorAction Stop } catch {}
                 if (-not $p) {
                     try {
-                        $wc = New-Object System.Net.WebClient
+                        $wc = (New-Object System.Net.WebClient -Property @{ Proxy = [System.Net.WebRequest]::DefaultWebProxy })
                         $wc.Headers.Add('User-Agent', $ua)
                         $p = ($wc.DownloadString($pu) | ConvertFrom-Json)
                     } catch {}
@@ -2298,7 +2577,7 @@ function Enrich-CatalogIcons {
                     try { Invoke-WebRequest -Uri $url -OutFile $outAbs -UserAgent $ua -UseBasicParsing -TimeoutSec 20 -ErrorAction Stop; $got = $true } catch {}
                     if (-not $got) {
                         try {
-                            $wc2 = New-Object System.Net.WebClient
+                            $wc2 = (New-Object System.Net.WebClient -Property @{ Proxy = [System.Net.WebRequest]::DefaultWebProxy })
                             $wc2.Headers.Add('User-Agent', $ua)
                             $wc2.DownloadFile($url, $outAbs)
                             $got = $true
@@ -2427,12 +2706,7 @@ function Get-ScanSignature($dirs) {
     return $sig
 }
 
-function Get-AllModNotes($dirs) {
-    $scan = @{}
-    foreach ($d in $dirs) {
-        $scan[$d.Name] = Get-ModScanInfo $d
-        [System.Windows.Forms.Application]::DoEvents()
-    }
+function New-NotesMapFromScan($scan) {
     $notes = @{}
     foreach ($name in $scan.Keys) {
         $s = $scan[$name]
@@ -2463,6 +2737,16 @@ function Get-AllModNotes($dirs) {
             $notes[$m] = ('与 ' + (($others | Select-Object -First 3) -join '、') + ' 资源重叠')
         }
     }
+    return $notes
+}
+
+function Get-AllModNotes($dirs) {
+    $scan = @{}
+    foreach ($d in $dirs) {
+        $scan[$d.Name] = Get-ModScanInfo $d
+        [System.Windows.Forms.Application]::DoEvents()
+    }
+    $notes = New-NotesMapFromScan $scan
     try { Save-ScanCacheDisk } catch {}
     return $notes
 }
@@ -2584,7 +2868,51 @@ function New-ProgressForm([string]$text) {
     return $f
 }
 
-function Download-GBFile([string]$url, [string]$outFile, [string]$referer, $dlForm) {
+function Get-DownloadMirrors([string]$Url, [string]$Referer = '', [string]$FileName = '') {
+    # 无代理下载线路：GitHub 走公共加速镜像；GameBanana 走官方 CDN 多文件节点。
+    # 只返回候选地址，实际是否可用由下载函数逐个尝试。
+    if ([string]::IsNullOrWhiteSpace($Url)) { return @() }
+    if (-not $script:MirrorCache) { $script:MirrorCache = @{} }
+    if ($script:MirrorCache.ContainsKey($Url)) { return @($script:MirrorCache[$Url]) }
+
+    $list = New-Object System.Collections.ArrayList
+    $add = {
+        param($u)
+        if ($u -and -not $list.Contains([string]$u)) { [void]$list.Add([string]$u) }
+    }
+
+    if ($Url -match '^https://github\.com/') {
+        & $add ('https://ghfast.top/' + $Url)
+        & $add ('https://gh-proxy.com/' + $Url)
+        & $add ('https://ghproxy.net/' + $Url)
+        & $add $Url
+    } else {
+        & $add $Url
+        if ($Url -match '^https://gamebanana\.com/dl/') {
+            # GameBanana 的真实文件在 filecache CDN 上；优先直连 CDN，再回退下载跳转页。
+            try {
+                $headHeaders = @{}
+                if ($Referer) { $headHeaders['Referer'] = $Referer }
+                $r = Invoke-WebRequest -Uri $Url -Method Head -MaximumRedirection 10 -UserAgent $script:UA `
+                    -Headers $headHeaders -TimeoutSec 12 -UseBasicParsing -ErrorAction Stop
+                $final = [string]$r.BaseResponse.RequestMessage.RequestUri
+                if ($final -and $final -ne $Url) {
+                    [void]$list.Insert(0, $final)
+                }
+            } catch {}
+            if ($FileName) {
+                $cdn = 'https://files.gamebanana.com/mods/' + [uri]::EscapeDataString($FileName)
+                $at = $(if ($list.Count -gt 1) { 1 } else { 0 })
+                if (-not $list.Contains($cdn)) { [void]$list.Insert($at, $cdn) }
+            }
+        }
+    }
+
+    $script:MirrorCache[$Url] = @($list)
+    return @($list)
+}
+
+function Download-GBFileSingle([string]$url, [string]$outFile, [string]$referer, $dlForm) {
     $script:DownloadCancelled = $false
     $ps = [powershell]::Create()
     $null = $ps.AddScript({
@@ -2596,7 +2924,7 @@ function Download-GBFile([string]$url, [string]$outFile, [string]$referer, $dlFo
             if ((Get-Item -LiteralPath $o -ErrorAction SilentlyContinue).Length -gt 0) { return }
         } catch { $e1 = $_.Exception.Message }
         try {
-            $wc = New-Object System.Net.WebClient
+            $wc = (New-Object System.Net.WebClient -Property @{ Proxy = [System.Net.WebRequest]::DefaultWebProxy })
             $wc.Headers.Add('User-Agent', $ua)
             $wc.Headers.Add('Referer', $ref)
             $wc.DownloadFile($u, $o)
@@ -2604,7 +2932,7 @@ function Download-GBFile([string]$url, [string]$outFile, [string]$referer, $dlFo
         } catch { $e2 = $_.Exception.Message }
         $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
         if (-not (Test-Path -LiteralPath $curl)) { $curl = 'curl.exe' }
-        $null = Start-Process -FilePath $curl -ArgumentList '-s', '-L', '--max-time', '1800', '-A', $ua, '-e', $ref, '-o', ('"{0}"' -f $o), ('"{0}"' -f $u) -Wait -WindowStyle Hidden -ErrorAction SilentlyContinue
+        $null = Start-Process -FilePath $curl -ArgumentList '-s', '-L', '--noproxy', '*', '--max-time', '1800', '-A', $ua, '-e', $ref, '-o', ('"{0}"' -f $o), ('"{0}"' -f $u) -Wait -WindowStyle Hidden -ErrorAction SilentlyContinue
         if ((Get-Item -LiteralPath $o -ErrorAction SilentlyContinue).Length -gt 0) { return }
         throw ('下载失败 | PowerShell: ' + $e1 + ' | WebClient: ' + $e2 + ' | curl: 无输出')
     }).AddParameters(@{ u = $url; o = $outFile; ua = $script:UA; ref = $referer })
@@ -2627,6 +2955,39 @@ function Download-GBFile([string]$url, [string]$outFile, [string]$referer, $dlFo
     }
     try { $ps.EndInvoke($h) } catch { $ps.Dispose(); throw }
     $ps.Dispose()
+}
+
+function Download-GBFile([string]$url, [string]$outFile, [string]$referer, $dlForm, [string]$fileName = '') {
+    # 代理优先，代理失败再直连；每条线路内部按实际 CDN / dl 跳转顺序尝试。
+    $lastError = '未知错误'
+    Set-ZzzPreferredNetwork
+    $candidates = @(Get-DownloadMirrors $url $referer $fileName)
+    foreach ($u in $candidates) {
+        try {
+            Download-GBFileSingle $u $outFile $referer $dlForm
+            $script:LastGBRoute = $(if (Test-ZzzSystemProxy) { 'proxy' } else { 'direct' })
+            return
+        } catch {
+            $lastError = $_.Exception.Message
+            if ($lastError -like '*已取消*') { throw }
+        }
+    }
+    if (Test-ZzzSystemProxy) {
+        try {
+            Set-ZzzDirectNetwork
+            foreach ($u in $candidates) {
+                try {
+                    Download-GBFileSingle $u $outFile $referer $dlForm
+                    $script:LastGBRoute = $(if ($u -match '^https://files\.gamebanana\.com/') { 'official-cdn' } else { 'direct' })
+                    return
+                } catch {
+                    $lastError = $_.Exception.Message
+                    if ($lastError -like '*已取消*') { throw }
+                }
+            }
+        } finally { Set-ZzzPreferredNetwork }
+    }
+    throw ('代理、宽带直连及官方 CDN 均失败（已尝试 ' + $candidates.Count + ' 条）：' + $lastError)
 }
 
 function Select-GBFile($files) {
@@ -2728,7 +3089,7 @@ function Install-FromGameBanana([string]$inputText, [switch]$Auto) {
     [System.Windows.Forms.Application]::DoEvents()
     $dlErr = $null
     try {
-        Download-GBFile ([string]$file._sDownloadUrl) $tmp ([string]$p._sProfileUrl) $dlForm
+        Download-GBFile ([string]$file._sDownloadUrl) $tmp ([string]$p._sProfileUrl) $dlForm ([string]$file._sFile)
     } catch { $dlErr = $_ } finally { $dlForm.Close() }
 
     if ($dlErr) {
@@ -2739,6 +3100,14 @@ function Install-FromGameBanana([string]$inputText, [switch]$Auto) {
             Start-Process ([string]$file._sDownloadUrl)
         }
         return
+    }
+
+    if ($file._sMd5Checksum) {
+        $actualMd5 = (Get-FileHash -LiteralPath $tmp -Algorithm MD5).Hash.ToLowerInvariant()
+        if ($actualMd5 -ne ([string]$file._sMd5Checksum).ToLowerInvariant()) {
+            Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+            throw '下载文件 MD5 与 GameBanana 官方记录不一致，已拒绝安装'
+        }
     }
 
     if (Test-IsHtmlFile $tmp) {
@@ -2969,45 +3338,63 @@ function Update-List([switch]$NoNotes, [switch]$Force) {
         if ($NoNotes) {
             # 首屏不等冲突扫描（十几万文件要 1~2 秒），先出列表，稍后由定时器补算
             $script:NotesPending = $true
-        } elseif ($sig -ne $script:LastScanSig -or $null -eq $script:ConflictMap) {
-            $script:ConflictMap = Get-ModNotesCached $dirs $sig
-            $script:LastScanSig = $sig
+        } elseif ($script:LastScanSig -eq $sig -and $null -ne $script:ConflictMap) {
             $script:NotesPending = $false
+        } else {
+            # 只读磁盘缓存；读不到就挂起，交给分片扫描，绝不在主线程“一把梭”
+            $c = Read-NotesCache $sig
+            if ($null -ne $c) {
+                $script:ConflictMap = $c
+                $script:LastScanSig = $sig
+                $script:NotesPending = $false
+            } else {
+                $script:NotesPending = $true
+            }
         }
         $msNotes = $swp.ElapsedMilliseconds - $msDirs - $msSig
         $swItems = [Diagnostics.Stopwatch]::StartNew()
-        foreach ($d in $dirs) {
-            $on = Get-ModEnabled $d
+        # 缩略图改成“先占位、后台补”：列表立刻出来，封面在 1 秒内自己长上去，
+        # 不再为了 17 张 44px 图把首屏卡住 140ms
+        $script:ThumbEpoch = [int]$script:ThumbEpoch + 1
+        $script:ThumbQueue = New-Object System.Collections.ArrayList
+        $n = $dirs.Count
+        $names = New-Object 'string[]' $n
+        $authors = New-Object 'string[]' $n
+        $sources = New-Object 'string[]' $n
+        $stat = New-Object 'string[]' $n
+        $notes = New-Object 'string[]' $n
+        $checks = New-Object 'bool[]' $n
+        $dirObjs = New-Object 'object[]' $n
+        $metas = New-Object 'object[]' $n
+        $bases = New-Object 'string[]' $n
+        $cm = $script:ConflictMap
+        for ($i = 0; $i -lt $n; $i++) {
+            $d = $dirs[$i]
+            $on = [bool](Get-ModEnabled $d)
             $meta = Resolve-ModMeta $d.Name
             $note = ''
-            if ($script:ConflictMap.ContainsKey($d.Name)) { $note = $script:ConflictMap[$d.Name] }
-            elseif ($script:ConflictMap.ContainsKey((Get-BaseName $d.Name))) { $note = $script:ConflictMap[(Get-BaseName $d.Name)] }
-            if (-not $note -and $meta.obsolete) { $note = '作者标记已失效' }
-            $display = if ($meta.name) { [string]$meta.name } else { $d.Name }
-            $swThumb = [Diagnostics.Stopwatch]::StartNew()
-            $thumb = Get-ModThumbnail $d $meta $on
-            $thumbMs += $swThumb.ElapsedMilliseconds
-            # 注意：PowerShell 调 ImageList.Images.Add(Image) 拿不到返回值（返回 null），
-            # 只能自己用 Count-1 推算索引，否则 item.ImageIndex 一直是 -1，缩略图列永远空白
-            $null = $imgList.Images.Add($thumb)
-            $idx = [int]$imgList.Images.Count - 1
-            $item = New-Object System.Windows.Forms.ListViewItem($display, $idx)
-            $item.SubItems.Add([string]$meta.author) | Out-Null
-            $item.SubItems.Add([string]$meta.source) | Out-Null
-            $statusText = if ($on) { '已启用' } else { '已禁用' }
-            $item.SubItems.Add($statusText) | Out-Null
-            $item.SubItems.Add($note) | Out-Null
-            $item.Tag = @{ Dir = $d; Meta = $meta; BaseName = (Get-BaseName $d.Name); Note = $note }
-            $lv.Items.Add($item) | Out-Null
-            $item.Checked = $on
-            if ($note) {
-                $item.ForeColor = [System.Drawing.Color]::FromArgb(255, 92, 92)
-                $item.ToolTipText = $note
-            } elseif (-not $on) {
-                $item.ForeColor = $script:C_DIM
+            if ($cm) {
+                if ($cm.ContainsKey($d.Name)) { $note = $cm[$d.Name] }
+                elseif ($cm.ContainsKey((Get-BaseName $d.Name))) { $note = $cm[(Get-BaseName $d.Name)] }
             }
+            if (-not $note -and $meta.obsolete) { $note = '作者标记已失效' }
+            $names[$i] = if ($meta.name) { [string]$meta.name } else { $d.Name }
+            $authors[$i] = [string]$meta.author
+            $sources[$i] = [string]$meta.source
+            $stat[$i] = if ($on) { '已启用' } else { '已禁用' }
+            $notes[$i] = $note
+            $checks[$i] = $on
+            $dirObjs[$i] = $d
+            $metas[$i] = $meta
+            $bases[$i] = Get-BaseName $d.Name
         }
+        # 建行搬到 C#：17 行从 250ms 降到个位数；300 个 mod 也不再是三四秒
+        [ZzzListBuilder]::AddRows($lv, $names, $authors, $sources, $stat, $notes, $checks, $dirObjs, $metas, $bases, $script:C_DIM)
         $script:ImageList = $imgList
+        # 缩略图先空着，由后台队列逐张解码后填进来
+        for ($i = 0; $i -lt $n; $i++) {
+            $null = $script:ThumbQueue.Add(@{ Dir = $dirObjs[$i]; Meta = $metas[$i]; On = $checks[$i]; Item = $lv.Items[$i]; Epoch = [int]$script:ThumbEpoch })
+        }
         $script:InfoModItem = $null
         $script:PreviewBox.Image = $null
         Update-StatusCount
@@ -3030,6 +3417,10 @@ function Update-List([switch]$NoNotes, [switch]$Force) {
         try { $lv.Invalidate($true) } catch {}
         # 封面路径缓存攒够一轮再落盘一次，不在循环里写文件
         try { Save-IconPathCache } catch {}
+        # 列表已经上屏，剩下的缩略图交给定时器慢慢补
+        try { Start-ThumbTimer } catch {}
+        # 备注缓存没命中就先起分片扫描（不在主线程算；窗口还没显示时留给 Show-Panel）
+        if ($script:NotesPending -and $script:Form -and $script:Form.Visible) { try { Start-NotesTimer } catch {} }
     }
 }
 
@@ -3079,16 +3470,8 @@ function Get-ModNotesCached($dirs, [string]$sig) {
     return $m
 }
 
-function Refresh-NotesInPlace {
-    $swR = [Diagnostics.Stopwatch]::StartNew()
+function Apply-NotesToRows {
     $script:NotesChangedRows = 0
-    $dirs = @(Get-InstalledMods)
-    $sig = Get-ScanSignature $dirs
-    if ($sig -ne $script:LastScanSig -or $null -eq $script:ConflictMap) {
-        $script:ConflictMap = Get-ModNotesCached $dirs $sig
-        $script:LastScanSig = $sig
-    }
-    $lvH = [IntPtr]::Zero
     foreach ($item in $script:ListView.Items) {
         $d = $item.Tag.Dir
         $note = ''
@@ -3110,6 +3493,19 @@ function Refresh-NotesInPlace {
         }
     }
     Update-StatusCount
+}
+
+function Refresh-NotesInPlace {
+    $swR = [Diagnostics.Stopwatch]::StartNew()
+    $dirs = @(Get-InstalledMods)
+    $sig = Get-ScanSignature $dirs
+    # 后台分片扫描还没跑完时别在主线程再算一遍（那一下就是 7 秒的假死）
+    if ($script:NotesScanState -and $script:NotesScanState.Running) { return }
+    if ($sig -ne $script:LastScanSig -or $null -eq $script:ConflictMap) {
+        $script:ConflictMap = Get-ModNotesCached $dirs $sig
+        $script:LastScanSig = $sig
+    }
+    Apply-NotesToRows
     Write-Perf ('Refresh-Notes total=' + $swR.ElapsedMilliseconds + 'ms changedRows=' + [int]$script:NotesChangedRows)
 }
 
@@ -3185,27 +3581,99 @@ function Apply-DarkTitle {
     } catch {}
 }
 
+function Start-ThumbTimer {
+    # 缩略图后台补：每 50ms 只干 30ms，一次最多解两张，绝不跟滚动/点击抢主线程
+    if (-not $script:ThumbQueue -or $script:ThumbQueue.Count -eq 0) { return }
+    if ($script:ThumbTimer) { return }
+    try {
+        $script:ThumbTimer = New-Object System.Windows.Forms.Timer
+        $script:ThumbTimer.Interval = 50
+        $script:ThumbTimer.Add_Tick({
+            try {
+                $sw = [Diagnostics.Stopwatch]::StartNew()
+                $done = 0
+                while ($script:ThumbQueue.Count -gt 0 -and $sw.ElapsedMilliseconds -lt 30) {
+                    $q = $script:ThumbQueue[0]
+                    $script:ThumbQueue.RemoveAt(0)
+                    if ([int]$q.Epoch -ne [int]$script:ThumbEpoch) { continue }
+                    try {
+                        $t = Get-ModThumbnail $q.Dir $q.Meta $q.On
+                        if ($t -and $script:ImageList) {
+                            $null = $script:ImageList.Images.Add($t)
+                            $q.Item.ImageIndex = [int]$script:ImageList.Images.Count - 1
+                            try { $script:ListView.Invalidate($q.Item.Bounds) } catch {}
+                            $done++
+                        }
+                    } catch {}
+                }
+                if ($script:ThumbQueue.Count -eq 0) {
+                    try { $script:ThumbTimer.Stop(); $script:ThumbTimer = $null } catch {}
+                    Write-Perf ('缩略图异步补完 +' + $done + ' 张')
+                }
+            } catch {
+                try { $script:ThumbTimer.Stop(); $script:ThumbTimer = $null } catch {}
+                Write-Log ('缩略图后台补失败：' + $_.Exception.Message)
+            }
+        })
+        $script:ThumbTimer.Start()
+    } catch { Write-Log ('启动缩略图定时器失败：' + $_.Exception.Message) }
+}
+
 function Start-NotesTimer {
-    # 冲突备注后台补算：只在窗口已经显示、且确实还没算过时启动一次
+    # 冲突备注后台补算：只在窗口已经显示、且确实还没算过时启动一次。
+    # 冷启动原本是“一把梭”7 秒（Get-AllModNotes 递归扫十几万文件），现在改成 40ms 一帧、
+    # 每帧最多干 35ms、按 mod 目录切片，列表照样能点能滚，红色备注一格格补出来。
     if (-not $script:NotesPending) { return }
     if ($script:NotesTimer) { return }
     try {
-        $script:NotesTimer = New-Object System.Windows.Forms.Timer
-        $script:NotesTimer.Interval = 300
-        $script:NotesTimer.Add_Tick({
-            try { $script:NotesTimer.Stop() } catch {}
-            $swN = [Diagnostics.Stopwatch]::StartNew()
-            # 只有“第一次扫”且人正看着已安装页时才提示：缓存命中是几十毫秒，闪一下反而扰人
-            $needHint = $true
-            try {
-                if ($script:ConflictMap -and $script:ConflictMap.Count -gt 0) { $needHint = $false }
-                if (-not ($script:PageInstalled -and $script:PageInstalled.Visible)) { $needHint = $false }
-            } catch { $needHint = $false }
-            if ($needHint) { try { $script:StatusLabel.Text = '正在检测 mod 冲突…（列表可以照常操作）' } catch {} }
-            try { Refresh-NotesInPlace } catch { Write-Log ('补算备注失败：' + $_.Exception.Message) }
-            if ($needHint) { try { Update-StatusCount } catch {} }
-            Write-Perf ('NotesTimer(后台补算) total=' + $swN.ElapsedMilliseconds + 'ms')
+        $dirs = @(Get-InstalledMods)
+        $sig = Get-ScanSignature $dirs
+        # 缓存命中（文件签名没变）就一次算完，通常几十毫秒
+        $cached = Read-NotesCache $sig
+        if ($null -ne $cached) {
+            $script:ConflictMap = $cached
+            $script:LastScanSig = $sig
             $script:NotesPending = $false
+            try { Apply-NotesToRows } catch {}
+            Write-Perf ('Notes(缓存命中) total=' + $dirs.Count + '个mod，无需扫描')
+            return
+        }
+        $script:NotesScanState = @{
+            Dirs = $dirs; Index = 0; Scan = @{}; Sig = $sig; Running = $true
+            Sw = [Diagnostics.Stopwatch]::StartNew()
+        }
+        try { $script:StatusLabel.Text = ('正在检测 mod 冲突… 0/{0}（列表可以照常操作）' -f $dirs.Count) } catch {}
+        $script:NotesTimer = New-Object System.Windows.Forms.Timer
+        $script:NotesTimer.Interval = 60
+        $script:NotesTimer.Add_Tick({
+            $st = $script:NotesScanState
+            if (-not $st -or -not $st.Running) { try { $script:NotesTimer.Stop(); $script:NotesTimer = $null } catch {}; return }
+            try {
+                $budget = [Diagnostics.Stopwatch]::StartNew()
+                while ($st.Index -lt $st.Dirs.Count -and $budget.ElapsedMilliseconds -lt 25) {
+                    $d = $st.Dirs[$st.Index]
+                    $st.Scan[$d.Name] = Get-ModScanInfo $d
+                    $st.Index = [int]$st.Index + 1
+                }
+                if ($st.Index -ge $st.Dirs.Count) {
+                    $st.Running = $false
+                    try { $script:NotesTimer.Stop(); $script:NotesTimer = $null } catch {}
+                    $m = New-NotesMapFromScan $st.Scan
+                    try { Save-ScanCacheDisk } catch {}
+                    try { Save-NotesCache $st.Sig $m } catch {}
+                    $script:ConflictMap = $m
+                    $script:LastScanSig = $st.Sig
+                    Apply-NotesToRows
+                    $script:NotesPending = $false
+                    Write-Perf ('Notes分片扫描 total=' + $st.Sw.ElapsedMilliseconds + 'ms（每帧≤35ms）')
+                } else {
+                    try { $script:StatusLabel.Text = ('正在检测 mod 冲突… {0}/{1}（列表可以照常操作）' -f $st.Index, $st.Dirs.Count) } catch {}
+                }
+            } catch {
+                $st.Running = $false
+                try { $script:NotesTimer.Stop(); $script:NotesTimer = $null } catch {}
+                Write-Log ('分片扫描失败：' + $_.Exception.Message)
+            }
         })
         $script:NotesTimer.Start()
     } catch { Write-Log ('启动备注定时器失败：' + $_.Exception.Message) }
@@ -3485,6 +3953,491 @@ function Launch-Game {
         Start-GameWatch
     } catch { Show-InfoBox ('启动失败：' + $_.Exception.Message) '启动游戏' 'Error' }
 }
+
+function Get-GameInstallExe {
+    # 没有 XXMI 时也能启动游戏；优先当前电脑上的米哈游启动器游戏目录。
+    $cands = New-Object System.Collections.ArrayList
+    foreach ($root in @($env:SystemDrive, 'C:', 'D:', 'E:')) {
+        if (-not $root) { continue }
+        try {
+            if (-not (Test-Path -LiteralPath ($root.TrimEnd('\') + '\'))) { continue }
+        } catch { continue }
+        foreach ($suffix in @(
+            'miHoYo Launcher\games\ZenlessZoneZero Game\ZenlessZoneZero.exe',
+            'HoYoPlay\games\ZenlessZoneZero Game\ZenlessZoneZero.exe',
+            'Program Files\HoYoPlay\games\ZenlessZoneZero Game\ZenlessZoneZero.exe',
+            'Games\HoYoPlay\games\ZenlessZoneZero Game\ZenlessZoneZero.exe'
+        )) {
+            try { [void]$cands.Add((Join-Path $root $suffix)) } catch {}
+        }
+    }
+    try {
+        $uninstall = Get-ItemProperty @(
+            'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+            'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
+            'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
+        ) -ErrorAction SilentlyContinue
+        foreach ($u in @($uninstall)) {
+            if ([string]$u.DisplayName -match '绝区零|Zenless') {
+                $loc = [string]$u.InstallLocation
+                if ($loc) {
+                    try { [void]$cands.Add((Join-Path $loc 'games\ZenlessZoneZero Game\ZenlessZoneZero.exe')) } catch {}
+                    try { [void]$cands.Add((Join-Path $loc 'ZenlessZoneZero Game\ZenlessZoneZero.exe')) } catch {}
+                }
+            }
+        }
+    } catch {}
+    foreach ($c in @($cands)) {
+        try { if ($c -and (Test-Path -LiteralPath $c)) { return [IO.Path]::GetFullPath($c) } } catch {}
+    }
+    return ''
+}
+
+function Test-XxmiLauncherHealthy([string]$Exe) {
+    # 便携版必须带 Python 运行库、customtkinter 主题、tkhtml 与 Locale；
+    # 少一个启动就会报“找不到指定路径 / 主题不存在”。
+    try {
+        if (-not $Exe -or -not (Test-Path -LiteralPath $Exe)) { return $false }
+        $bin = Split-Path -Parent $Exe
+        $root = Split-Path -Parent (Split-Path -Parent $bin)
+        if (-not (Test-Path -LiteralPath (Join-Path $bin 'python313.dll'))) { return $false }
+        if (-not (Test-Path -LiteralPath (Join-Path $bin 'customtkinter\assets\themes\blue.json'))) { return $false }
+        if (-not (Test-Path -LiteralPath (Join-Path $bin 'tkinterweb_tkhtml\tkhtml\libTkhtml3.0.dll'))) { return $false }
+        if (-not (Test-Path -LiteralPath (Join-Path $root 'Themes\Default\custom-tkinter-theme.json'))) { return $false }
+        if (-not (Test-Path -LiteralPath (Join-Path $root 'Locale\Strings'))) { return $false }
+        return $true
+    } catch { return $false }
+}
+
+function Write-XxmiShortcutIcon([string]$Exe, [string]$AppDir) {
+    # 桌面快捷方式启动的是 XXMI Launcher，图标必须用官方 XXMI 本体图标
+    # （Themes\Default\window-icon.ico）；ZZMI.ico 是插件图标，不能混用。
+    try {
+        $official = Join-Path $AppDir 'xxmi-official.ico'
+        if (Test-Path -LiteralPath $official) { return $official }
+
+        # 1) 已部署的 XXMI 目录里直接就有官方图标
+        try {
+            $st = Get-XxmiState
+            if ($st.Root) {
+                $installedIco = Join-Path ([string]$st.Root) 'Themes\Default\window-icon.ico'
+                if (Test-Path -LiteralPath $installedIco) {
+                    Copy-Item -LiteralPath $installedIco -Destination $official -Force
+                    if (Test-Path -LiteralPath $official) { return $official }
+                }
+            }
+        } catch {}
+
+        # 2) 从安装包内置的 XXMI 便携包里取 Themes/Default/window-icon.ico
+        try {
+            $assets = Get-XxmiOfflineAssets
+            if ($assets -and [string]$assets.Portable -and (Test-Path -LiteralPath ([string]$assets.Portable))) {
+                Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue
+                $zip = [IO.Compression.ZipFile]::OpenRead([string]$assets.Portable)
+                try {
+                    $entry = $zip.GetEntry('Themes/Default/window-icon.ico')
+                    if ($entry) {
+                        $fs = [IO.File]::Create($official)
+                        $src = $entry.Open()
+                        $src.CopyTo($fs)
+                        $src.Dispose(); $fs.Dispose()
+                    }
+                } finally { $zip.Dispose() }
+                if (Test-Path -LiteralPath $official) { return $official }
+            }
+        } catch {}
+
+        # 3) 兜底才用 XXMI 本体 exe 图标
+        $fallback = Join-Path $AppDir 'xxmi-launcher.ico'
+        if (Test-Path -LiteralPath $fallback) { return $fallback }
+        Add-Type -AssemblyName System.Drawing -ErrorAction SilentlyContinue
+        $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($Exe)
+        if ($icon) {
+            $fs = [IO.File]::Create($fallback)
+            $icon.Save($fs)
+            $fs.Dispose(); $icon.Dispose()
+            if (Test-Path -LiteralPath $fallback) { return $fallback }
+        }
+    } catch {}
+    return ''
+}
+
+function Write-XxmiLauncherVbs([string]$Exe, [string]$Root, [string]$AppDir) {
+    # .lnk 里直接写含替换字符的路径会失败；把真实路径放进 Unicode VBS，
+    # 快捷方式只指向 wscript.exe，删掉其它快捷方式也不会互相影响。
+    try {
+        if (-not $AppDir) { $AppDir = $PSScriptRoot }
+        $vbs = Join-Path $AppDir 'XXMI启动器.vbs'
+        $exeEsc = ([string]$Exe).Replace('"', '""')
+        $rootEsc = ([string]$Root).Replace('"', '""')
+        $content = @"
+Option Explicit
+Dim fso, sh, exePath, workDir
+Set fso = CreateObject("Scripting.FileSystemObject")
+exePath = "$exeEsc"
+workDir = "$rootEsc"
+If Not fso.FileExists(exePath) Then
+    MsgBox "找不到 XXMI 启动器：" & vbCrLf & exePath, 16, "XXMI 启动器"
+    WScript.Quit 1
+End If
+Set sh = CreateObject("WScript.Shell")
+sh.CurrentDirectory = workDir
+sh.Run Chr(34) & exePath & Chr(34), 1, False
+"@
+        [IO.File]::WriteAllText($vbs, $content, (New-Object Text.UnicodeEncoding($false, $true)))
+        return $vbs
+    } catch { return '' }
+}
+
+function New-XxmiDesktopShortcut([string]$Exe) {
+    try {
+        if (-not $Exe -or -not (Test-Path -LiteralPath $Exe)) { return $false }
+        $desktop = [Environment]::GetFolderPath('Desktop')
+        if (-not $desktop) { return $false }
+        # XXMI 的主题和 Locale 相对安装根目录，快捷方式工作目录必须是安装根，不是 Resources\Bin
+        $root = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $Exe))
+        $appDir = if ($script:AppDir) { [string]$script:AppDir } else { $PSScriptRoot }
+        $vbs = Write-XxmiLauncherVbs $Exe $root $appDir
+        if (-not $vbs -or -not (Test-Path -LiteralPath $vbs)) {
+            Write-Log '写入 XXMI 启动器脚本失败'
+            return $false
+        }
+
+        # 只保留一个桌面快捷方式，清掉历史版本生成的别名
+        foreach ($legacy in @('ZZMI 启动器.lnk', 'ZZMI Quick Start.lnk', 'ZZMI Launcher.lnk', 'XXMI Launcher.lnk')) {
+            $p = Join-Path $desktop $legacy
+            try { if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force -ErrorAction Stop } } catch {}
+        }
+        # 清掉旧方案留下的目录联接（只删我们自己创建且指向同一根的联接）
+        try {
+            $oldLink = Join-Path $env:LOCALAPPDATA 'Programs\ZZMI Launcher'
+            if (Test-Path -LiteralPath $oldLink) {
+                $it = Get-Item -LiteralPath $oldLink -Force
+                $isLink = [bool]($it.Attributes -band [IO.FileAttributes]::ReparsePoint)
+                $targetNow = ''
+                try { $targetNow = [string]@($it.Target)[0] } catch {}
+                if ($isLink -and $targetNow -eq $root) { Remove-Item -LiteralPath $oldLink -Force -Recurse:$false -ErrorAction SilentlyContinue }
+            }
+        } catch {}
+
+        $lnk = Join-Path $desktop 'XXMI 启动器.lnk'
+        $w = New-Object -ComObject WScript.Shell
+        $s = $w.CreateShortcut($lnk)
+        $s.TargetPath = Join-Path $env:SystemRoot 'System32\wscript.exe'
+        $s.Arguments = '"' + $vbs + '"'
+        $s.WorkingDirectory = $appDir
+        $icon = Write-XxmiShortcutIcon $Exe $appDir
+        if (-not $icon) {
+            $icon = Join-Path $appDir '绝区零MOD管理器.exe'
+            if (-not (Test-Path -LiteralPath $icon)) { $icon = Join-Path $env:SystemRoot 'System32\shell32.dll' }
+        }
+        $s.IconLocation = $icon + ',0'
+        $s.Description = 'XXMI Launcher（ZZMI 插件已安装）'
+        $s.Save()
+        Write-Log ('已创建唯一 XXMI 桌面快捷方式: ' + $lnk)
+        return $true
+    } catch {
+        Write-Log ('创建 XXMI 快捷方式失败: ' + $_.Exception.Message)
+        return $false
+    }
+}
+
+function Find-ModsFolder {
+    # 玩家可能把 XXMI 放在 E 盘、启动器目录或自定义目录。
+    # 自动找 ZZMI\Mods，并优先选已经有 MOD 内容的目录，避免误填空 Mods。
+    $cands = New-Object 'System.Collections.Generic.List[string]'
+    $addCand = {
+        param([string]$p)
+        if (-not $p) { return }
+        try {
+            $p = [IO.Path]::GetFullPath($p)
+            if (-not $cands.Contains($p)) { $cands.Add($p) | Out-Null }
+        } catch {}
+    }
+    $addRoot = {
+        param([string]$r)
+        if (-not $r) { return }
+        & $addCand (Join-Path $r 'ZZMI\Mods')
+        & $addCand (Join-Path $r 'Mods')
+        & $addCand (Join-Path $r 'ZZMI')
+    }
+
+    # 1) 常见安装位置
+    foreach ($p in @(
+            'E:\XXMI\ZZMI\Mods',
+            'E:\XXMI Launcher\ZZMI\Mods',
+            'E:\zzmi\Mods',
+            'E:\ZZMI\Mods',
+            'D:\XXMI\ZZMI\Mods',
+            'D:\zzmi\Mods',
+            'D:\ZZMI\Mods',
+            (Join-Path $env:LOCALAPPDATA 'Programs\XXMI Launcher\ZZMI\Mods'),
+            (Join-Path $env:LOCALAPPDATA 'XXMI Launcher\ZZMI\Mods'),
+            (Join-Path $env:APPDATA 'XXMI Launcher\ZZMI\Mods'),
+            (Join-Path $env:USERPROFILE 'ZZMI\Mods')
+        )) { & $addCand $p }
+
+    # 2) 管理器自己记录的根 + 已知扫描根
+    try { & $addRoot (Get-XxmiSavedRoot) } catch {}
+    try { foreach ($r in @(Get-XxmiRootCandidates)) { & $addRoot $r } } catch {}
+
+    # 3) 扫各固定盘顶层，找 XXMI / ZZMI / 含 XXMI Launcher.exe 的目录
+    try {
+        $driveOrder = @('E:\', 'D:\', 'F:\', 'C:\')
+        foreach ($base in $driveOrder) {
+            if (-not (Test-Path -LiteralPath $base)) { continue }
+            & $addRoot $base
+            foreach ($d in @(Get-ChildItem -LiteralPath $base -Directory -ErrorAction SilentlyContinue)) {
+                $isXxmi = $d.Name -match '(?i)^(xxmi|xxml|zzmi|绝区零)'
+                $hasExe = Test-Path -LiteralPath (Join-Path $d.FullName 'Resources\Bin\XXMI Launcher.exe')
+                if ($isXxmi -or $hasExe) { & $addRoot $d.FullName }
+            }
+        }
+    } catch {}
+
+    # 4) 每个候选根里的配置可能把 importer_folder 指到别处
+    try {
+        foreach ($r in @($cands | Where-Object { $_ -match '(?i)(\\XXMI|\\XXMI Launcher|\\ZZMI)(\\|$)' } | Select-Object -Unique)) {
+            $rootGuess = $r
+            if ($rootGuess -match '(?i)\\ZZMI(\\|$)') { $rootGuess = Split-Path -Parent $rootGuess }
+            if ($rootGuess -match '(?i)\\Mods$') { $rootGuess = Split-Path -Parent $rootGuess }
+            $cfg = Join-Path $rootGuess 'XXMI Launcher Config.json'
+            if (Test-Path -LiteralPath $cfg) {
+                try {
+                    $j = Get-Content -LiteralPath $cfg -Raw -Encoding UTF8 | ConvertFrom-Json
+                    $imp = [string]$j.Importers.ZZMI.Importer.importer_folder
+                    if ($imp) {
+                        $imp = $imp -replace '/', '\'
+                        if (-not [IO.Path]::IsPathRooted($imp)) { $imp = Join-Path $rootGuess $imp }
+                        & $addCand (Join-Path $imp 'Mods')
+                    }
+                } catch {}
+            }
+        }
+    } catch {}
+
+    # 5) 只保留存在的目录；优先有 MOD 内容的，其次 E 盘 / XXMI
+    $valid = @($cands | Select-Object -Unique | Where-Object { try { Test-Path -LiteralPath $_ } catch { $false } })
+    if ($valid.Count -eq 0) { return '' }
+    $nonEmpty = @($valid | Where-Object {
+            try { @(Get-ChildItem -LiteralPath $_ -Force -ErrorAction Stop).Count -gt 0 } catch { $false }
+        })
+    $pool = if ($nonEmpty.Count -gt 0) { $nonEmpty } else { $valid }
+    $cur = [string]$script:Settings.modsPath
+    $preferred = @($pool | Where-Object { $_ -eq $cur })
+    if ($preferred.Count -gt 0) { return [string]$preferred[0] }
+    $eRoot = @($pool | Where-Object { $_ -like 'E:\*' })
+    if ($eRoot.Count -gt 0) {
+        $xxmi = @($eRoot | Where-Object { $_ -match '(?i)\\XXMI(\\|$)' })
+        if ($xxmi.Count -gt 0) { return [string]$xxmi[0] }
+        return [string]$eRoot[0]
+    }
+    return [string]$pool[0]
+}
+
+function Get-XxmiLauncherExe {
+    # 部署 XXMI 后它的默认位置会变（LOCALAPPDATA / 用户选的盘符都可能），所以启动前动态找一遍
+    foreach ($root in @(Get-XxmiRootCandidates)) {
+        if (-not $root) { continue }
+        foreach ($rel in @('Resources\Bin\XXMI Launcher.exe', 'XXMI Launcher.exe', 'Bin\XXMI Launcher.exe')) {
+            $p = Join-Path $root $rel
+            try { if ((Test-Path -LiteralPath $p) -and (Test-XxmiLauncherHealthy $p)) { return [string]$p } } catch {}
+        }
+    }
+    return ''
+}
+
+function Get-ZzmiConfigInfo {
+    param([string]$LauncherExe = '')
+    # 便携版优先读启动器根目录配置；没有便携配置时才退回 Roaming。
+    $cfgList = New-Object 'System.Collections.Generic.List[string]'
+    $addCfg = {
+        param([string]$p)
+        if ($p -and -not $cfgList.Contains($p)) { $cfgList.Add($p) | Out-Null }
+    }
+    $exe = $LauncherExe
+    if (-not $exe) { try { $exe = [string]$script:Settings.launchGame.exe } catch {} }
+    if ($exe) {
+        try {
+            $bin = Split-Path -Parent $exe
+            $resources = Split-Path -Parent $bin
+            $root = if ((Split-Path $bin -Leaf) -ieq 'Bin' -and (Split-Path $resources -Leaf) -ieq 'Resources') {
+                Split-Path -Parent $resources
+            } else { $bin }
+            & $addCfg (Join-Path $root 'XXMI Launcher Config.json')
+        } catch {}
+    }
+    try { foreach ($r in @(Get-XxmiRootCandidates)) { & $addCfg (Join-Path ([string]$r) 'XXMI Launcher Config.json') } } catch {}
+    & $addCfg (Join-Path $env:APPDATA 'XXMI Launcher\XXMI Launcher Config.json')
+
+    foreach ($cfg in $cfgList) {
+        if (-not (Test-Path -LiteralPath $cfg)) { continue }
+        try {
+            $j = Get-Content -LiteralPath $cfg -Raw -Encoding UTF8 | ConvertFrom-Json
+            $rawImp = [string]$j.Importers.ZZMI.Importer.importer_folder
+            if ([string]::IsNullOrWhiteSpace($rawImp)) { continue }
+            $imp = $rawImp.Trim().Trim('"') -replace '/', '\'
+            if (-not [IO.Path]::IsPathRooted($imp)) { $imp = Join-Path (Split-Path -Parent $cfg) $imp }
+            $imp = [IO.Path]::GetFullPath($imp)
+            return [pscustomobject]@{
+                ConfigPath = [string]$cfg
+                Json = $j
+                ImporterFolder = $imp
+                ModsPath = [IO.Path]::GetFullPath((Join-Path $imp 'Mods'))
+            }
+        } catch { Write-Log ('读取 ZZMI 配置失败: ' + $cfg + ' · ' + $_.Exception.Message) }
+    }
+    return $null
+}
+
+function Sync-ZzmiModsPathFromLauncher {
+    param([string]$LauncherExe = '')
+    $info = Get-ZzmiConfigInfo $LauncherExe
+    if (-not $info) { return $false }
+    $mods = [string]$info.ModsPath
+    if (-not (Test-Path -LiteralPath $mods)) {
+        # 已经配置了 ZZMI 根目录但尚未建 Mods 时，补齐空目录；根目录不存在则不擅自创建。
+        if (-not (Test-Path -LiteralPath $info.ImporterFolder)) { return $false }
+        try { $null = New-Item -ItemType Directory -Path $mods -Force -ErrorAction Stop } catch { return $false }
+    }
+    $cur = [string]$script:Settings.modsPath
+    try { if ($cur) { $cur = [IO.Path]::GetFullPath($cur) } } catch {}
+    if ($cur -ine $mods) {
+        $script:Settings.modsPath = $mods
+        Save-Settings
+        Write-Log ('已从 ZZMI 同步 Mods 路径: ' + $mods)
+    }
+    return $true
+}
+
+function Set-ZzmiLauncherModsPath {
+    param([string]$ModsPath, [string]$LauncherExe = '')
+    if ([string]::IsNullOrWhiteSpace($ModsPath) -or -not (Test-Path -LiteralPath $ModsPath)) { throw 'Mods 目录不存在' }
+    $item = Get-Item -LiteralPath $ModsPath -ErrorAction Stop
+    if ($item.Name -ine 'Mods') {
+        $child = Join-Path $item.FullName 'Mods'
+        if (Test-Path -LiteralPath $child) { $item = Get-Item -LiteralPath $child }
+        else { throw '要让 ZZMI 同步读取，请选择名为 Mods 的文件夹（或包含 Mods 的 ZZMI 目录）' }
+    }
+    $mods = [IO.Path]::GetFullPath($item.FullName)
+    $info = Get-ZzmiConfigInfo $LauncherExe
+    if (-not $info) {
+        return [pscustomobject]@{ ModsPath = $mods; Synced = $false; RestartRequired = $false; Message = '未找到 ZZMI 配置，仅保存了管理器路径' }
+    }
+    $importer = [IO.Path]::GetFullPath($item.Parent.FullName)
+    $changed = [string]$info.ImporterFolder -ine $importer
+    if ($changed) {
+        $backup = [string]$info.ConfigPath + '.bak-before-mods-sync'
+        try { Copy-Item -LiteralPath $info.ConfigPath -Destination $backup -Force -ErrorAction Stop } catch {}
+        $info.Json.Importers.ZZMI.Importer.importer_folder = $importer
+        Write-Utf8NoBom $info.ConfigPath ($info.Json | ConvertTo-Json -Depth 100)
+        Write-Log ('已把管理器 Mods 路径同步到 ZZMI: ' + $mods)
+    }
+    $running = $false
+    try { $running = @(Get-Process -Name 'XXMI Launcher' -ErrorAction SilentlyContinue).Count -gt 0 } catch {}
+    return [pscustomobject]@{
+        ModsPath = $mods; Synced = $true; RestartRequired = ($running -and $changed)
+        Message = $(if ($running -and $changed) { 'ZZMI 路径已同步，重启 XXMI 启动器后生效' } else { 'ZZMI 路径已同步' })
+    }
+}
+
+function Repair-XxmiEnvironment {
+    # 每次网页壳启动都校正：启动器路径 / 桌面快捷方式 / 启动方式 / Mods 目录
+    try {
+        $xxmi = Get-XxmiLauncherExe
+        if ($xxmi) {
+            [void](New-XxmiDesktopShortcut $xxmi)
+            if (-not $script:Settings.launchGame) { $script:Settings.launchGame = @{} }
+            $script:Settings.launchGame.exe = $xxmi
+            $script:Settings.launchGame.args = '--nogui --xxmi ZZMI'
+            Save-Settings
+            Write-Log ('已校正 XXMI 启动器: ' + $xxmi)
+        }
+    } catch { Write-Log ('校正 XXMI 启动器失败: ' + $_.Exception.Message) }
+    try {
+        $syncedFromZzmi = Sync-ZzmiModsPathFromLauncher ([string]$script:Settings.launchGame.exe)
+        if (-not $syncedFromZzmi) {
+            $mp = [string]$script:Settings.modsPath
+            $needFind = (-not $mp -or -not (Test-Path -LiteralPath $mp))
+            if (-not $needFind) {
+                try { $needFind = (@(Get-ChildItem -LiteralPath $mp -Force -ErrorAction Stop).Count -eq 0) } catch { $needFind = $true }
+            }
+            if ($needFind) {
+                $found = Find-ModsFolder
+                if ($found -and $found -ne $mp) {
+                    $script:Settings.modsPath = $found
+                    Save-Settings
+                    Write-Log ('已自动识别 Mods 目录: ' + $found)
+                }
+            }
+        }
+    } catch { Write-Log ('自动识别 Mods 目录失败: ' + $_.Exception.Message) }
+}
+
+function Start-GameFromUi {
+    $already = @(Get-Process -Name 'ZenlessZoneZero' -ErrorAction SilentlyContinue)
+    if ($already.Count -gt 0) {
+        Focus-GameWindow
+        return [pscustomobject]@{
+            started = $true; already = $true; fallback = $false
+            pid = $already[0].Id; exe = ''; message = '游戏已在运行，已切回游戏窗口'
+        }
+    }
+
+    $lg = $script:Settings.launchGame
+    $exe = ''
+    $args = ''
+    $fallback = $false
+    $direct = $false
+    # 必须从 ZZMI / XXMI 注入启动；直接拉起游戏本体不会加载任何 MOD。
+    $xxmi = Get-XxmiLauncherExe
+    if ($xxmi) {
+        $exe = $xxmi
+        $args = '--nogui --xxmi ZZMI'
+        try {
+            if (-not $script:Settings.launchGame) { $script:Settings.launchGame = @{} }
+            $script:Settings.launchGame.exe = $xxmi
+            $script:Settings.launchGame.args = $args
+            Save-Settings
+        } catch {}
+    } elseif ($lg -and $lg.exe -and (Test-Path -LiteralPath ([string]$lg.exe)) -and (Test-XxmiLauncherHealthy ([string]$lg.exe))) {
+        $exe = [string]$lg.exe
+        $args = if ([string]$lg.args) { [string]$lg.args } else { '--nogui --xxmi ZZMI' }
+    }
+    if (-not $exe) {
+        throw '未检测到可用的 ZZMI / XXMI 启动器，直接启动游戏不会加载 MOD。请先在「⋯ → 部署 XXMI」里部署。'
+    }
+    try {
+        $wd = Split-Path -Parent $exe
+        if ($args) { $p = Start-Process -FilePath $exe -ArgumentList $args -WorkingDirectory $wd -PassThru }
+        else { $p = Start-Process -FilePath $exe -WorkingDirectory $wd -PassThru }
+        $script:GameLaunchStartedAt = Get-Date
+        $msg = '正在通过 ZZMI 启动游戏（MOD 注入）'
+        return [pscustomobject]@{
+            started = $true; already = $false; fallback = $fallback; direct = $direct
+            pid = $p.Id; exe = $exe; message = $msg
+        }
+    } catch {
+        throw ('启动失败：' + $_.Exception.Message)
+    }
+}
+
+function Get-GameLaunchStatus {
+    $ps = @(Get-Process -Name 'ZenlessZoneZero' -ErrorAction SilentlyContinue)
+    $win = $ps | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+    $elapsed = 0
+    if ($script:GameLaunchStartedAt) {
+        try { $elapsed = [int]((Get-Date) - [datetime]$script:GameLaunchStartedAt).TotalSeconds } catch {}
+    }
+    return [pscustomobject]@{
+        running = ($ps.Count -gt 0)
+        window = [bool]$win
+        pid = if ($win) { [int]$win.Id } elseif ($ps.Count -gt 0) { [int]$ps[0].Id } else { 0 }
+        title = if ($win) { [string]$win.MainWindowTitle } else { '' }
+        elapsed = $elapsed
+    }
+}
+
 
 # 启动游戏后盯一下进程：起来了状态栏显示运行中，游戏关掉自动恢复成 mod 计数，
 # 否则点过启动游戏后状态栏会一直挂着启动中不回去
@@ -3788,27 +4741,18 @@ function Show-SettingsDialog {
         try { New-Item -ItemType Directory -Path $mp -Force | Out-Null }
         catch { Show-InfoBox ('无法创建该文件夹：' + $_.Exception.Message) '设置' 'Error'; return }
     }
-    $script:Settings.modsPath = $mp
+    try {
+        $syncResult = Set-ZzmiLauncherModsPath $mp ([string]$script:Settings.launchGame.exe)
+        $mp = [string]$syncResult.ModsPath
+        $script:Settings.modsPath = $mp
+    } catch { Show-InfoBox ('Mods 路径未保存：' + $_.Exception.Message) '设置' 'Error'; return }
     $script:Settings.tempDir = $tbTemp.Text.Trim()
     $selectedProfile = @('1920x1080', '2560x1440', '3840x2160')[[Math]::Max(0, $cmbScale.SelectedIndex)]
     $script:Settings.windowProfile = $selectedProfile
     $keep = 0
     if ([int]::TryParse($tbDays.Text.Trim(), [ref]$keep) -and $keep -ge 0 -and $keep -le 3650) { $script:Settings.backupKeepDays = $keep }
     else { Show-InfoBox '备份保留天数需要填 0~3650 的整数（0 = 不自动删除）。' '设置' 'Warning'; return }
-    # 提醒：XXMI/游戏实际读取的 Mods 文件夹通常不是用户自选路径
-    $xxmiDefault = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'XXMI Launcher\ZZMI\Mods'
-    if ($mp -ne $xxmiDefault) {
-        $r = [System.Windows.Forms.MessageBox]::Show(
-            ('注意：绝区零（XXMI/ZZMI）实际读取的 mod 文件夹通常是：' + "
-" + $xxmiDefault + "
-
-" + '你设置的是：' + "
-" + $mp + "
-
-" + '如果这不是 XXMI 的真实 Mods 目录，mod 的启用/禁用不会影响游戏。仍要保存吗？'),
-            '路径确认', [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
-        if ($r -ne [System.Windows.Forms.DialogResult]::Yes) { return }
-    }
+    # 路径已在上方同步到 ZZMI，不再让玩家保存一个游戏实际不会读取的目录。
     Save-Settings
     Set-MainWindowProfile $selectedProfile $false
     Update-List
@@ -3817,6 +4761,8 @@ function Show-SettingsDialog {
 " + '下载临时目录：' + (Get-WorkTempDir) + "
 " + '备份目录：' + (Get-ModBackupRoot) + "
 " + '备份保留：' + $(if ($script:Settings.backupKeepDays -gt 0) { [string]$script:Settings.backupKeepDays + ' 天（超期自动删除）' } else { '不自动删除' })
+    $msgSaved += "
+" + [string]$syncResult.Message
     Show-InfoBox $msgSaved '设置' 'Information'
 }
 
@@ -4802,6 +5748,19 @@ function Init-Background {
             Write-Log '默认视频背景改为随包的 bg-default.mp4（旧的本机壁纸路径迁移）'
         } catch {}
     }
+    # v4：视频背景默认改静止。播放模式每帧整窗重绘，实测只有 9fps，主线程被它拖住，
+    # 表现就是“别家管理器很顺、我这加载很卡”。只迁移一次；想播放去设置点“动效：播放”。
+    $bgVerNow = 0
+    try { $bgVerNow = [int]$script:Settings['bgVer'] } catch {}
+    if ($bgVerNow -lt 4 -and $kind -eq 'video' -and $motion) {
+        $motion = $false
+        try {
+            $script:Settings['background'] = @{ kind = $kind; path = $path; scrim = [int]$scrim; motion = $false }
+            $script:Settings['bgVer'] = 4
+            Save-Settings
+            Write-Log '视频背景 播放 -> 静止（v4 性能迁移）'
+        } catch {}
+    }
     Set-Background $kind $path $scrim $motion
     if ('ZzzBackdrop' -as [type]) {
         Write-Log ('背景钩子状态: image=' + ([bool]([ZzzBackdrop]::Image)) + ' form=' + ([bool]([ZzzBackdrop]::Form)) + ' frame=' + ([bool]$script:BgFrame))
@@ -5117,26 +6076,59 @@ function Get-XxmiSavedRoot {
     return ''
 }
 
-function Get-XxmiState {
-    $roots = New-Object System.Collections.Generic.List[string]
-    $saved = Get-XxmiSavedRoot
-    if ($saved) { $roots.Add($saved) | Out-Null }
-    foreach ($r in @(
-            (Join-Path $env:APPDATA 'XXMI Launcher'),
-            (Join-Path $env:LOCALAPPDATA 'XXMI Launcher'),
-            (Join-Path $env:LOCALAPPDATA 'Programs\XXMI Launcher'),
-            'E:\XXMI', 'E:\XXMI Launcher', 'E:\XXMI-Launcher', 'D:\XXMI', 'D:\XXMI Launcher', 'C:\XXMI')) {
-        if ($r) { $roots.Add($r) | Out-Null }
+function Get-XxmiRootCandidates {
+    # 便携版可能被放在任意盘符 / 任意中文目录；优先用上次记录，再扫各盘根目录里的 xxml / XXMI 文件夹。
+    if ($script:XxmiRootCache -and ((Get-Date) - $script:XxmiRootCache.At).TotalSeconds -lt 30) {
+        return @($script:XxmiRootCache.Roots)
     }
+    $roots = New-Object System.Collections.Generic.List[string]
+    $add = {
+        param($r)
+        if ($r -and -not $roots.Contains([string]$r)) { $roots.Add([string]$r) | Out-Null }
+    }
+    & $add (Get-XxmiSavedRoot)
+    & $add (Join-Path $env:APPDATA 'XXMI Launcher')
+    & $add (Join-Path $env:LOCALAPPDATA 'XXMI Launcher')
+    & $add (Join-Path $env:LOCALAPPDATA 'Programs\XXMI Launcher')
+    try {
+        foreach ($drv in @(Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue)) {
+            $root = [string]$drv.Root
+            if (-not $root -or -not (Test-Path -LiteralPath $root)) { continue }
+            try {
+                foreach ($d in @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '(?i)^(xxml|xxmi)' })) {
+                    & $add $d.FullName
+                }
+            } catch {}
+        }
+    } catch {}
+    # 注册表里的 XXMI 安装目录（安装版/便携版都可能写）
     foreach ($hk in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
             'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
             'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*')) {
         try {
             Get-ItemProperty -Path $hk -ErrorAction SilentlyContinue |
                 Where-Object { $_.DisplayName -like '*XXMI*' -and $_.InstallLocation } |
-                ForEach-Object { $roots.Add([string]$_.InstallLocation) | Out-Null }
+                ForEach-Object { & $add ([string]$_.InstallLocation) }
         } catch {}
     }
+    $arr = @($roots)
+    $script:XxmiRootCache = @{ At = (Get-Date); Roots = $arr }
+    return $arr
+}
+
+function Get-XxmiConfigPath {
+    # 先找实际 Launcher 根目录里的配置（便携版写在这里）；找不到才用 APPDATA 的老位置。
+    foreach ($r in @(Get-XxmiRootCandidates)) {
+        if (-not $r) { continue }
+        $c = Join-Path $r 'XXMI Launcher Config.json'
+        if (Test-Path -LiteralPath $c) { return $c }
+    }
+    return (Join-Path (Join-Path $env:APPDATA 'XXMI Launcher') 'XXMI Launcher Config.json')
+}
+
+function Get-XxmiState {
+    $roots = New-Object System.Collections.Generic.List[string]
+    foreach ($r in @(Get-XxmiRootCandidates)) { if ($r) { $roots.Add([string]$r) | Out-Null } }
     $launcher = ''; $root = ''
     foreach ($r in $roots) {
         if (-not $r) { continue }
@@ -5153,7 +6145,7 @@ function Get-XxmiState {
     # 插件目录可能被用户在 XXMI 里改到别的盘（配置里 importer_folder 说了算）
     if (-not $zzmi) {
         try {
-            $p = Get-XxmiImporterTarget
+            $p = Get-XxmiImporterTarget $root
             if ($p -and (Test-Path -LiteralPath (Join-Path $p 'd3d11.dll'))) { $zzmi = $true }
         } catch {}
     }
@@ -5202,13 +6194,18 @@ function Set-XxmiUi([hashtable]$ui, [string]$stage, $pct, [double]$ratio, [Syste
 }
 
 function Get-XxmiPortableTarget {
-    # 免安装版落点：用户目录（不需要管理员，跟盘符无关）
-    $p = Join-Path $env:LOCALAPPDATA 'Programs\XXMI Launcher'
-    return $p
-}
-
-function Get-XxmiConfigPath {
-    return (Join-Path (Join-Path $env:APPDATA 'XXMI Launcher') 'XXMI Launcher Config.json')
+    # 默认部署到 E 盘，不能把几百 MB 的 XXMI / Mods 塞进 C 盘用户目录。
+    # E 盘不可写时再退回用户目录，保证极少数机器还能用。
+    $e = 'E:\XXMI'
+    try {
+        if (Test-Path -LiteralPath 'E:\') {
+            $probe = Join-Path 'E:\' ('.zzz_write_' + [Guid]::NewGuid().ToString('N'))
+            [IO.File]::WriteAllText($probe, 'ok')
+            Remove-Item -LiteralPath $probe -Force
+            return $e
+        }
+    } catch {}
+    return (Join-Path $env:LOCALAPPDATA 'Programs\XXMI Launcher')
 }
 
 function Get-XxmiOfflineAssets {
@@ -5252,7 +6249,15 @@ function Get-XxmiImporterTarget([string]$Root = '') {
         try {
             $j = Get-Content -LiteralPath $cfg -Raw -Encoding UTF8 | ConvertFrom-Json
             $p = [string]$j.Importers.ZZMI.Importer.importer_folder
-            if ($p) { return ($p -replace '/', '\') }
+            if ($p) {
+                $p = $p -replace '/', '\'
+                if (-not [IO.Path]::IsPathRooted($p)) {
+                    $base = Split-Path -Parent $cfg
+                    if ($Root) { $base = $Root }
+                    $p = Join-Path $base $p
+                }
+                return $p
+            }
         } catch {}
     }
     if ($Root) { return (Join-Path $Root 'ZZMI') }
@@ -5284,9 +6289,13 @@ function Expand-XxmiZip([string]$zipPath, [string]$target) {
     }
 }
 
-function Set-XxmiOfflineConfig([string]$importerFolder, [string]$pluginVersion) {
+function Set-XxmiOfflineConfig([string]$importerFolder, [string]$pluginVersion, [string]$TargetRoot = '') {
     # 让 XXMI 认为 ZZMI 已经部署过，不再弹 Install、也不再联网查版本
-    $cfg = Get-XxmiConfigPath
+    if ($TargetRoot) {
+        $cfg = Join-Path $TargetRoot 'XXMI Launcher Config.json'
+    } else {
+        $cfg = Get-XxmiConfigPath
+    }
     $dir = Split-Path -Parent $cfg
     $null = New-Item -ItemType Directory -Force -Path $dir
     if (-not (Test-Path -LiteralPath $cfg)) {
@@ -5330,14 +6339,749 @@ function Set-XxmiOfflineConfig([string]$importerFolder, [string]$pluginVersion) 
     }
 }
 
+function Install-XxmiOffline([string]$Target) {
+    # 网页壳用：安装包内置离线资源 → 解压 Launcher → 解压 ZZMI 插件 → 写配置，全程不联网
+    # 只要用户填/选了目录，就把 Launcher + ZZMI 都部署到该目录，而不是悄悄装回旧目录。
+    $o = Get-XxmiOfflineAssets
+    if (-not $o -or ((-not [string]$o.Portable) -and (-not [string]$o.Plugin))) { throw '安装包里没有离线 XXMI 资源（assets\xxmi）' }
+
+    $targetRoot = [string]$Target
+    if ($targetRoot) {
+        $targetRoot = $targetRoot.Trim().Trim('"')
+        if (-not [IO.Path]::IsPathRooted($targetRoot)) {
+            $targetRoot = [IO.Path]::GetFullPath($targetRoot)
+        }
+    } else {
+        $targetRoot = [string](Get-XxmiSavedRoot)
+        if (-not $targetRoot -or -not (Test-Path -LiteralPath $targetRoot)) {
+            $cur = Get-XxmiState
+            if ($cur.Root -and (Test-Path -LiteralPath $cur.Root)) { $targetRoot = [string]$cur.Root }
+            else { $targetRoot = Get-XxmiPortableTarget }
+        }
+    }
+    if (-not $targetRoot) { throw '无法确定 XXMI 安装目录' }
+    $null = New-Item -ItemType Directory -Force -Path $targetRoot
+
+    $targetExe = Join-Path $targetRoot 'Resources\Bin\XXMI Launcher.exe'
+    $needLauncher = $true
+    if (Test-Path -LiteralPath $targetExe) {
+        $needLauncher = -not (Test-XxmiLauncherHealthy $targetExe)
+        # 已有旧版 Launcher 也升级到随包的最新版
+        try {
+            $want = ([string]$o.LauncherVersion).TrimStart('v')
+            $curV = [string](Get-Item -LiteralPath $targetExe).VersionInfo.ProductVersion
+            if ($want -and $curV -and ([version]$curV -lt [version]$want)) { $needLauncher = $true }
+        } catch {}
+    }
+    if ($needLauncher) {
+        if (-not $o.Portable) { throw '离线包里缺少 XXMI Launcher 便携版' }
+        Expand-XxmiZip ([string]$o.Portable) $targetRoot
+    }
+    if (-not (Test-Path -LiteralPath $targetExe)) { throw 'XXMI 便携包解压后没有找到 Resources\Bin\XXMI Launcher.exe' }
+
+    # 插件始终覆盖到用户选定目录下的 ZZMI，和 Mods 同级
+    $imp = Join-Path $targetRoot 'ZZMI'
+    if ([string]$o.Plugin) {
+        Expand-XxmiZip ([string]$o.Plugin) $imp
+    }
+    $modsDir = Join-Path $imp 'Mods'
+    $null = New-Item -ItemType Directory -Force -Path $modsDir
+    $pv = if ([string]$o.Plugin) { if ([string]$o.PluginVersion) { [string]$o.PluginVersion } else { '1.5.3' } } else { '' }
+    [void](Set-XxmiOfflineConfig $imp $pv $targetRoot)
+    try { [IO.File]::WriteAllText((Join-Path $script:AppDir 'xxmi-root.txt'), $targetRoot, (New-Object Text.UTF8Encoding($false))) } catch {}
+    $script:XxmiRootCache = $null
+    return (Get-XxmiState)
+}
+
+function Uninstall-XxmiPlugin {
+    # 只卸载 ZZMI 注入插件本体，保留 ZZMI\Mods 和 XXMI Launcher，避免误删用户 MOD。
+    $st = Get-XxmiState
+    if (-not $st.Root -or -not (Test-Path -LiteralPath $st.Root)) { throw '没有检测到已安装的 XXMI 目录' }
+    $zzmi = Join-Path ([string]$st.Root) 'ZZMI'
+    if (-not (Test-Path -LiteralPath $zzmi)) {
+        return [pscustomobject]@{ root = [string]$st.Root; removed = 0; keptMods = $false; zzmi = $false }
+    }
+    $mods = Join-Path $zzmi 'Mods'
+    $removed = 0
+    foreach ($it in @(Get-ChildItem -LiteralPath $zzmi -Force | Where-Object { $_.Name -ne 'Mods' })) {
+        Remove-Item -LiteralPath $it.FullName -Recurse -Force -ErrorAction Stop
+        $removed++
+    }
+    $script:XxmiRootCache = $null
+    return [pscustomobject]@{
+        root = [string]$st.Root
+        removed = $removed
+        keptMods = [bool](Test-Path -LiteralPath $mods)
+        zzmi = $false
+        launcher = [string]$st.Launcher
+    }
+}
+
+function Get-GbDetail([int]$Id) {
+    $p = Get-GBProfile $Id
+    if (-not $p -or -not $p._sName) { throw ('没读到 MOD 信息（#' + $Id + '）') }
+    $desc = [string]$p._sText
+    if ($desc) {
+        $desc = [regex]::Replace($desc, '<br\s*/?>', "`n")
+        $desc = [regex]::Replace($desc, '</p>', "`n")
+        $desc = [regex]::Replace($desc, '<[^>]+>', '')
+        $desc = [System.Net.WebUtility]::HtmlDecode($desc)
+        $desc = [regex]::Replace($desc, '[ \t]+', ' ')
+        $desc = [regex]::Replace($desc, "(\r?\n){3,}", "`n`n").Trim()
+        if ($desc.Length -gt 3000) { $desc = $desc.Substring(0, 3000) + '…' }
+    }
+    $author = if ($p._aSubmitter -and $p._aSubmitter._sName) { [string]$p._aSubmitter._sName } else { '未知' }
+    $cat = ''
+    if ($p._aCategory -and $p._aCategory._sName) { $cat = [string]$p._aCategory._sName }
+    elseif ($p._aRootCategory -and $p._aRootCategory._sName) { $cat = [string]$p._aRootCategory._sName }
+    $files = @()
+    foreach ($f in @($p._aFiles)) {
+        if (-not $f) { continue }
+        $files += [pscustomobject]@{ name = [string]$f._sFile; mb = [Math]::Round(([double]$f._nFilesize / 1MB), 1) }
+    }
+    $url = [string]$p._sProfileUrl
+    if (-not $url) { $url = 'https://gamebanana.com/mods/' + $Id }
+    return [pscustomobject]@{
+        id = $Id
+        name = [string]$p._sName
+        author = $author
+        category = $cat
+        desc = $desc
+        thumb = [string](Get-GBImageUrl $p)
+        images = @(Get-GBImageList $p 6)
+        likes = [int]$p._nLikeCount
+        downloads = [int]$p._nDownloadCount
+        url = $url
+        r18 = [bool](Test-RecordIsR18 $p)
+        files = $files
+        obsolete = [bool]$p._bIsObsolete
+    }
+}
+
+function Get-GbCategoriesPrimary {
+    return Invoke-RestMethod -Uri 'https://gamebanana.com/apiv11/Game/19567/ProfilePage' -UserAgent $script:UA -TimeoutSec 10 -ErrorAction Stop
+}
+function Convert-GbCategories($j) {
+    $out = @([pscustomobject]@{ id = 0; label = '全部 mod'; count = 0 })
+    if ($j -and $j._aModRootCategories) {
+        foreach ($c in @($j._aModRootCategories)) {
+            $u = [string]$c._sIconUrl
+            if ($u -and $u.StartsWith('/')) { $u = 'https://gamebanana.com' + $u }
+            $out += [pscustomobject]@{
+                id = [int]$c._idRow
+                label = (Get-RootCatLabel ([string]$c._sName))
+                count = [int]$c._nItemCount
+                icon = $u
+            }
+        }
+    }
+    return $out
+}
+
+function Get-GbCategories {
+    $cache = Join-Path $script:AppDir 'cache\gb-categories.json'
+    Set-ZzzPreferredNetwork
+    try {
+        $items = @(Convert-GbCategories (Get-GbCategoriesPrimary))
+        if ($items.Count -gt 0) {
+            $dir = Split-Path -Parent $cache
+            if (-not (Test-Path -LiteralPath $dir)) { $null = New-Item -ItemType Directory -Path $dir -Force }
+            Write-Utf8NoBom $cache ($items | ConvertTo-Json -Depth 5 -Compress)
+        }
+        return $items
+    } catch {}
+    if (Test-ZzzSystemProxy) {
+        try {
+            Set-ZzzDirectNetwork
+            return @(Convert-GbCategories (Get-GbCategoriesPrimary))
+        } catch {} finally { Set-ZzzPreferredNetwork }
+    }
+    try {
+        if (Test-Path -LiteralPath $cache) { return @(Get-Content -LiteralPath $cache -Raw -Encoding UTF8 | ConvertFrom-Json) }
+    } catch {}
+    return @([pscustomobject]@{ id = 0; label = '全部 mod'; count = 0 })
+}
+
+function Test-OneDragonRoot([string]$Dir) {
+    if (-not $Dir -or -not (Test-Path -LiteralPath $Dir)) { return $false }
+    $exe = Join-Path $Dir 'OneDragon-Launcher.exe'
+    if (-not (Test-Path -LiteralPath $exe)) { return $false }
+    # 官方安装目录一定带代码/环境；只有 exe 的目录也接受，但优先级更低。
+    return $true
+}
+
+function Get-OneDragonInstall {
+    # 自动识别本机是否装了一条龙：官方安装目录、桌面快捷方式、注册表和常见位置。
+    # 一条龙的正确启动入口就是安装目录里的 OneDragon-Launcher.exe，工作目录必须是安装根。
+    $cands = New-Object System.Collections.ArrayList
+    $add = {
+        param($p)
+        if (-not $p) { return }
+        $p = [string]$p
+        if (-not $p.Trim()) { return }
+        $p = $p.Trim().Trim('"')
+        if (-not $cands.Contains($p)) { [void]$cands.Add($p) }
+    }
+    $addRoot = {
+        param($dir)
+        if (-not $dir) { return }
+        $dir = [string]$dir
+        if (-not (Test-Path -LiteralPath $dir)) { return }
+        & $add (Join-Path $dir 'OneDragon-Launcher.exe')
+    }
+
+    # 1) 桌面 / 开始菜单快捷方式：一条龙安装器安装完成后会创建它，目标最可靠。
+    try {
+        $ws = New-Object -ComObject WScript.Shell
+        $lnkRoots = @(
+            [Environment]::GetFolderPath('Desktop'),
+            [Environment]::GetFolderPath('CommonDesktopDirectory'),
+            [Environment]::GetFolderPath('Programs'),
+            [Environment]::GetFolderPath('CommonPrograms')
+        )
+        foreach ($root in $lnkRoots) {
+            if (-not $root -or -not (Test-Path -LiteralPath $root)) { continue }
+            foreach ($lnk in @(Get-ChildItem -LiteralPath $root -Filter '*.lnk' -File -Force -ErrorAction SilentlyContinue)) {
+                try {
+                    $t = [string]$ws.CreateShortcut($lnk.FullName).TargetPath
+                    if ($t -match 'OneDragon' -and $t -match '\.exe$' -and (Test-Path -LiteralPath $t)) { & $add $t }
+                } catch {}
+            }
+        }
+    } catch {}
+
+    # 2) 注册表卸载项里的安装目录（只读取，不改系统）。
+    try {
+        $keys = @(
+            'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+            'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+            'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+        )
+        foreach ($k in $keys) {
+            foreach ($item in @(Get-ItemProperty -Path $k -ErrorAction SilentlyContinue)) {
+                $name = [string]$item.DisplayName
+                if ($name -notmatch '一条龙|OneDragon') { continue }
+                foreach ($base in @([string]$item.InstallLocation, [string]$item.DisplayIcon)) {
+                    if (-not $base) { continue }
+                    $base = $base.Trim().Trim('"')
+                    if ($base -match '\.exe$') { & $add $base }
+                    elseif (Test-Path -LiteralPath $base) { & $addRoot $base }
+                }
+            }
+        }
+    } catch {}
+
+    # 3) E/D/F 盘常见安装位置：官方教程推荐全英文短路径，例如 E:\ZZZ-OD。
+    #    同时兼容用户已有的 E:\zzz.one\.claude 这类两层目录。
+    foreach ($root in @('E:\', 'D:\', 'F:\')) {
+        if (-not (Test-Path -LiteralPath $root)) { continue }
+        foreach ($dir in @(Get-ChildItem -LiteralPath $root -Directory -Force -ErrorAction SilentlyContinue)) {
+            $n = [string]$dir.Name
+            if ($n -match 'OneDragon|ZZZ|zzz|绝区零|one.?dragon|claude|one-dragon') {
+                if (Test-OneDragonRoot $dir.FullName) { & $addRoot $dir.FullName }
+            }
+            foreach ($sub in @(Get-ChildItem -LiteralPath $dir.FullName -Directory -Force -ErrorAction SilentlyContinue)) {
+                if ($sub.Name -match 'OneDragon|ZZZ|zzz|绝区零|one.?dragon|claude') {
+                    if (Test-OneDragonRoot $sub.FullName) { & $addRoot $sub.FullName }
+                }
+            }
+        }
+    }
+
+    # 4) 常见默认安装位置 / 历史硬编码位置。
+    & $add 'E:\zzz.one\.claude\OneDragon-Launcher.exe'
+    & $add 'E:\OneDragon\OneDragon-Launcher.exe'
+    & $add 'D:\ZZZ-OD\OneDragon-Launcher.exe'
+    & $add 'D:\OneDragon\OneDragon-Launcher.exe'
+    & $add (Join-Path $env:USERPROFILE 'OneDragon\OneDragon-Launcher.exe')
+    & $add (Join-Path $env:USERPROFILE 'OneDragon\OneDragon Launcher.exe')
+    & $add (Join-Path $env:LOCALAPPDATA 'OneDragon\OneDragon-Launcher.exe')
+    & $add (Join-Path $env:LOCALAPPDATA 'Programs\OneDragon\OneDragon-Launcher.exe')
+    & $add (Join-Path $env:APPDATA 'OneDragon\OneDragon-Launcher.exe')
+    & $add 'C:\OneDragon\OneDragon-Launcher.exe'
+
+    # 5) 已经在运行的一条龙：进程名通常是 OneDragon-Launcher 或 python。
+    #    直接拿进程路径最可靠；python 窗口拿不到路径时仍按窗口标题识别。
+    try {
+        foreach ($proc in @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match 'OneDragon' })) {
+            try { if ($proc.Path -and (Test-Path -LiteralPath $proc.Path)) { & $add $proc.Path } } catch {}
+        }
+    } catch {}
+
+    foreach ($p in @($cands)) {
+        if (-not (Test-Path -LiteralPath $p)) { continue }
+        $dir = Split-Path -Parent $p
+        if (-not (Test-OneDragonRoot $dir)) { continue }
+        $ver = ''
+        try { $ver = [string](Get-Item -LiteralPath $p).VersionInfo.FileVersion } catch {}
+        return [pscustomobject]@{
+            installed = $true
+            launcher = $p
+            installDir = $dir
+            version = $ver
+        }
+    }
+    return [pscustomobject]@{ installed = $false; launcher = ''; installDir = ''; version = '' }
+}
+
+function Get-OneDragonWindow {
+    # 一条龙主界面实际是 python.exe，标题“绝区零 一条龙 01”；引导器短暂存在时标题是 exe 路径。
+    return @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
+        $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -and (
+            $_.MainWindowTitle -match '一条龙|OneDragon' -or
+            ($_.ProcessName -match 'OneDragon' -and $_.MainWindowTitle -notmatch 'MOD MANAGER|MOD 管理器')
+        )
+    } | Select-Object -First 1)
+}
+
+function Show-OneDragonWindow([int]$TimeoutMs = 18000) {
+    # 启动后窗口可能被管理器/其他窗口压在后面；主动恢复并置前，避免用户误以为没启动。
+    $deadline = (Get-Date).AddMilliseconds($TimeoutMs)
+    while ((Get-Date) -lt $deadline) {
+        $w = Get-OneDragonWindow
+        if ($w) {
+            try { [ZzzWin32]::ShowWindow($w.MainWindowHandle, 9) | Out-Null } catch {}
+            try { [ZzzWin32]::BringWindowToTop($w.MainWindowHandle) | Out-Null } catch {}
+            try { [ZzzWin32]::SetForegroundWindow($w.MainWindowHandle) | Out-Null } catch {}
+            return $w
+        }
+        Start-Sleep -Milliseconds 300
+    }
+    return $null
+}
+
+function Start-OneDragonApp {
+    param($Install)
+    if (-not $Install -or -not $Install.launcher) { throw '未检测到本机安装的一条龙，请先按 B站教程安装。' }
+    $exe = [string]$Install.launcher
+    if (-not (Test-Path -LiteralPath $exe)) { throw ('一条龙启动器不存在：' + $exe) }
+    $root = if ($Install.installDir) { [string]$Install.installDir } else { Split-Path -Parent $exe }
+    if (-not (Test-Path -LiteralPath $root)) { $root = Split-Path -Parent $exe }
+
+    # 已经在运行：不重复拉起，直接把窗口带到前台。
+    $running = Get-OneDragonWindow
+    if ($running) {
+        try { [ZzzWin32]::ShowWindow($running.MainWindowHandle, 9) | Out-Null } catch {}
+        try { [ZzzWin32]::BringWindowToTop($running.MainWindowHandle) | Out-Null } catch {}
+        try { [ZzzWin32]::SetForegroundWindow($running.MainWindowHandle) | Out-Null } catch {}
+        return [pscustomobject]@{
+            started = $true
+            alreadyRunning = $true
+            foreground = $true
+            launcher = $exe
+            windowTitle = [string]$running.MainWindowTitle
+        }
+    }
+
+    # 官方启动方式：直接运行安装目录里的 OneDragon-Launcher.exe，工作目录设为安装根。
+    # 不加 -o；-o 是“启动后自动运行一条龙”，会把 GUI 变成任务模式。
+    $p = Start-Process -FilePath $exe -WorkingDirectory $root -PassThru
+    $win = Show-OneDragonWindow 18000
+    return [pscustomobject]@{
+        started = $true
+        alreadyRunning = $false
+        foreground = [bool]$win
+        launcher = $exe
+        workDir = $root
+        pid = if ($p) { $p.Id } else { 0 }
+        windowTitle = if ($win) { [string]$win.MainWindowTitle } else { '' }
+    }
+}
+
+function Add-OneDragonLocalState($info) {
+    if (-not $info) { return $info }
+    $od = Get-OneDragonInstall
+    $installer = Join-Path $script:AppDir 'onedragon\OneDragon-Installer.exe'
+    $info | Add-Member -NotePropertyName installed -NotePropertyValue ([bool]$od.installed) -Force
+    $info | Add-Member -NotePropertyName launcher -NotePropertyValue ([string]$od.launcher) -Force
+    $info | Add-Member -NotePropertyName installDir -NotePropertyValue ([string]$od.installDir) -Force
+    $info | Add-Member -NotePropertyName installedVersion -NotePropertyValue ([string]$od.version) -Force
+    $info | Add-Member -NotePropertyName installer -NotePropertyValue ([string]$installer) -Force
+    $info | Add-Member -NotePropertyName installerBundled -NotePropertyValue ([bool](Test-Path -LiteralPath $installer)) -Force
+    return $info
+}
+
+function Get-OneDragonInfo {
+    # 一条龙官方 Release；缓存 10 分钟，网络失败时回退到已知可用版本。
+    $fallback = [pscustomobject]@{
+        version = 'v2.6.2'
+        sizeMB = 97.4
+        name = 'ZenlessZoneZero-OneDragon-v2.6.2-Installer.exe'
+        downloadUrl = 'https://github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon/releases/download/v2.6.2/ZenlessZoneZero-OneDragon-v2.6.2-Installer.exe'
+        repoUrl = 'https://github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon'
+        releaseUrl = 'https://github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon/releases/tag/v2.6.2'
+        tutorialUrl = 'https://www.bilibili.com/video/BV1HEk4zPEgb?vd_source=c81cc7adfae619bd165644b1ffbf396a'
+    }
+    if ($script:OneDragonCache -and $script:OneDragonCache.Data -and ((Get-Date) - $script:OneDragonCache.At).TotalSeconds -lt 600) {
+        return (Add-OneDragonLocalState $script:OneDragonCache.Data)
+    }
+    try {
+        $j = Invoke-RestMethod -Uri 'https://api.github.com/repos/OneDragon-Anything/ZenlessZoneZero-OneDragon/releases/latest' `
+            -Headers @{ 'User-Agent' = $script:UA; 'Accept' = 'application/vnd.github+json' } -TimeoutSec 20 -ErrorAction Stop
+        $asset = @($j.assets | Where-Object { $_.name -like '*Installer.exe' } | Select-Object -First 1)
+        if (-not $asset) { throw '未找到 Installer.exe' }
+        $a = $asset[0]
+        $info = [pscustomobject]@{
+            version = [string]$j.tag_name
+            sizeMB = [math]::Round(([double]$a.size / 1MB), 1)
+            name = [string]$a.name
+            downloadUrl = [string]$a.browser_download_url
+            repoUrl = 'https://github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon'
+            releaseUrl = [string]$j.html_url
+            tutorialUrl = $fallback.tutorialUrl
+        }
+        $script:OneDragonCache = @{ At = (Get-Date); Data = $info }
+        return (Add-OneDragonLocalState $info)
+    } catch {
+        return (Add-OneDragonLocalState $fallback)
+    }
+}
+
+function Get-GbCharacters {
+    # v1.2 的 38 个角色分类；id 直接使用 GameBanana 子分类，服务端过滤更准。
+    $cn = @{
+        'Anby' = '安比'; 'Nicole' = '妮可'; 'Nekomata' = '猫又'; 'Koleda' = '珂蕾妲'; 'Corin' = '可琳';
+        'Rina' = '丽娜'; 'Ellen' = '艾莲'; 'Lycaon' = '莱卡恩'; 'Lucy' = '露西'; 'Piper' = '派派';
+        'Grace' = '格莉丝'; 'Jane' = '简·杜'; 'Qingyi' = '青衣'; 'Zhu Yuan' = '朱鸢'; 'Caesar' = '凯撒';
+        'Burnice' = '柏妮思'; 'Yanagi' = '月城柳'; 'Harumasa' = '悠真'; 'Miyabi' = '星见雅'; 'Astra' = '耀嘉音';
+        'Evelyn' = '伊芙琳'; 'Trigger' = '扳机'; 'Pulchra' = '波可娜'; 'Vivian' = '薇薇安'; 'Yixuan' = '仪玄';
+        'Ju Fufu' = '橘福福'; 'Lucia' = '卢西娅'; 'Alice' = '浮波柚叶'; 'Yuzuha' = '照'; 'Sunbringer' = '太阳使者';
+        'Dracaene' = '德拉塞恩'; 'Eldreda' = '艾尔黛拉'; 'Lindverne' = '林德芙'; 'Robin' = '罗宾'; 'Kafka' = '卡芙卡';
+        'Sigrid' = '希格莉德'; 'Dialyn' = '黛琳'; 'Yidhari' = '伊德海莉'
+    }
+    $order = @(
+        'Anby','Nicole','Nekomata','Koleda','Corin','Rina','Ellen','Lycaon','Lucy','Piper','Grace','Jane',
+        'Qingyi','Zhu Yuan','Caesar','Burnice','Yanagi','Harumasa','Miyabi','Astra','Evelyn','Trigger',
+        'Pulchra','Vivian','Yixuan','Ju Fufu','Lucia','Alice','Yuzuha','Sunbringer','Dracaene','Eldreda',
+        'Lindverne','Robin','Kafka','Sigrid','Dialyn','Yidhari'
+    )
+    $items = @()
+    foreach ($key in $order) {
+        if (-not $script:CatSubIds.ContainsKey($key)) { continue }
+        $icon = ''
+        if ($script:CharIconUrls.ContainsKey($key)) { $icon = [string]$script:CharIconUrls[$key] }
+        if ($icon -and $icon.StartsWith('/')) { $icon = 'https://gamebanana.com' + $icon }
+        $items += [pscustomobject]@{
+            key = $key
+            cn = $(if ($cn.ContainsKey($key)) { $cn[$key] } else { $key })
+            en = $key
+            sub = $(if ($script:CatSubNames.ContainsKey($key)) { [string]$script:CatSubNames[$key] } else { $key })
+            id = [int]$script:CatSubIds[$key]
+            icon = $icon
+        }
+    }
+    return @{ count = $items.Count; items = $items }
+}
+
+function Get-GbFeedItemsPrimary([int]$Page, [string]$Sort, [string]$Search, [int]$CatId = 0, [string]$R18 = 'all') {
+    # GameBanana 官方排序别名：Subfeed 只认 default/new，榜单必须走 Mod/Index。
+    $rankAlias = ''
+    if ($Sort -eq 'like') { $rankAlias = 'Generic_MostLiked' }
+    elseif ($Sort -eq 'dl') { $rankAlias = 'Generic_MostDownloaded' }
+    elseif ($Sort -eq 'hot' -or $Sort -eq 'popular') { $rankAlias = 'Generic_MostViewed' }
+    $rankMode = ($rankAlias -ne '')
+    $postSort = $false
+
+    if ($rankMode -and $Search) {
+        # Subfeed 不支持榜单排序；先按搜索取回结果，再用官方 Profile 数据排序。
+        $f = Get-GBFeedPumped $Page 'default' $Search 40
+        $postSort = $true
+    } elseif ($rankMode) {
+        $sfwApi = ''
+        if ($R18 -eq 'sfw') { $sfwApi = '-' }
+        if ($CatId -gt 0) { $f = Get-GBIndexPumped $Page $CatId 30 $rankAlias 19567 $sfwApi }
+        else { $f = Get-GBIndexPumped $Page 0 30 $rankAlias 19567 $sfwApi }
+    } elseif ($CatId -gt 0) {
+        $catSort = ''
+        if ($Sort -eq 'new') { $catSort = 'Generic_Newest' }
+        $sfwApi = ''
+        if ($R18 -eq 'sfw') { $sfwApi = '-' }
+        # 分区也必须同时带 Game 过滤；只按 Category 会混进其他游戏的同 ID/同根分区内容。
+        $f = Get-GBIndexPumped $Page $CatId 30 $catSort 19567 $sfwApi
+    } elseif ($Search) {
+        # 搜索走绝区零 Subfeed（接口本身按 Game 19567 限定）。
+        $subSort = 'default'
+        if ($Sort -eq 'new') { $subSort = 'new' }
+        $f = Get-GBFeedPumped $Page $subSort $Search 40
+    } else {
+        # 默认/最新也改用 Mod/Index + Generic_Game=19567，返回体带 _aGame，能逐条校验，
+        # 从根源上杜绝把 GameBanana 其他游戏的 MOD 混进绝区零列表。
+        $catSort = ''
+        if ($Sort -eq 'new') { $catSort = 'Generic_Newest' }
+        $sfwApi = ''
+        if ($R18 -eq 'sfw') { $sfwApi = '-' }
+        $f = Get-GBIndexPumped $Page 0 30 $catSort 19567 $sfwApi
+    }
+
+    $recs = @($f._aRecords)
+    $out = @()
+    foreach ($r in $recs) {
+        if (-not $r -or -not $r._idRow) { continue }
+        # 硬校验：Mod/Index 返回 _aGame。只要不是 19567（绝区零），无论哪个分区/排序都丢弃。
+        if ($r._aGame -and $r._aGame._idRow -and ([int]$r._aGame._idRow -ne 19567)) { continue }
+        $isR18 = (Test-RecordIsR18 $r)
+        if ($R18 -eq 'sfw' -and $isR18) { continue }
+        if ($R18 -eq 'r18' -and (-not $isR18)) { continue }
+        $author = ''
+        if ($r._aSubmitter -and $r._aSubmitter._sName) { $author = [string]$r._aSubmitter._sName }
+        $cat = ''
+        if ($r._aCategory -and $r._aCategory._sName) { $cat = [string]$r._aCategory._sName }
+        elseif ($r._aRootCategory -and $r._aRootCategory._sName) { $cat = [string]$r._aRootCategory._sName }
+        $icon = ''
+        foreach ($obj in @($r._aRootCategory, $r._aCategory, $r._aGame)) {
+            if ($obj -and $obj._sIconUrl) { $icon = [string]$obj._sIconUrl; break }
+        }
+        $date = [string]$r._sDateAdded
+        if (-not $date -and $r._tsDateAdded) { $date = [string]$r._tsDateAdded }
+        $out += [pscustomobject]@{
+            id = [int]$r._idRow
+            name = [string]$r._sName
+            author = $author
+            category = $cat
+            thumb = [string](Get-GBImageUrl $r)
+            icon = $icon
+            images = @(Get-GBImageList $r 4)
+            likes = [int]$r._nLikeCount
+            downloads = [int]$r._nDownloadCount
+            url = [string]$r._sProfileUrl
+            date = $date
+            r18 = [bool]$isR18
+            gameId = 19567
+        }
+    }
+
+    # 榜单/分区页只展示前 18 个，避免一次补齐过多 Profile 拖慢首页。
+    if (($rankMode -or $CatId -gt 0) -and $out.Count -gt 18) { $out = @($out[0..17]) }
+
+    # 正常翻页/首屏绝不再现场抓 Profile 统计：那会把 15 个 MOD 的 ♥/↓ 请求串在页面响应里，
+    # 是下滑后要等 2~3 秒的主因。榜单排序由 GameBanana Mod/Index 服务端完成，卡片先显示已有数据。
+    if ($out.Count -gt 0 -and $script:StatCache) {
+        foreach ($o in $out) {
+            $idKey = [string]$o.id
+            $st = $script:StatCache[$idKey]
+            if ($st) {
+                if ($null -ne $st.like) { $o.likes = [int]$st.like }
+                if ($null -ne $st.dl) { $o.downloads = [int]$st.dl }
+            }
+        }
+    }
+    # 仅“搜索 + 按喜爱/下载排序”这种服务端无法直接排的少数场景才补统计；普通翻页不走这里。
+    if ($postSort -and $out.Count -gt 0) {
+        $ids = @($out | ForEach-Object { [string]$_.id })
+        try { Get-GBStatsBatch $ids 6 } catch { Write-Log ('搜索榜单统计补齐失败: ' + $_.Exception.Message) }
+        if ($script:StatCache) {
+            foreach ($o in $out) {
+                $idKey = [string]$o.id
+                $st = $script:StatCache[$idKey]
+                if ($st) {
+                    if ($null -ne $st.like) { $o.likes = [int]$st.like }
+                    if ($null -ne $st.dl) { $o.downloads = [int]$st.dl }
+                }
+            }
+        }
+    }
+
+    if ($postSort) {
+        if ($Sort -eq 'dl') { $out = @($out | Sort-Object -Property downloads -Descending) }
+        else { $out = @($out | Sort-Object -Property likes -Descending) }
+    }
+    return $out
+}
+
+function Get-GBCoreFeed([int]$Page, [string]$Sort, [string]$Search, [int]$CatId = 0, [string]$R18 = 'all') {
+    if ($Page -lt 1) { $Page = 1 }
+    $listUrl = 'https://api.gamebanana.com/Core/List/New?itemtype=Mod&gameid=19567&page=' + $Page + '&include_updated=1'
+    $listRaw = @(Invoke-GBCoreData $listUrl)
+    $rows = $(if ($listRaw.Count -eq 1 -and $listRaw[0] -is [Array]) { @($listRaw[0]) } else { $listRaw })
+    $ids = @()
+    foreach ($row in $rows) {
+        try { if ([string]$row[0] -eq 'Mod' -and [int]$row[1] -gt 0) { $ids += [int]$row[1] } } catch {}
+    }
+    if ($ids.Count -eq 0) { return @() }
+    Add-Type -AssemblyName System.Net.Http -ErrorAction SilentlyContinue
+    $pool = [runspacefactory]::CreateRunspacePool(1, [Math]::Min(8, $ids.Count))
+    $pool.Open()
+    $jobs = @()
+    $proxy = [Net.WebRequest]::DefaultWebProxy
+    foreach ($modId in $ids) {
+        $ps = [powershell]::Create(); $ps.RunspacePool = $pool
+        $null = $ps.AddScript({
+            param($id, $ua, $proxyObj, $fields)
+            try {
+                Add-Type -AssemblyName System.Net.Http
+                $h = New-Object System.Net.Http.HttpClientHandler
+                if ($proxyObj) { $h.Proxy = $proxyObj; $h.UseProxy = $true } else { $h.UseProxy = $false }
+                $c = New-Object System.Net.Http.HttpClient($h)
+                $c.Timeout = [TimeSpan]::FromSeconds(9)
+                $null = $c.DefaultRequestHeaders.TryAddWithoutValidation('User-Agent', $ua)
+                $u = 'https://api.gamebanana.com/Core/Item/Data?itemtype=Mod&itemid=' + $id + '&fields=' + $fields
+                $body = $c.GetStringAsync($u).GetAwaiter().GetResult()
+                $c.Dispose(); $h.Dispose()
+                return [pscustomobject]@{ id = $id; json = $body }
+            } catch { return $null }
+        }).AddParameters(@{ id = $modId; ua = $script:UA; proxyObj = $proxy; fields = $script:GBCoreFields })
+        $jobs += @{ ps = $ps; h = $ps.BeginInvoke() }
+    }
+    $out = @()
+    foreach ($j in $jobs) {
+        try {
+            $res = $j.ps.EndInvoke($j.h)
+            foreach ($x in @($res)) {
+                if (-not $x -or -not $x.json) { continue }
+                $raw = @($x.json | ConvertFrom-Json)
+                if ($raw.Count -eq 1 -and $raw[0] -is [Array]) { $raw = @($raw[0]) }
+                $p = Convert-GBCoreProfile ([int]$x.id) $raw
+                if (-not $p._aGame -or [int]$p._aGame._idRow -ne 19567) { continue }
+                $r18 = [bool]$p._bIsNsfw
+                if ($R18 -eq 'sfw' -and $r18) { continue }
+                if ($R18 -eq 'r18' -and -not $r18) { continue }
+                if ($CatId -gt 0 -and [int]$p._aRootCategory._idRow -ne $CatId) { continue }
+                if ($Search) {
+                    $hay = ([string]$p._sName + "`n" + [string]$p._aSubmitter._sName + "`n" + [string]$p._sDescription)
+                    if ($hay -notmatch [regex]::Escape($Search)) { continue }
+                }
+                $out += [pscustomobject]@{
+                    id = [int]$p._idRow; name = [string]$p._sName; author = [string]$p._aSubmitter._sName
+                    category = [string]$p._aRootCategory._sName; thumb = [string](Get-GBImageUrl $p); icon = ''
+                    images = @(Get-GBImageList $p 4); likes = [int]$p._nLikeCount; downloads = [int]$p._nDownloadCount
+                    url = [string]$p._sProfileUrl; date = [string]$p._sDateAdded; r18 = $r18; gameId = 19567
+                }
+            }
+        } catch {} finally { $j.ps.Dispose() }
+    }
+    $pool.Close(); $pool.Dispose()
+    if ($ids.Count -gt 0 -and $out.Count -eq 0 -and -not $Search -and $CatId -eq 0 -and $R18 -eq 'all') { throw '官方备用 API 并行读取失败' }
+    if ($Sort -eq 'dl') { $out = @($out | Sort-Object downloads -Descending) }
+    elseif ($Sort -eq 'like') { $out = @($out | Sort-Object likes -Descending) }
+    else { $out = @($out | Sort-Object id -Descending) }
+    return $out
+}
+
+function Get-GBFeedCacheFile { return (Join-Path $script:AppDir 'cache\gb-feed-cache.json') }
+function Save-GBFeedCache([string]$Key, [object[]]$Items) {
+    if ($Items.Count -le 0) { return }
+    try {
+        $all = @{}
+        $f = Get-GBFeedCacheFile
+        if (Test-Path -LiteralPath $f) {
+            $old = Get-Content -LiteralPath $f -Raw -Encoding UTF8 | ConvertFrom-Json
+            foreach ($p in $old.PSObject.Properties) { $all[$p.Name] = $p.Value }
+        }
+        $all[$Key] = @{ saved = (Get-Date).ToString('s'); items = $Items }
+        $dir = Split-Path -Parent $f
+        if (-not (Test-Path -LiteralPath $dir)) { $null = New-Item -ItemType Directory -Path $dir -Force }
+        Write-Utf8NoBom $f ($all | ConvertTo-Json -Depth 8 -Compress)
+    } catch {}
+}
+function Read-GBFeedCache([string]$Key) {
+    try {
+        $f = Get-GBFeedCacheFile
+        if (-not (Test-Path -LiteralPath $f)) { return @() }
+        $all = Get-Content -LiteralPath $f -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($all.PSObject.Properties[$Key]) { return @($all.$Key.items) }
+    } catch {}
+    return @()
+}
+
+function Get-GbFeedItems([int]$Page, [string]$Sort, [string]$Search, [int]$CatId = 0, [string]$R18 = 'all') {
+    $key = ($Page.ToString() + '|' + $Sort + '|' + $Search + '|' + $CatId + '|' + $R18)
+    Set-ZzzPreferredNetwork
+    try {
+        $items = @(Get-GbFeedItemsPrimary $Page $Sort $Search $CatId $R18)
+        $script:LastGBRoute = $(if (Test-ZzzSystemProxy) { 'proxy' } else { 'direct' })
+        Save-GBFeedCache $key $items
+        return $items
+    } catch {}
+    if (Test-ZzzSystemProxy) {
+        try {
+            Set-ZzzDirectNetwork
+            $items = @(Get-GbFeedItemsPrimary $Page $Sort $Search $CatId $R18)
+            $script:LastGBRoute = 'direct'
+            Save-GBFeedCache $key $items
+            return $items
+        } catch {} finally { Set-ZzzPreferredNetwork }
+    }
+    try {
+        $items = @(Get-GBCoreFeed $Page $Sort $Search $CatId $R18)
+        $script:LastGBRoute = 'official-api'
+        Save-GBFeedCache $key $items
+        return $items
+    } catch {}
+    if (Test-ZzzSystemProxy) {
+        try {
+            Set-ZzzDirectNetwork
+            $items = @(Get-GBCoreFeed $Page $Sort $Search $CatId $R18)
+            $script:LastGBRoute = 'official-api'
+            Save-GBFeedCache $key $items
+            return $items
+        } catch {} finally { Set-ZzzPreferredNetwork }
+    }
+    $cached = @(Read-GBFeedCache $key)
+    if ($cached.Count -gt 0) { $script:LastGBRoute = 'cache'; return $cached }
+    $script:LastGBRoute = 'failed'
+    throw 'GameBanana 暂时无法连接，且没有该页的本地缓存'
+}
+
+
+function Install-GBModHeadless([int]$Id) {
+    if ($Id -le 0) { throw '无效的 MOD 编号' }
+    $p = Get-GBProfile $Id
+    if (-not $p -or -not $p._sName) { throw ('没读到 MOD 信息（#' + $Id + '），可能不存在或网络异常') }
+    if ($p._aGame -and $p._aGame._idRow -and ([int]$p._aGame._idRow -ne [int]$script:GBGameId)) {
+        throw ('该 MOD 不属于绝区零专区（GameBanana GameID ' + $script:GBGameId + '），已拒绝安装')
+    }
+    $files = @($p._aFiles)
+    if ($files.Count -eq 0) { throw '该 MOD 没有可下载文件' }
+    $file = $files[0]
+    $ext = [IO.Path]::GetExtension([string]$file._sFile)
+    if (-not $ext) { $ext = '.zip' }
+    $tmp = Join-Path (Get-WorkTempDir) ('zzzgb_' + $Id + '_' + [guid]::NewGuid().ToString('N') + $ext)
+    try {
+        # 代理 -> 直连 -> 官方 CDN；下载后核对官方 MD5。
+        Download-GBFile ([string]$file._sDownloadUrl) $tmp ([string]$p._sProfileUrl) $null ([string]$file._sFile)
+        if (-not (Test-Path -LiteralPath $tmp) -or (Get-Item -LiteralPath $tmp).Length -lt 1) { throw '下载失败或文件为空' }
+        if (Test-IsHtmlFile $tmp) { throw 'GameBanana 返回了网页而非压缩包（可能需要登录/验证）' }
+        if ($file._sMd5Checksum) {
+            $actualMd5 = (Get-FileHash -LiteralPath $tmp -Algorithm MD5).Hash.ToLowerInvariant()
+            if ($actualMd5 -ne ([string]$file._sMd5Checksum).ToLowerInvariant()) { throw '下载文件 MD5 与官方记录不一致，已拒绝安装' }
+        }
+        $extract = Join-Path (Get-WorkTempDir) ('zzzgb_ext_' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $extract -Force | Out-Null
+        try {
+            Expand-ArchiveFile $tmp $extract
+            $root = Get-ModRoot $extract
+            $name = Sanitize-Name ([string]$p._sName)
+            $dest = Ensure-DestFolder $name
+            Copy-ModTree $root $dest
+        } finally {
+            Remove-Item -LiteralPath $extract -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        $author = if ($p._aSubmitter -and $p._aSubmitter._sName) { [string]$p._aSubmitter._sName } else { '未知' }
+        $cat = ''
+        if ($p._aCategory -and $p._aCategory._sName) { $cat = [string]$p._aCategory._sName }
+        Set-CatalogEntry @{
+            folder = (Split-Path -Leaf $dest); name = [string]$p._sName; author = $author
+            authorUrl = ''; source = 'GameBanana'; url = [string]$p._sProfileUrl
+            category = $cat; desc = ''; installedAt = (Get-Date -Format 'yyyy-MM-dd HH:mm')
+        }
+        Update-List
+        return (Split-Path -Leaf $dest)
+    } finally {
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Start-XxmiDownloadAsync([string]$url, [string]$out) {
+    # 插件安装包也优先走 GitHub 加速镜像，避免用户必须开代理。
+    $mirrors = @(Get-DownloadMirrors $url)
+    if ($mirrors.Count -gt 0) { $url = [string]$mirrors[0] }
     try {
         $ps = [powershell]::Create()
         $null = $ps.AddScript({
                 param($u, $o, $ua)
                 try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
                 try {
-                    $wc = New-Object System.Net.WebClient
+                    $wc = (New-Object System.Net.WebClient -Property @{ Proxy = [System.Net.WebRequest]::DefaultWebProxy })
                     $wc.Headers.Add('User-Agent', $ua)
                     $wc.DownloadFile($u, $o)
                 } catch {
@@ -5880,6 +7624,585 @@ function Update-XxmiButton {
     $script:XxmiState = $st
 }
 
+# ----------------------------------------------------------------------------
+# Wallpaper Engine 壁纸库
+# 只读 Steam 的 libraryfolders.vdf 和 431960 创意工坊目录，不启动 WE、不联网。
+# 能直接用的只有 Video / Picture；Scene（3D）、Web（网页）需要 WE 自己的引擎，这里只提供预览图。
+# ----------------------------------------------------------------------------
+function Get-SteamLibraries {
+    $res = New-Object System.Collections.ArrayList
+    $seenLower = @{}
+    $sp = ''
+    try { $sp = [string](Get-ItemProperty -Path 'HKCU:\Software\Valve\Steam' -Name SteamPath -ErrorAction Stop).SteamPath } catch {}
+    if (-not $sp) { try { $sp = [string](Get-ItemProperty -Path 'HKLM:\SOFTWARE\WOW6432Node\Valve\Steam' -Name InstallPath -ErrorAction Stop).InstallPath } catch {} }
+    $vdfDirs = @()
+    if ($sp) {
+        $vdf = Join-Path $sp 'steamapps\libraryfolders.vdf'
+        if (Test-Path -LiteralPath $vdf) {
+            try {
+                $txt = [IO.File]::ReadAllText($vdf)
+                foreach ($m in [regex]::Matches($txt, '"path"\s+"([^"]+)"')) {
+                    $p = $m.Groups[1].Value -replace '\\\\', '\'
+                    if ($p) { $vdfDirs += $p }
+                }
+            } catch {}
+        }
+    }
+    foreach ($p in (@($sp) + $vdfDirs)) {
+        if (-not $p) { continue }
+        try {
+            $full = [IO.Path]::GetFullPath($p)
+            $k = $full.ToLowerInvariant()
+            if ((Test-Path -LiteralPath $full) -and -not $seenLower.ContainsKey($k)) {
+                $seenLower[$k] = $true
+                $res.Add($full) | Out-Null
+            }
+        } catch {}
+    }
+    return $res
+}
+
+function Get-StaticWallpaperThumb([string]$preview) {
+    if (-not $preview -or $preview -notmatch '\.gif$') { return $preview }
+    try {
+        $thumbDir = Join-Path $script:AppDir 'thumbs'
+        if (-not (Test-Path -LiteralPath $thumbDir)) { New-Item -ItemType Directory -Path $thumbDir -Force | Out-Null }
+        $key = Split-Path -Leaf (Split-Path -Parent $preview)
+        $dest = Join-Path $thumbDir ($key + '-' + [IO.Path]::GetFileNameWithoutExtension($preview) + '.jpg')
+        if (Test-Path -LiteralPath $dest) {
+            try { if ((Get-Item -LiteralPath $dest).LastWriteTimeUtc -ge (Get-Item -LiteralPath $preview).LastWriteTimeUtc) { return $dest } } catch {}
+        }
+        Add-Type -AssemblyName System.Drawing -ErrorAction SilentlyContinue
+        $src = [System.Drawing.Image]::FromFile($preview)
+        try {
+            if ($src.FrameDimensionsList.Count -gt 0) {
+                $dim = New-Object System.Drawing.Imaging.FrameDimension($src.FrameDimensionsList[0])
+                $src.SelectActiveFrame($dim, 0) | Out-Null
+            }
+            $bmp = New-Object System.Drawing.Bitmap($src.Width, $src.Height, [System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            try {
+                $g.Clear([System.Drawing.Color]::Black)
+                $g.DrawImage($src, 0, 0, $src.Width, $src.Height)
+                $bmp.Save($dest, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+            } finally { $g.Dispose(); $bmp.Dispose() }
+        } finally { $src.Dispose() }
+        if (Test-Path -LiteralPath $dest) { return $dest }
+    } catch {}
+    return $preview
+}
+
+function Get-WallpaperEngineProjects {
+    $out = New-Object System.Collections.ArrayList
+    $seen = @{}
+    $seenIds = @{}
+    try { if (-not $script:WeShell) { $script:WeShell = New-Object -ComObject Shell.Application } } catch {}
+    foreach ($lib in (Get-SteamLibraries)) {
+        $roots = @(
+            (Join-Path $lib 'steamapps\workshop\content\431960'),
+            (Join-Path $lib 'steamapps\common\Wallpaper Engine\projects\defaultprojects'),
+            (Join-Path $lib 'steamapps\common\Wallpaper Engine\projects\myprojects')
+        )
+        foreach ($root in $roots) {
+            if (-not (Test-Path -LiteralPath $root)) { continue }
+            $files = @()
+            try { $files = [IO.Directory]::EnumerateFiles($root, 'project.json', [IO.SearchOption]::AllDirectories) } catch { continue }
+            foreach ($pj in $files) {
+                try {
+                    $dir = Split-Path -Parent $pj
+                    if ($seen.ContainsKey($dir.ToLowerInvariant())) { continue }
+                    $raw = [IO.File]::ReadAllText($pj, [Text.Encoding]::UTF8)
+                    try {
+                        $o = $raw | ConvertFrom-Json
+                    } catch {
+                        # Windows PowerShell 5.1 对部分老工坊 project.json（preset 里带全角引号/坏字符）会解析失败；
+                        # 这类项目仍然有 title/preview，宽松提取后照常展示，不能让壁纸库莫名少几张。
+                        $titleM = [regex]::Match($raw, '"title"\s*:\s*"([^"]*)"')
+                        $prevM = [regex]::Match($raw, '"preview"\s*:\s*"([^"]*)"')
+                        $widM = [regex]::Match($raw, '"workshopid"\s*:\s*"([^"]*)"')
+                        $o = [pscustomobject]@{
+                            title = $(if ($titleM.Success) { $titleM.Groups[1].Value } else { Split-Path -Leaf $dir })
+                            preview = $(if ($prevM.Success) { $prevM.Groups[1].Value } else { '' })
+                            file = ''; type = 'other'
+                            workshopid = $(if ($widM.Success) { $widM.Groups[1].Value } else { '' })
+                            contentrating = 'Unrated'; tags = @(); general = $null
+                        }
+                    }
+                    $type = ([string]$o.type).ToLower()
+                    if (-not $type) { $type = 'other' }
+                    $seen[$dir.ToLowerInvariant()] = $true
+                    $file = ''
+                    if ($o.file) { $file = Join-Path $dir ([string]$o.file) }
+                    $prev = ''
+                    if ($o.preview) { $prev = Join-Path $dir ([string]$o.preview) }
+                    $kind = Get-WallpaperKind $type $file $prev
+                    # 同一创意工坊 ID 可能被多个库/软链接目录重复枚举；按 ID 去重。
+                    $idKey = if ($o.workshopid) { 'id:' + ([string]$o.workshopid).ToLowerInvariant() } else { 'dir:' + $dir.ToLowerInvariant() }
+                    if ($seenIds.ContainsKey($idKey)) { continue }
+                    $seenIds[$idKey] = $true
+                    $title = if ($o.title) { [string]$o.title } else { Split-Path -Leaf $dir }
+                    $pw = 0; $ph = 0
+                    if ($kind -eq 'video' -and $file -and (Test-Path -LiteralPath $file)) {
+                        try {
+                            $folder = $script:WeShell.Namespace((Split-Path -Parent $file))
+                            $it = $folder.ParseName((Split-Path -Leaf $file))
+                            $w = $it.ExtendedProperty('System.Video.FrameWidth')
+                            $h = $it.ExtendedProperty('System.Video.FrameHeight')
+                            if ($w) { $pw = [int]$w }; if ($h) { $ph = [int]$h }
+                        } catch {}
+                    }
+                    if (($pw -le 0 -or $ph -le 0) -and ($kind -eq 'image' -or $kind -eq 'gif') -and $file -and (Test-Path -LiteralPath $file)) {
+                        try {
+                            $img = [System.Drawing.Image]::FromFile($file)
+                            try { $pw = [int]$img.Width; $ph = [int]$img.Height } finally { $img.Dispose() }
+                        } catch {}
+                    }
+                    if (($pw -le 0 -or $ph -le 0) -and $prev -and (Test-Path -LiteralPath $prev)) {
+                        try {
+                            $img = [System.Drawing.Image]::FromFile($prev)
+                            try { $pw = [int]$img.Width; $ph = [int]$img.Height } finally { $img.Dispose() }
+                        } catch {}
+                    }
+                    $rating = [string]$o.contentrating
+                    if (-not $rating) { $rating = 'Unrated' }
+                    $tags = @()
+                    try { $tags = @($o.tags | ForEach-Object { [string]$_ }) } catch {}
+                    $props = @()
+                    try {
+                        if ($o.general.properties) {
+                            foreach ($p in $o.general.properties.PSObject.Properties) {
+                                $props += [pscustomobject]@{ name = [string]$p.Name; label = [string]$p.Value.text; type = [string]$p.Value.type; value = $p.Value.value }
+                            }
+                        }
+                    } catch {}
+                    $orient = if ($pw -gt 0 -and $ph -gt 0) { if ($pw -ge $ph) { 'landscape' } else { 'portrait' } } else { 'unknown' }
+                    # GIF 分类要让卡片真正动起来；其他视频预览仍转静态 JPG，避免一次加载几百张动图。
+                    $thumb = if ($kind -eq 'gif') { if ($prev) { $prev } else { $file } } else { Get-StaticWallpaperThumb $prev }
+                    $out.Add([pscustomobject]@{
+                        Title = $title; Type = $type; Kind = $kind; Gif = ($kind -eq 'gif'); Dir = $dir; File = $file; Preview = $prev
+                        Thumb = $thumb
+                        Id = $(if ($o.workshopid) { [string]$o.workshopid } else { Split-Path -Leaf $dir })
+                        Rating = $rating; Tags = $tags; PreviewW = $pw; PreviewH = $ph; Orientation = $orient
+                        Props = $props; Source = 'we'
+                    }) | Out-Null
+                } catch {}
+            }
+        }
+    }
+    # 能播的排前面，同类型按名字排
+    return @($out | Sort-Object @{ Expression = { switch ($_.Kind) { 'video' { 0 } 'gif' { 1 } 'image' { 2 } default { 3 } } } }, @{ Expression = { $_.Title.ToLower() } })
+}
+
+function Get-WallpaperKind([string]$type, [string]$file, [string]$preview) {
+    # Wallpaper Engine 里真正的 GIF 壁纸有两种：
+    # 1) type=image 且加载文件是 .gif（用户直接导入 GIF）；
+    # 2) type=scene 但模板文件是 gifscene.json（WE 的“GIF background”模板，实际 GIF 打进 pkg）。
+    # 不能只看预览图后缀（视频壁纸的预览也常是 preview.gif），要先看真正加载的文件。
+    $t = ([string]$type).ToLowerInvariant()
+    if ($file -match '\.gif$') { return 'gif' }
+    if ($file -and ((Split-Path -Leaf $file) -match '^gifscene\.json$')) { return 'gif' }
+    if ($t -eq 'video') { return 'video' }
+    # 少数创意工坊项目没有 type / file，只剩一个 preview.gif；这类应归到 GIF，而不是隐藏或标成场景。
+    if (-not $file -and $preview -match '\.gif$') { return 'gif' }
+    if ($t -eq 'image' -or $t -eq 'picture') { return 'image' }
+    return 'other'
+}
+
+function Get-WeTypeName([string]$kind, [string]$type) {
+    switch ($kind) {
+        'video' { return '视频' }
+        'image' { return '图片' }
+        'gif' { return 'GIF' }
+        default {
+            if ($type -eq 'scene') { return '场景（仅预览）' }
+            if ($type -eq 'web') { return '网页（仅预览）' }
+            if ($type -eq 'application') { return '应用（不支持）' }
+            return '其他'
+        }
+    }
+}
+
+function Get-CustomWallpaperProjects {
+    $out = New-Object System.Collections.ArrayList
+    $seen = @{}
+    $roots = @(
+        (Join-Path $script:AppDir 'wallpapers'),
+        (Join-Path $script:AppDir 'workshop')
+    )
+    foreach ($root in $roots) {
+        if (-not (Test-Path -LiteralPath $root)) { continue }
+        # DepotDownloader 下载下来的创意工坊目录仍带 project.json
+        $projects = @()
+        try { $projects = [IO.Directory]::EnumerateFiles($root, 'project.json', [IO.SearchOption]::AllDirectories) } catch {}
+        foreach ($pj in $projects) {
+            try {
+                $dir = Split-Path -Parent $pj
+                $o = [IO.File]::ReadAllText($pj, [Text.Encoding]::UTF8) | ConvertFrom-Json
+                $type = ([string]$o.type).ToLower()
+                $file = if ($o.file) { Join-Path $dir ([string]$o.file) } else { '' }
+                $prev = if ($o.preview) { Join-Path $dir ([string]$o.preview) } else { '' }
+                $kind = Get-WallpaperKind $type $file $prev
+                $idKey = if ($o.workshopid) { 'id:' + ([string]$o.workshopid).ToLowerInvariant() } else { 'dir:' + $dir.ToLowerInvariant() }
+                if ($seen.ContainsKey($idKey)) { continue }
+                $seen[$idKey] = $true
+                $title = if ($o.title) { [string]$o.title } else { Split-Path -Leaf $dir }
+                $pw = 0; $ph = 0
+                if ($prev -and (Test-Path -LiteralPath $prev)) {
+                    try {
+                        $img = [System.Drawing.Image]::FromFile($prev)
+                        try { $pw = [int]$img.Width; $ph = [int]$img.Height } finally { $img.Dispose() }
+                    } catch {}
+                }
+                $thumb = if ($kind -eq 'gif') { if ($prev) { $prev } else { $file } } else { $prev }
+                $out.Add([pscustomobject]@{
+                    Title = $title; Type = $type; Kind = $kind; Gif = ($kind -eq 'gif'); Dir = $dir; File = $file; Preview = $prev; Thumb = $thumb
+                    Id = $(if ($o.workshopid) { [string]$o.workshopid } else { Split-Path -Leaf $dir })
+                    Rating = $(if ($o.contentrating) { [string]$o.contentrating } else { 'Unrated' })
+                    Tags = @(); PreviewW = $pw; PreviewH = $ph
+                    Orientation = $(if ($pw -gt 0 -and $ph -gt 0) { if ($pw -ge $ph) { 'landscape' } else { 'portrait' } } else { 'unknown' })
+                    Props = @(); Source = 'workshop'
+                }) | Out-Null
+            } catch {}
+        }
+        # 直接放进 wallpapers 的图片 / 视频
+        if ($root -eq (Join-Path $script:AppDir 'wallpapers')) {
+            try {
+                $files = @(Get-ChildItem -LiteralPath $root -File -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Extension -match '^\.(mp4|webm|mov|m4v|jpg|jpeg|png|gif|webp|bmp)$' })
+                foreach ($f in $files) {
+                    $fileKey = 'file:' + $f.FullName.ToLowerInvariant()
+                    if ($seen.ContainsKey($fileKey)) { continue }
+                    $seen[$fileKey] = $true
+                    $type = if ($f.Extension -match '^\.(mp4|webm|mov|m4v)$') { 'video' } else { 'image' }
+                    $kind = Get-WallpaperKind $type $f.FullName $f.FullName
+                    $prev = $f.FullName
+                    if ($kind -eq 'video') {
+                        $poster = [IO.Path]::ChangeExtension($f.FullName, '.jpg')
+                        if (Test-Path -LiteralPath $poster) { $prev = $poster } else { $prev = '' }
+                    }
+                    $pw = 0; $ph = 0
+                    if ($prev) { try { $img = [System.Drawing.Image]::FromFile($prev); try { $pw = $img.Width; $ph = $img.Height } finally { $img.Dispose() } } catch {} }
+                    $out.Add([pscustomobject]@{
+                        Title = [IO.Path]::GetFileNameWithoutExtension($f.Name); Type = $kind; Kind = $kind; Gif = ($kind -eq 'gif')
+                        Dir = $root; File = $f.FullName; Preview = $prev; Thumb = $prev; Id = $f.Name
+                        Rating = 'Everyone'; Tags = @(); PreviewW = $pw; PreviewH = $ph
+                        Orientation = $(if ($pw -gt 0 -and $ph -gt 0) { if ($pw -ge $ph) { 'landscape' } else { 'portrait' } } else { 'unknown' })
+                        Props = @(); Source = 'custom'
+                    }) | Out-Null
+                }
+            } catch {}
+        }
+    }
+    return @($out)
+}
+
+function Get-SteamClientInfo {
+    $steamPath = ''
+    try { $steamPath = [string](Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction Stop).SteamPath } catch {}
+    if (-not $steamPath) {
+        foreach ($p in @((Join-Path ${env:ProgramFiles(x86)} 'Steam'), (Join-Path $env:ProgramFiles 'Steam'))) {
+            if (Test-Path -LiteralPath $p) { $steamPath = $p; break }
+        }
+    }
+    $running = @(Get-Process -Name 'steam' -ErrorAction SilentlyContinue).Count -gt 0
+    $logged = $false; $account = ''; $persona = ''
+    try {
+        $vdf = Join-Path $steamPath 'config\loginusers.vdf'
+        if (Test-Path -LiteralPath $vdf) {
+            $txt = [IO.File]::ReadAllText($vdf, [Text.Encoding]::UTF8)
+            foreach ($m in [regex]::Matches($txt, '"(\d{6,})"\s*\{([^}]*)\}')) {
+                $body = $m.Groups[2].Value
+                $acct = [regex]::Match($body, '"AccountName"\s*"([^"]*)"').Groups[1].Value
+                $name = [regex]::Match($body, '"PersonaName"\s*"([^"]*)"').Groups[1].Value
+                $recent = [regex]::Match($body, '"MostRecent"\s*"([^"]*)"').Groups[1].Value
+                if ($recent -eq '1' -or -not $account) { $account = $acct; $persona = $name; if ($recent -eq '1') { $logged = $true } }
+            }
+            if (-not $logged -and $account) { $logged = $running }
+        }
+    } catch {}
+    if (-not $persona) { $persona = $account }
+    $we = ''
+    try {
+        foreach ($lib in (Get-SteamLibraries)) {
+            $common = Join-Path $lib 'steamapps\common'
+            if (-not (Test-Path -LiteralPath $common)) { continue }
+            $weDir = Get-ChildItem -LiteralPath $common -Directory -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -match 'wallpaper[ _-]?engine' } | Select-Object -First 1
+            if ($weDir) {
+                foreach ($exeName in @('wallpaper32.exe', 'wallpaper64.exe')) {
+                    $exe = Join-Path $weDir.FullName $exeName
+                    if (Test-Path -LiteralPath $exe) { $we = $exe; break }
+                }
+                if ($we) { break }
+            }
+        }
+    } catch {}
+    $depot = Join-Path $script:AppDir 'tools\DepotDownloader.exe'
+    $cache = Join-Path $script:AppDir 'workshop'
+    return [pscustomobject]@{
+        steamPath = $steamPath; running = $running; loggedIn = $logged; account = $account; persona = $persona
+        weExe = $we; weInstalled = [bool]$we
+        depotReady = [bool](Test-Path -LiteralPath $depot); cache = $cache
+    }
+}
+
+function Get-SteamWorkshopFeed([string]$sort, [int]$days, [string]$q, [int]$page) {
+    $browse = switch ($sort) {
+        'latest' { 'mostrecent' }
+        'updated' { 'lastupdated' }
+        'subscribed' { 'mostsubscribed' }
+        'favorited' { 'mostfavorited' }
+        'created' { 'mostrecent' }
+        'toprated' { 'toprated' }
+        default { 'trend' }
+    }
+    $u = 'https://steamcommunity.com/workshop/browse/?appid=431960&browsesort=' + $browse + '&section=readonly&p=' + ([Math]::Max(1, $page))
+    if ($days -gt 0 -and $browse -eq 'trend') { $u += '&days=' + $days }
+    if ($q) { $u += '&searchtext=' + [uri]::EscapeDataString($q) }
+    $resp = Invoke-WebRequest -Uri $u -UseBasicParsing -TimeoutSec 25 -Headers @{ 'User-Agent' = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36'; 'Accept-Language' = 'zh-CN,zh;q=0.9' }
+    $txt = [string]$resp.Content
+    $txt = $txt.Replace('\"', '"')
+    $items = New-Object System.Collections.ArrayList
+    $seen = @{}
+    foreach ($m in [regex]::Matches($txt, '"publishedfileid":"(\d+)".*?"link_tags":\[\]\}')) {
+        try {
+            $raw = '{' + $m.Value
+            $o = $raw | ConvertFrom-Json
+            $id = [string]$o.publishedfileid
+            if (-not $id -or $seen.ContainsKey($id)) { continue }
+            $seen[$id] = $true
+            $tags = @()
+            $tagNames = @()
+            foreach ($t in @($o.tags)) {
+                $n = [string]$t.display_name
+                if (-not $n) { $n = [string]$t.tag }
+                if ($n) { $tags += [pscustomobject]@{ tag = [string]$t.tag; name = $n }; $tagNames += $n }
+            }
+            $lower = ($tagNames -join '|').ToLowerInvariant()
+            $type = if ($lower -match '\bgif\b') { 'gif' } elseif ($lower -match '\bscene\b') { 'scene' } elseif ($lower -match '\bweb\b') { 'web' } elseif ($lower -match '\bvideo\b') { 'video' } else { 'other' }
+            $rating = if ($lower -match 'everyone') { 'everyone' } elseif ($lower -match 'pg13|questionable') { 'pg13' } elseif ($lower -match 'mature|adult') { 'mature' } else { 'unrated' }
+            $res = [regex]::Match(($tagNames -join ' '), '(\d{3,5})\s*x\s*(\d{3,5})')
+            $rw = 0; $rh = 0
+            if ($res.Success) { $rw = [int]$res.Groups[1].Value; $rh = [int]$res.Groups[2].Value }
+            $items.Add([pscustomobject]@{
+                id = $id; title = [string]$o.title; preview = [string]$o.preview_url
+                creator = [string]$o.creator; desc = [string]$o.short_description
+                subscriptions = [int]$o.subscriptions; favorited = [int]$o.favorited
+                created = [int64]$o.time_created; updated = [int64]$o.time_updated
+                size = [int64]$o.file_size; tags = $tags; tagNames = $tagNames
+                type = $type; rating = $rating; width = $rw; height = $rh
+                url = 'https://steamcommunity.com/sharedfiles/filedetails/?id=' + $id
+            }) | Out-Null
+        } catch {}
+    }
+    return @($items)
+}
+
+function Repair-WallpaperWorkshop {
+    $s = Get-SteamClientInfo
+    $lines = New-Object System.Collections.ArrayList
+    try {
+        if (-not $s.depotReady) {
+            $lines.Add('直连下载组件缺失：重新安装最新版可恢复 tools\DepotDownloader.exe') | Out-Null
+        } else { $lines.Add('直连下载组件：正常') | Out-Null }
+        if ($s.steamPath) { $lines.Add('Steam 客户端：' + $s.steamPath) | Out-Null } else { $lines.Add('未找到 Steam 客户端') | Out-Null }
+        if (-not $s.running) {
+            try { if ($s.steamPath) { Start-Process (Join-Path $s.steamPath 'steam.exe') | Out-Null; $lines.Add('已尝试启动 Steam 客户端') | Out-Null } } catch { $lines.Add('启动 Steam 失败：' + $_.Exception.Message) | Out-Null }
+        }
+        if ($s.weInstalled) { $lines.Add('Wallpaper Engine：正常') | Out-Null } else { $lines.Add('未检测到 Wallpaper Engine') | Out-Null }
+        New-Item -ItemType Directory -Path $s.cache -Force | Out-Null
+        Get-ChildItem -LiteralPath $s.cache -File -Filter '*.part' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+        $lines.Add('下载缓存：已重置') | Out-Null
+        return [pscustomobject]@{ ok = $s.depotReady -and [bool]$s.steamPath; lines = @($lines); steam = $s }
+    } catch {
+        return [pscustomobject]@{ ok = $false; lines = @('修复失败：' + $_.Exception.Message); steam = $s }
+    }
+}
+
+function Start-WorkshopDownload([string]$id, [string]$title) {
+    $s = Get-SteamClientInfo
+    if (-not $s.depotReady) { throw '直连下载组件缺失，请先点「修复工具」或重新安装管理器' }
+    $safeId = [regex]::Replace($id, '[^0-9]', '')
+    if (-not $safeId) { throw '无效的创意工坊编号' }
+    $dir = Join-Path $s.cache $safeId
+    New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    $depot = Join-Path $script:AppDir 'tools\DepotDownloader.exe'
+    $cmd = Join-Path $s.cache ('download-' + $safeId + '.cmd')
+    $text = @"
+@echo off
+chcp 65001 >nul
+title 绝区零MOD管理器 - 创意工坊直连下载
+echo 正在下载创意工坊壁纸：$title
+echo 首次使用会显示 Steam 登录二维码，请用 Steam 手机令牌扫码。
+echo 下载完成后回到管理器点「刷新壁纸」。
+echo.
+"$depot" -app 431960 -pubfile $safeId -dir "$dir" -qr
+echo.
+echo 下载结束。按任意键关闭窗口。
+pause >nul
+"@
+    [IO.File]::WriteAllText($cmd, $text, (New-Object Text.UTF8Encoding($false)))
+    Start-Process 'cmd.exe' -ArgumentList '/c', ('"' + $cmd + '"') -WorkingDirectory $s.cache | Out-Null
+    return [pscustomobject]@{ started = $true; dir = $dir; cmd = $cmd }
+}
+
+# 壁纸库选择器：左边列表（带预览缩略图，异步加载），右边大图预览
+function Show-WallpaperPicker($parent) {
+    if (-not $script:WeProjects) { $script:WeProjects = @(Get-WallpaperEngineProjects) }
+    $items = @($script:WeProjects)
+    if ($items.Count -eq 0) {
+        Show-InfoBox ('没有找到 Wallpaper Engine 壁纸库。' + "
+" + '需要先安装 Steam 版 Wallpaper Engine，并在创意工坊订阅过壁纸；' + "
+" + '装在其它盘也可以，管理器会读 Steam 的 libraryfolders.vdf 自动找到。') '壁纸引擎' 'Warning'
+        return $null
+    }
+
+    $f = New-Object System.Windows.Forms.Form
+    $f.Text = '从壁纸引擎选择（共 ' + $items.Count + ' 个）'
+    $f.Width = 820; $f.Height = 560
+    $f.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterParent
+    $f.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
+    $f.MaximizeBox = $false; $f.MinimizeBox = $false
+    $f.BackColor = $script:C_BG; $f.ForeColor = $script:C_FG
+    $f.Font = New-ZzzFont (9)
+    $f.TopMost = $true
+
+    $lv = New-Object System.Windows.Forms.ListView
+    $lv.Left = 14; $lv.Top = 14; $lv.Width = 500; $lv.Height = 460
+    $lv.View = [System.Windows.Forms.View]::Details
+    $lv.FullRowSelect = $true
+    $lv.MultiSelect = $false
+    $lv.HideSelection = $false
+    $lv.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+    $lv.BackColor = $script:C_PANEL; $lv.ForeColor = $script:C_FG
+    $lv.Columns.Add('壁纸', 360) | Out-Null
+    $lv.Columns.Add('类型', 110) | Out-Null
+
+    $il = New-Object System.Windows.Forms.ImageList
+    $il.ImageSize = New-Object System.Drawing.Size(56, 56)
+    $il.ColorDepth = [System.Windows.Forms.ColorDepth]::Depth32Bit
+    $lv.SmallImageList = $il
+
+    $prev = New-Object System.Windows.Forms.PictureBox
+    $prev.Left = 528; $prev.Top = 14; $prev.Width = 262; $prev.Height = 160
+    $prev.SizeMode = [System.Windows.Forms.PictureBoxSizeMode]::Zoom
+    $prev.BackColor = $script:C_PANEL
+
+    $lblInfo = New-Object System.Windows.Forms.Label
+    $lblInfo.Left = 528; $lblInfo.Top = 184; $lblInfo.Width = 262; $lblInfo.Height = 120
+    $lblInfo.ForeColor = $script:C_DIM
+
+    $lblTip = New-Object System.Windows.Forms.Label
+    $lblTip.Left = 528; $lblTip.Top = 306; $lblTip.Width = 262; $lblTip.Height = 60
+    $lblTip.ForeColor = $script:C_DIM
+    $lblTip.Text = '视频会跟着管理器播放；场景/网页壁纸只能用它的预览图当静态底。'
+
+    $btnUse = New-FlatButton '使用这个壁纸' 140
+    $btnUse.Left = 528; $btnUse.Top = 372
+    $btnUse.Enabled = $false
+    $btnPrev = New-FlatButton '用预览图' 110
+    $btnPrev.Left = 680; $btnPrev.Top = 372
+    $btnPrev.Enabled = $false
+    $btnCancel = New-FlatButton '取消' 90
+    $btnCancel.Left = 700; $btnCancel.Top = 452
+    $btnCancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+
+    foreach ($c in @($lv, $prev, $lblInfo, $lblTip, $btnUse, $btnPrev, $btnCancel)) { $f.Controls.Add($c) }
+    $f.CancelButton = $btnCancel
+
+    $script:WePickResult = $null
+    foreach ($it in $items) {
+        $li = New-Object System.Windows.Forms.ListViewItem([string]$it.Title)
+        $li.SubItems.Add((Get-WeTypeName $it.Kind $it.Type)) | Out-Null
+        $li.Tag = $it
+        $lv.Items.Add($li) | Out-Null
+    }
+    # 预览图异步加载：310 个壁纸不能一次性解码（那是好几秒）
+    $script:WeThumbQueue = New-Object System.Collections.ArrayList
+    for ($i = 0; $i -lt $items.Count; $i++) {
+        $null = $script:WeThumbQueue.Add([pscustomobject]@{ Index = $i; Item = $lv.Items[$i]; Preview = [string]$items[$i].Preview })
+    }
+    $script:WeThumbTimer = New-Object System.Windows.Forms.Timer
+    $script:WeThumbTimer.Interval = 40
+    $script:WeThumbTimer.Add_Tick({
+        try {
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            while ($script:WeThumbQueue.Count -gt 0 -and $sw.ElapsedMilliseconds -lt 25) {
+                $q = $script:WeThumbQueue[0]
+                $script:WeThumbQueue.RemoveAt(0)
+                $p = [string]$q.Preview
+                if (-not $p -or -not (Test-Path -LiteralPath $p)) { continue }
+                try {
+                    $t = New-ThumbImage $p 56
+                    if ($t) {
+                        $null = $il.Images.Add($t)
+                        $q.Item.ImageIndex = [int]$il.Images.Count - 1
+                    }
+                } catch {}
+            }
+            if ($script:WeThumbQueue.Count -eq 0) { $script:WeThumbTimer.Stop() }
+        } catch { try { $script:WeThumbTimer.Stop() } catch {} }
+    })
+    $script:WeThumbTimer.Start()
+
+    $showSel = {
+        try {
+            $sel = $lv.SelectedItems
+            if ($sel.Count -eq 0) { return }
+            $it = $sel[0].Tag
+            $prev.Image = $null
+            if ($it.Preview -and (Test-Path -LiteralPath $it.Preview)) {
+                try {
+                    $img = [System.Drawing.Image]::FromFile([string]$it.Preview)
+                    $prev.Image = $img
+                } catch {}
+            }
+            $lblInfo.Text = ([string]$it.Title + "
+" + '类型：' + (Get-WeTypeName $it.Kind $it.Type) + "
+" + '来源：' + [string]$it.Dir)
+            $btnUse.Enabled = ($it.Kind -eq 'video' -or $it.Kind -eq 'image')
+            $btnPrev.Enabled = [bool]($it.Preview -and (Test-Path -LiteralPath $it.Preview))
+        } catch {}
+    }
+    $lv.Add_SelectedIndexChanged({ & $showSel })
+    $lv.Add_DoubleClick({ if ($btnUse.Enabled) { $btnUse.PerformClick() } })
+
+    $apply = {
+        param($kind, $path)
+        if (-not $path) { return }
+        Set-Background $kind $path $script:BgDlgVal
+        if ($script:BgKind -ne $kind) {
+            Show-InfoBox '这个壁纸加载不了（视频可能不是 H.264，或文件已被清理），已保持原背景。' '壁纸引擎' 'Warning'
+            return
+        }
+        $script:WePickResult = @{ Kind = $kind; Path = $path }
+        $f.DialogResult = [System.Windows.Forms.DialogResult]::OK
+        $f.Close()
+    }
+    $btnUse.Add_Click({
+        try {
+            $sel = $lv.SelectedItems
+            if ($sel.Count -eq 0) { return }
+            $it = $sel[0].Tag
+            if ($it.Kind -eq 'video' -or $it.Kind -eq 'image') { & $apply $it.Kind ([string]$it.File) }
+        } catch {}
+    })
+    $btnPrev.Add_Click({
+        try {
+            $sel = $lv.SelectedItems
+            if ($sel.Count -eq 0) { return }
+            $it = $sel[0].Tag
+            if ($it.Preview -and (Test-Path -LiteralPath $it.Preview)) { & $apply 'image' ([string]$it.Preview) }
+        } catch {}
+    })
+
+    try { $f.ShowDialog($parent) | Out-Null } finally {
+        try { $script:WeThumbTimer.Stop(); $script:WeThumbTimer.Dispose() } catch {}
+        try { if ($prev.Image) { $prev.Image.Dispose() } } catch {}
+    }
+    return $script:WePickResult
+}
+
 function Show-BackgroundDialog {
     $f = New-Object System.Windows.Forms.Form
     $f.Text = '背景设置'
@@ -5916,6 +8239,10 @@ function Show-BackgroundDialog {
     if ($script:BgMotion) { $mSel = '动效：播放' }
     $btnMotion = New-FlatButton $mSel 116
     $btnMotion.Left = 366; $btnMotion.Top = 48
+
+    # 壁纸引擎：读 Steam 创意工坊 431960（含其它盘的 SteamLibrary），视频可直接当动态底
+    $btnWe = New-FlatButton '壁纸引擎…' 120
+    $btnWe.Left = 490; $btnWe.Top = 48
 
     # 预览
     $prev = New-Object System.Windows.Forms.Panel
@@ -5990,7 +8317,7 @@ function Show-BackgroundDialog {
     $btnCancel.Left = 346; $btnCancel.Top = 316
     $btnCancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
 
-    foreach ($c in @($lblTitle, $btnGrad, $btnImg, $btnVid, $btnMotion, $prev, $lblCur, $lblTip, $lblScrim, $slScrim, $lblScrimVal, $btnOk, $btnCancel)) { $f.Controls.Add($c) }
+    foreach ($c in @($lblTitle, $btnGrad, $btnImg, $btnVid, $btnMotion, $btnWe, $prev, $lblCur, $lblTip, $lblScrim, $slScrim, $lblScrimVal, $btnOk, $btnCancel)) { $f.Controls.Add($c) }
     $f.AcceptButton = $btnOk
     $f.CancelButton = $btnCancel
 
@@ -6024,6 +8351,12 @@ function Show-BackgroundDialog {
     & $refresh
 
     $btnGrad.Add_Click({ Set-Background 'gradient' '' $script:BgDlgVal; & $refresh })
+    $btnWe.Add_Click({
+        try {
+            $r = Show-WallpaperPicker $f
+            if ($r) { & $refresh }
+        } catch { Write-Log ('壁纸引擎选择失败: ' + $_.Exception.Message) }
+    })
     $btnImg.Add_Click({
         $ofd = New-Object System.Windows.Forms.OpenFileDialog
         $ofd.Title = '选一张图片当背景'
@@ -6645,6 +8978,8 @@ function Build-UI {
     $script:ListView.Columns.Add('来源', 80) | Out-Null
     $script:ListView.Columns.Add('状态', 60) | Out-Null
     $script:ListView.Columns.Add('备注', 200) | Out-Null
+    $script:ListCols = @(200, 110, 80, 60, 200)
+    $script:ListRowWidth = 850
     $split.Panel1.Controls.Add($script:ListView)
     # 立即创建窗口句柄，否则首次显示时原生控件会重置 Checked 状态并误触发事件
     try { $script:ListView.CreateControl() | Out-Null } catch {}
@@ -6687,6 +9022,9 @@ function Build-UI {
             $lv.Columns[2].Width = $c2
             $lv.Columns[3].Width = $c3
             $lv.Columns[4].Width = $c4
+            # 行绘制在 C# 里一次画完整行，列宽必须同步给它（否则文字会串格）
+            $script:ListCols = @([int]$lv.Columns[0].Width, [int]$lv.Columns[1].Width, [int]$lv.Columns[2].Width, [int]$lv.Columns[3].Width, [int]$lv.Columns[4].Width)
+            $script:ListRowWidth = [int]($lv.Columns[0].Width + $lv.Columns[1].Width + $lv.Columns[2].Width + $lv.Columns[3].Width + $lv.Columns[4].Width)
         } catch {}
     }
     $script:ListView.Add_Resize($script:FitListCols)
@@ -6724,59 +9062,36 @@ function Build-UI {
             [System.Drawing.Color]::FromArgb(158, 163, 173),
             ([System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor [System.Windows.Forms.TextFormatFlags]::EndEllipsis -bor [System.Windows.Forms.TextFormatFlags]::NoPrefix))
     })
-    $script:ListView.Add_DrawItem({ $script:PaintCount = [int]$script:PaintCount + 1; $_.DrawDefault = $false })
-    $script:ListView.Add_DrawSubItem({
-        $item = $_.Item
-        $col = $_.ColumnIndex
-        $g = $_.Graphics
-        $b = $_.Bounds
-        $dc = $script:DrawCache
-        $sel = $item.Selected
-        $br = if ($sel) { $dc.RowSel } elseif (($item.Index % 2) -eq 1) { $dc.RowOdd } else { $dc.RowEven }
-        $g.FillRectangle($br, $b)
-        $g.DrawLine($dc.Sep, $b.Left, $b.Bottom - 1, $b.Right, $b.Bottom - 1)
-
-        $fg = $item.ForeColor
-        if ($sel -and -not $item.Tag.Note) { $fg = $script:C_FG }
-
-        if ($col -eq 0) {
-            # 缩略图
+    # 整行一次画完：以前每格都回调一次脚本（一屏 85 个单元格 ≈ 260ms），现在一次 C# 调用
+    $script:ListView.Add_DrawItem({
+        $script:PaintCount = [int]$script:PaintCount + 1
+        $e = $_
+        $e.DrawDefault = $false
+        try {
+            if (-not $script:ListCols) { return }
+            $it = $e.Item
+            $texts = New-Object 'string[]' 5
+            $texts[0] = [string]$it.Text
+            $subs = $it.SubItems
+            for ($ci = 1; $ci -lt 5; $ci++) {
+                if ($ci -lt $subs.Count) { $texts[$ci] = [string]$subs[$ci].Text } else { $texts[$ci] = '' }
+            }
+            $img = $null
             try {
-                if ($script:ImageList -and $item.ImageIndex -ge 0 -and $item.ImageIndex -lt $script:ImageList.Images.Count) {
-                    $img = $script:ImageList.Images[$item.ImageIndex]
-                    $ih = [int][Math]::Min((Z 36), $b.Height - (Z 10))
-                    $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-                    $g.DrawImage($img, ($b.X + (Z 8)), ($b.Y + [int](($b.Height - $ih) / 2)), $ih, $ih)
-                }
+                if ($script:ImageList -and $it.ImageIndex -ge 0 -and $it.ImageIndex -lt $script:ImageList.Images.Count) { $img = $script:ImageList.Images[$it.ImageIndex] }
             } catch {}
-            # 勾选框
-            $cbx = $b.X + (Z 50); $cby = $b.Y + [int](($b.Height - (Z 15)) / 2)
-            if ($item.Checked) {
-                $g.FillRectangle($dc.AccentB, $cbx, $cby, (Z 15), (Z 15))
-                $g.DrawLines($dc.CheckP, @(
-                    (New-Object System.Drawing.Point(($cbx + (Z 3)), ($cby + (Z 8)))),
-                    (New-Object System.Drawing.Point(($cbx + (Z 6)), ($cby + (Z 11)))),
-                    (New-Object System.Drawing.Point(($cbx + (Z 12)), ($cby + (Z 4))))
-                ))
-            } else {
-                $g.DrawRectangle($dc.BoxP, $cbx + (Z 1), $cby + (Z 1), (Z 13), (Z 13))
-            }
-            $r = New-Object System.Drawing.Rectangle(($b.X + (Z 74)), $b.Y, [Math]::Max((Z 20), $b.Width - (Z 80)), $b.Height)
-            [System.Windows.Forms.TextRenderer]::DrawText($g, $item.Text, $script:ListView.Font, $r, $fg,
-                ([System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor [System.Windows.Forms.TextFormatFlags]::EndEllipsis -bor [System.Windows.Forms.TextFormatFlags]::NoPrefix))
-        } else {
-            $txt = ''
-            if ($col -lt $item.SubItems.Count) { $txt = $item.SubItems[$col].Text }
-            $tf = $script:ListView.Font
-            if ($col -eq 3) {
-                $tf = $dc.Bold9
-                if ($txt -eq '已启用') { $fg = $script:C_ACCENT }
-            }
-            $r = New-Object System.Drawing.Rectangle(($b.X + (Z 8)), $b.Y, [Math]::Max((Z 20), $b.Width - (Z 14)), $b.Height)
-            [System.Windows.Forms.TextRenderer]::DrawText($g, $txt, $tf, $r, $fg,
-                ([System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor [System.Windows.Forms.TextFormatFlags]::EndEllipsis -bor [System.Windows.Forms.TextFormatFlags]::NoPrefix))
-        }
+            $note = $false
+            try { $note = [bool]$it.Tag.Note } catch {}
+            $fg = $it.ForeColor
+            if ($it.Selected -and -not $note) { $fg = $script:C_FG }
+            $b = $e.Bounds
+            if ($b.Width -lt $script:ListRowWidth) { $b = New-Object System.Drawing.Rectangle($b.X, $b.Y, $script:ListRowWidth, $b.Height) }
+            $dc = $script:DrawCache
+            [ZzzRowPainter]::PaintRow($e.Graphics, $b, $texts, $script:ListCols, [double]$script:UiScale, [bool]$it.Checked, [bool]$it.Selected, [int]$it.Index, $img, $script:ListView.Font, $dc.Bold9, $fg, $script:C_ACCENT, $script:C_INK, $note)
+        } catch {}
     })
+    # 行已经画完，子项回调只负责“告诉系统别再画”，否则会和自绘内容叠影
+    $script:ListView.Add_DrawSubItem({ $_.DrawDefault = $false })
 
     # 右侧：信息面板
     $script:InfoPanel = New-Object System.Windows.Forms.Panel
@@ -8193,6 +10508,50 @@ function Main {
         $script:BrowseTestTimer.Start()
     }
 
+    # 首次运行：补齐 XXMI 启动器 + 桌面快捷方式，并自动识别 Mods 目录
+    if ($script:SettingsFileMissing) {
+        try {
+            $xxmi = Get-XxmiLauncherExe
+            if (-not $xxmi) {
+                $off = Get-XxmiOfflineAssets
+                if ($off.Portable) {
+                    Write-Log '首次运行：自动安装离线 XXMI…'
+                    $null = Install-XxmiOffline ''
+                    $xxmi = Get-XxmiLauncherExe
+                }
+            }
+            if ($xxmi) {
+                [void](New-XxmiDesktopShortcut $xxmi)
+                Write-Log ('首次运行：XXMI 就绪 ' + $xxmi)
+            }
+        } catch { Write-Log ('首次运行自动安装 XXMI 失败: ' + $_.Exception.Message) }
+    }
+
+    # 每次启动都校正桌面快捷方式：旧版可能指向已失效的 Roaming 路径
+    try {
+        $xxmiForShortcut = Get-XxmiLauncherExe
+        if ($xxmiForShortcut) { [void](New-XxmiDesktopShortcut $xxmiForShortcut) }
+    } catch { Write-Log ('校正 XXMI 快捷方式失败: ' + $_.Exception.Message) }
+
+    try {
+        $syncedFromZzmi = Sync-ZzmiModsPathFromLauncher ([string]$script:Settings.launchGame.exe)
+        if (-not $syncedFromZzmi) {
+            $mp = [string]$script:Settings.modsPath
+            $needFind = (-not $mp -or -not (Test-Path -LiteralPath $mp))
+            if (-not $needFind) {
+                try { $needFind = (@(Get-ChildItem -LiteralPath $mp -Force -ErrorAction Stop).Count -eq 0) } catch { $needFind = $true }
+            }
+            if ($needFind) {
+                $found = Find-ModsFolder
+                if ($found -and $found -ne $mp) {
+                    $script:Settings.modsPath = $found
+                    Save-Settings
+                    Write-Log ('已自动识别 Mods 目录: ' + $found)
+                }
+            }
+        }
+    } catch { Write-Log ('自动识别 Mods 目录失败: ' + $_.Exception.Message) }
+
     Write-Log 'Entering Application.Run'
     if ($script:IntroStarted) {
         # 先把主窗体在幕布底下显示并画完，再掀幕布：淡出那一层就是真实界面
@@ -8211,6 +10570,716 @@ function Main {
     Unregister-Hotkey
     Remove-InstanceLock
     if ($script:Tray) { try { $script:Tray.Visible = $false; $script:Tray.Dispose() } catch {} }
+}
+
+function Resolve-AnimationPath([string]$path) {
+    if ([string]::IsNullOrWhiteSpace($path)) { return '' }
+    try {
+        if ([IO.Path]::IsPathRooted($path)) {
+            if (Test-Path -LiteralPath $path) { return [IO.Path]::GetFullPath($path) }
+            return ''
+        }
+        $candidate = Join-Path $script:AppDir $path
+        if (Test-Path -LiteralPath $candidate) { return [IO.Path]::GetFullPath($candidate) }
+    } catch {}
+    return ''
+}
+
+function Get-AnimationDefaults {
+    $d = $script:DefaultSettings.animations
+    $opening = @()
+    foreach ($p in @($d.opening)) { $r = Resolve-AnimationPath ([string]$p); if ($r) { $opening += $r } }
+    $launch = @()
+    foreach ($p in @($d.launch)) { $r = Resolve-AnimationPath ([string]$p); if ($r) { $launch += $r } }
+    return [pscustomobject]@{ opening = @($opening); launch = @($launch) }
+}
+
+function Get-AnimationInfo {
+    $a = $script:Settings.animations
+    $def = Get-AnimationDefaults
+    $opening = @()
+    $launch = @()
+    foreach ($p in @($a.opening)) { $r = Resolve-AnimationPath ([string]$p); if ($r) { $opening += $r } }
+    foreach ($p in @($a.launch)) { $r = Resolve-AnimationPath ([string]$p); if ($r) { $launch += $r } }
+    if ($opening.Count -eq 0) { $opening = @($def.opening) }
+    if ($launch.Count -eq 0) { $launch = @($def.launch) }
+    return [pscustomobject]@{
+        opening = @($opening)
+        launch = @($launch)
+        defaults = [pscustomobject]@{ opening = @($def.opening); launch = @($def.launch) }
+    }
+}
+
+function Get-WallpaperLibrary {
+    # 壁纸库与 MOD 列表拆开：MOD 区不再被 300+ 个创意工坊项目的 JSON 扫描拖慢。
+    param([switch]$Force)
+    if (-not $Force -and $script:WallpaperCache -and $script:WallpaperCache.Data -and
+        ((Get-Date) - $script:WallpaperCache.At).TotalSeconds -lt 90) {
+        return @($script:WallpaperCache.Data)
+    }
+    $wallpapers = @()
+    try {
+        $weItems = @(Get-WallpaperEngineProjects | Select-Object -First 600 | ForEach-Object {
+                [pscustomobject]@{
+                    title = $_.Title; kind = $_.Kind; gif = [bool]$_.Gif; type = $_.Type; file = $_.File; preview = $_.Preview; thumb = $_.Thumb
+                    id = $_.Id; rating = $_.Rating; orientation = $_.Orientation; width = $_.PreviewW; height = $_.PreviewH
+                    tags = @($_.Tags); source = $_.Source; props = @($_.Props)
+                }
+            })
+        $custom = @(Get-CustomWallpaperProjects | ForEach-Object {
+                [pscustomobject]@{
+                    title = $_.Title; kind = $_.Kind; gif = [bool]$_.Gif; type = $_.Type; file = $_.File; preview = $_.Preview
+                    thumb = $(if ($_.Gif) { [string]$_.Preview } else { Get-StaticWallpaperThumb $_.Preview })
+                    id = $_.Id; rating = $_.Rating; orientation = $_.Orientation; width = $_.PreviewW; height = $_.PreviewH
+                    tags = @($_.Tags); source = $_.Source; props = @($_.Props)
+                }
+            })
+        # 自定义导入和 Wallpaper Engine 可能把同一项目各枚举一次；按创意工坊 ID 去重。
+        # 不能用 file/preview 去重：几百个 scene 项目共用 scene.json、preview.gif，会把不同作品误删。
+        $seenWall = @{}
+        $merged = New-Object System.Collections.ArrayList
+        foreach ($wp in @($custom + $weItems)) {
+            if (-not $wp) { continue }
+            $key = if ($wp.id) { 'id:' + ([string]$wp.id).Trim().ToLowerInvariant() } elseif ($wp.file) { 'file:' + ([string]$wp.file).ToLowerInvariant() } else { 'title:' + ([string]$wp.title).ToLowerInvariant() }
+            if ($seenWall.ContainsKey($key)) { continue }
+            $seenWall[$key] = $true
+            [void]$merged.Add($wp)
+        }
+        $wallpapers = @($merged)
+    } catch { Write-Log ('导出壁纸库失败: ' + $_.Exception.Message) }
+    $script:WallpaperCache = @{ At = (Get-Date); Data = @($wallpapers) }
+    return @($wallpapers)
+}
+
+function Get-KnownGbIcon([string]$FolderName) {
+    $base = Get-BaseName $FolderName
+    # 这个玩家目录名带一个弯引号，按前缀归一化，避免脚本编码影响匹配。
+    if ($base -like 'zhuli*') { $base = 'zhuli' }
+    $map = @{
+        '伤害数字优化' = @{ id = 703295; name = '以万为单位的伤害数字mod'; author = 'whicheart'; thumb = 'https://images.gamebanana.com/img/ss/mods/220-90_6a7c71c92d548.jpg' }
+        '先保存再下载头像改影画3.4' = @{ id = 735935; name = 'Agent M6 Select Portraits.'; author = 'Rodnii'; thumb = 'https://images.gamebanana.com/img/ss/mods/220-90_6aeca5f51b9a0.jpg' }
+        '隐藏uid' = @{ id = 658778; name = 'Hide UID 2.6'; author = 'Squeebus'; thumb = 'https://images.gamebanana.com/img/ss/mods/220-90_69aed215e7278.jpg' }
+        'Blell' = @{ id = 619073; name = 'Belle Undressed: Outfit Customization & Nude Mod'; author = 'RenKamui'; thumb = 'https://images.gamebanana.com/img/ss/mods/220-90_68c0520e318fc.jpg' }
+        'Eous Begone' = @{ id = 752531; name = 'Eous Begone'; author = 'Xsolaris'; thumb = 'https://images.gamebanana.com/img/ss/mods/220-90_6b16d163b8b74.jpg' }
+        'LUOLI' = @{ id = 552736; name = 'Nekomata Leotard Top'; author = 'SonicHakeem'; thumb = 'https://images.gamebanana.com/img/ss/mods/220-90_67247a9550c8c.jpg' }
+        'niko' = @{ id = 564149; name = 'Nicole Amillion'; author = 'FleurNaive'; thumb = 'https://images.gamebanana.com/img/ss/mods/220-90_6769ab11972ec.jpg' }
+        'qinyi' = @{ id = 586745; name = 'Qinyi Bottom Heavy - Clothing Break(NSFW)+(SFW)'; author = 'Silver Taurus'; thumb = 'https://images.gamebanana.com/img/ss/mods/220-90_67fa5e99b25cb.jpg' }
+        'RabbitFX' = @{ id = 531649; name = 'ZZMI RabbitFX - Glow FX + Censor Remover'; author = 'caverabbit'; thumb = 'https://images.gamebanana.com/img/ss/mods/220-90_66a8054aa3360.jpg' }
+        'shuni' = @{ id = 751901; name = 'Dracaene_Pearl Cove'; author = 'SparxieS'; thumb = 'https://images.gamebanana.com/img/ss/mods/220-90_6b1550f9aa645.jpg' }
+        'shushu' = @{ id = 561629; name = 'Jane Doe Succubus Multitoggle V3'; author = 'lewdlad'; thumb = 'https://images.gamebanana.com/img/ss/mods/220-90_6a8b787e4def4.jpg' }
+        'wallpaper' = @{ id = 710452; name = 'Jane Doe wallpaper'; author = 'Bogdy_01'; thumb = 'https://images.gamebanana.com/img/ss/mods/220-90_6a907942433cc.jpg' }
+        'zhuli' = @{ id = 742422; name = 'ZhuyuanLEDSpirals'; author = 'npcXinYin'; thumb = 'https://images.gamebanana.com/img/ss/mods/220-90_6afde9ca2873a.jpg' }
+    }
+    if ($map.ContainsKey($base)) { return $map[$base] }
+    return $null
+}
+
+function Get-GbIconMatchKey([string]$Text) {
+    if (-not $Text) { return '' }
+    return ($Text.ToLowerInvariant() -replace '[\W_]', '')
+}
+
+function Sync-LocalModIcons {
+    param([string[]]$Folders = @())
+    $results = @()
+    $changed = $false
+    foreach ($d in @(Get-InstalledMods)) {
+        $folder = [string]$d.Name
+        $base = Get-BaseName $folder
+        if ($Folders.Count -gt 0 -and $Folders -notcontains $folder -and $Folders -notcontains $base) { continue }
+        $existing = Resolve-ModMeta $folder
+        if ($existing -and $existing.iconUrl -and $existing.modId) {
+            $results += [pscustomobject]@{ folder = $folder; matched = $true; id = [int]$existing.modId; name = [string]$existing.name; author = [string]$existing.author; icon = [string]$existing.iconUrl }
+            continue
+        }
+        $known = Get-KnownGbIcon $folder
+        if (-not $known -and $base -notin @('-0CharUPD', 'MiscUPD', 'Jane Doe')) {
+            # 新 MOD 只接受名称完全一致的单个结果，不用“相似角色”猜封面。
+            try {
+                $normalized = Get-GbIconMatchKey $base
+                $candidates = @(Get-GbFeedItems 1 'default' $base 0 'all')
+                $exact = @($candidates | Where-Object { (Get-GbIconMatchKey ([string]$_.name)) -eq $normalized -and $_.thumb })
+                if ($exact.Count -eq 1) {
+                    $g = $exact[0]
+                    $known = @{ id = [int]$g.id; name = [string]$g.name; author = [string]$g.author; thumb = [string]$g.thumb }
+                }
+            } catch { Write-Log ('GameBanana 图标匹配失败: ' + $base + ' · ' + $_.Exception.Message) }
+        }
+        if (-not $known -or -not $known.thumb) {
+            $results += [pscustomobject]@{ folder = $folder; matched = $false; id = 0; name = [string]$base; author = ''; icon = '' }
+            continue
+        }
+        $entry = [pscustomobject]@{
+            folder = $base; name = [string]$known.name; author = [string]$known.author
+            source = 'GameBanana'; url = ('https://gamebanana.com/mods/' + [int]$known.id)
+            category = ''; desc = ''; modId = [int]$known.id; icon = ''; iconUrl = [string]$known.thumb
+            iconSyncedAt = (Get-Date).ToString('s')
+        }
+        Set-CatalogEntry $entry $false
+        $changed = $true
+        $results += [pscustomobject]@{ folder = $folder; matched = $true; id = [int]$known.id; name = [string]$known.name; author = [string]$known.author; icon = [string]$known.thumb }
+    }
+    if ($changed) { Save-Catalog }
+    return @($results)
+}
+
+function Get-ModSizeCacheFile { return (Join-Path $script:AppDir 'cache\mod-sizes.json') }
+function Read-ModSizeCache {
+    if ($null -ne $script:ModSizeDisk) { return $script:ModSizeDisk }
+    $m = @{}
+    try {
+        $p = Get-ModSizeCacheFile
+        if (Test-Path -LiteralPath $p) {
+            $o = Get-Content -LiteralPath $p -Raw -Encoding UTF8 | ConvertFrom-Json
+            foreach ($k in $o.PSObject.Properties) { $m[[string]$k.Name] = @{ Stamp = [long]$k.Value.t; Size = [long]$k.Value.s } }
+        }
+    } catch {}
+    $script:ModSizeDisk = $m
+    return $script:ModSizeDisk
+}
+function Save-ModSizeCache {
+    if (-not $script:ModSizeDirty -or $null -eq $script:ModSizeDisk) { return }
+    try {
+        $o = @{}
+        foreach ($k in @($script:ModSizeDisk.Keys)) { $o[$k] = @{ t = [long]$script:ModSizeDisk[$k].Stamp; s = [long]$script:ModSizeDisk[$k].Size } }
+        $f = Get-ModSizeCacheFile
+        $dir = Split-Path -Parent $f
+        if (-not (Test-Path -LiteralPath $dir)) { $null = New-Item -ItemType Directory -Path $dir -Force }
+        Write-Utf8NoBom $f ($o | ConvertTo-Json -Depth 4 -Compress)
+        $script:ModSizeDirty = $false
+    } catch { Write-Log ('MOD 大小缓存保存失败: ' + $_.Exception.Message) }
+}
+
+function Get-ModDirectorySize {
+    param([string]$Path)
+    $key = $Path.ToLowerInvariant()
+    $stamp = 0L
+    try { $stamp = (Get-Item -LiteralPath $Path -Force).LastWriteTimeUtc.Ticks } catch {}
+    $cache = Read-ModSizeCache
+    if ($cache.ContainsKey($key)) {
+        $e = $cache[$key]
+        if ([long]$e.Stamp -eq $stamp) { return [long]$e.Size }
+    }
+    $sum = [long]0
+    try {
+        $di = New-Object System.IO.DirectoryInfo($Path)
+        foreach ($f in $di.EnumerateFiles('*', [IO.SearchOption]::AllDirectories)) { $sum += [long]$f.Length }
+    } catch {}
+    $cache[$key] = @{ Stamp = $stamp; Size = $sum }
+    $script:ModSizeDirty = $true
+    return $sum
+}
+
+function Get-UiSnapshot {
+    param([switch]$IncludeWallpapers)
+    # WebView2 网页壳的数据源：已安装 MOD + 当前背景；壁纸库按需单独加载。
+    $allDirs = @(Get-InstalledMods)
+    # 不把空壳目录、壁纸视频目录混进 MOD 列表（只隐藏，不删除磁盘文件）。
+    $dirs = @($allDirs | Where-Object { Test-ModFolderDisplayable $_.FullName })
+    $hiddenJunk = [int]($allDirs.Count - $dirs.Count)
+    $sig = Get-ScanSignature $dirs
+    $notes = $null
+    try { $notes = Read-NotesCache $sig } catch {}
+    $mods = @()
+    foreach ($d in $dirs) {
+        $meta = Resolve-ModMeta $d.Name
+        $on = [bool](Get-ModEnabled $d)
+        $note = ''
+        if ($notes) {
+            if ($notes.ContainsKey($d.Name)) { $note = [string]$notes[$d.Name] }
+            elseif ($notes.ContainsKey((Get-BaseName $d.Name))) { $note = [string]$notes[(Get-BaseName $d.Name)] }
+        }
+        if (-not $note -and $meta.obsolete) { $note = '作者标记已失效' }
+        $icon = ''
+        try {
+            if ([string]$meta.iconUrl -match '^https://(images\.)?gamebanana\.com/') { $icon = [string]$meta.iconUrl }
+            else { $icon = [string](Get-ModIconPath $meta $d.FullName) }
+        } catch {}
+        if (-not $icon) {
+            try {
+                $imgs = @(Get-ChildItem -LiteralPath $d.FullName -File -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Extension -in '.png', '.jpg', '.jpeg', '.webp' } |
+                    Sort-Object Length -Descending)
+                if ($imgs.Count -gt 0) { $icon = [string]$imgs[0].FullName }
+                else {
+                    $sub = @(Get-ChildItem -LiteralPath $d.FullName -Directory -ErrorAction SilentlyContinue |
+                        Where-Object { $_.Name -match '^(preview|Preview|screenshot|Screenshot|thumb|Thumb)' } | Select-Object -First 1)
+                    if ($sub.Count -gt 0) {
+                        $imgs2 = @(Get-ChildItem -LiteralPath $sub[0].FullName -File -ErrorAction SilentlyContinue |
+                            Where-Object { $_.Extension -in '.png', '.jpg', '.jpeg', '.webp' } | Sort-Object Length -Descending)
+                        if ($imgs2.Count -gt 0) { $icon = [string]$imgs2[0].FullName }
+                    }
+                }
+            } catch {}
+        }
+        # 文件大小由 modSizes 命令在首屏显示后再算，避免大 MOD 阻塞列表和图标。
+        $size = 0
+        $mods += [pscustomobject]@{
+            name = $(if ($meta.name) { [string]$meta.name } else { $d.Name })
+            dir = [string]$d.FullName
+            folder = [string]$d.Name
+            author = [string]$meta.author
+            source = [string]$meta.source
+            category = [string]$meta.category
+            enabled = $on
+            note = $note
+            icon = [string]$icon
+            size = $size
+        }
+    }
+    $wallpapers = if ($IncludeWallpapers) { @(Get-WallpaperLibrary) } else { @() }
+    $bgKind = [string]$script:BgKind
+    $bgPath = [string]$script:BgPath
+    $bgScrim = [int]$script:BgScrim
+    $bgObj = $null
+    try {
+        $bgFile = Join-Path $script:AppDir 'webui-bg.json'
+        if (Test-Path -LiteralPath $bgFile) {
+            $bgSaved = Get-Content -LiteralPath $bgFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($bgSaved.kind) { $bgKind = [string]$bgSaved.kind }
+            if ($bgSaved.path) { $bgPath = [string]$bgSaved.path }
+            if ($bgSaved.scrim -ne $null) { $bgScrim = [int]$bgSaved.scrim }
+            $bgObj = $bgSaved
+        }
+    } catch {}
+    if (-not $bgObj) {
+        $bgObj = [pscustomobject]@{
+            kind = $bgKind; path = $bgPath; scrim = $bgScrim; title = ''
+            blur = 0; brightness = 100; contrast = 100; saturation = 100
+            fit = 'cover'; flip = $false; posX = 0; posY = 0; zoom = 100; opacity = 100
+            sound = $false; volume = 80
+            glass = [pscustomobject]@{ enabled = $true; preset = 'balanced'; radius = 14; fidelity = 80; accent = '#67DCE7'; color = '#0D1524'; theme = 'pure' }
+            playback = [pscustomobject]@{ transition = 'fade'; transitionMs = 1800; rotation = $false; rotationMin = 10; rate = 1; pauseHidden = $true; customDir = '' }
+        }
+    }
+    $snap = [pscustomobject]@{
+        generatedAt = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
+        background = $bgObj
+        animations = Get-AnimationInfo
+        mods = $mods
+        hiddenJunk = $hiddenJunk
+    }
+    if ($IncludeWallpapers) {
+        $snap | Add-Member -NotePropertyName wallpapers -NotePropertyValue @($wallpapers) -Force
+    }
+    return $snap
+}
+
+function Send-UiReply($obj) {
+    try {
+        $line = $obj | ConvertTo-Json -Depth 8 -Compress
+        [Console]::Out.WriteLine($line)
+        [Console]::Out.Flush()
+    } catch {}
+}
+
+function Start-UiBridge {
+    # 常驻后端：一行一个 JSON 请求，一行一个 JSON 回复
+    try { [Console]::InputEncoding = New-Object System.Text.UTF8Encoding($false) } catch {}
+    try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch {}
+    $script:SuppressDialogs = $true
+    # 网页壳没有走 WinForms 的启动修复流程，这里补上：快捷方式、ZZMI 启动路径、Mods 目录。
+    Repair-XxmiEnvironment
+    Send-UiReply ([pscustomobject]@{ id = 0; ok = $true; ready = $true })
+    while ($true) {
+        $line = $null
+        try { $line = [Console]::In.ReadLine() } catch { break }
+        if ($null -eq $line) { break }
+        if ($line.Trim() -eq '') { continue }
+        if ([int][char]$line[0] -eq 0xFEFF) { $line = $line.Substring(1) }
+        $id = 0
+        try {
+            $req = $line | ConvertFrom-Json
+            if ($req.id) { $id = [int]$req.id }
+            $cmd = [string]$req.cmd
+            switch ($cmd) {
+                'ping' { Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = 'pong' }) }
+                'iconSync' {
+                    $iconFolders = @($req.folders | ForEach-Object { [string]$_ })
+                    $iconItems = @(Sync-LocalModIcons $iconFolders)
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ items = $iconItems; matched = @($iconItems | Where-Object { $_.matched }).Count }) })
+                }
+                'modSizes' {
+                    $requested = @($req.folders | ForEach-Object { [string]$_ })
+                    $sizeItems = @()
+                    foreach ($d in @(Get-InstalledMods)) {
+                        if ($requested.Count -gt 0 -and $requested -notcontains $d.Name) { continue }
+                        $sizeItems += [pscustomobject]@{ folder = [string]$d.Name; size = [long](Get-ModDirectorySize $d.FullName) }
+                        Start-Sleep -Milliseconds 15
+                    }
+                    Save-ModSizeCache
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ items = @($sizeItems) }) })
+                }
+                'list' { Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = (Get-UiSnapshot) }) }
+                'refresh' { Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = (Get-UiSnapshot) }) }
+                'wallpapers' {
+                    $w = if ([bool]$req.force) { @(Get-WallpaperLibrary -Force) } else { @(Get-WallpaperLibrary) }
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{
+                                    wallpapers = @($w)
+                                    generatedAt = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
+                                }) })
+                }
+                'toggle' {
+                    $folder = [string]$req.folder
+                    $want = [bool]$req.on
+                    $target = @(Get-InstalledMods | Where-Object { $_.Name -eq $folder -or (Get-BaseName $_.Name) -eq (Get-BaseName $folder) } | Select-Object -First 1)
+                    if ($target.Count -eq 0) { throw '找不到这个 MOD 目录（可能已被改名或删除）' }
+                    $newDir = Set-ModEnabled $target[0] $want
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{
+                                        folder = [string]$newDir.Name
+                                        dir = [string]$newDir.FullName
+                                        enabled = [bool](Get-ModEnabled $newDir)
+                                    }) })
+                }
+                'xxmiInfo' {
+                    $s = Get-XxmiState
+                    $o = Get-XxmiOfflineAssets
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{
+                                    installed = [bool]$s.Launcher
+                                    launcher = [string]$s.Launcher
+                                    root = [string]$s.Root
+                                    zzmi = [bool]$s.Zzmi
+                                    modsPath = if ($s.Root) { Join-Path ([string]$s.Root) 'ZZMI\Mods' } else { '' }
+                                    shortcut = (Join-Path ([Environment]::GetFolderPath('Desktop')) 'XXMI 启动器.lnk')
+                                    hasOffline = [bool]($o -and ([string]$o.Portable -or [string]$o.Plugin))
+                                    portableSize = if ($o -and $o.Portable) { [long](Get-Item -LiteralPath ([string]$o.Portable)).Length } else { 0 }
+                                }) })
+                }
+                'xxmiInstall' {
+                    $st = Install-XxmiOffline ([string]$req.target)
+                    $shortcut = $false
+                    $modsPath = ''
+                    if ($st.Root) {
+                        $modsPath = Join-Path ([string]$st.Root) 'ZZMI\Mods'
+                        $null = New-Item -ItemType Directory -Force -Path $modsPath
+                        $script:Settings.modsPath = $modsPath
+                        Save-Settings
+                    }
+                    if ($st.Launcher) {
+                        try { $shortcut = [bool](New-XxmiDesktopShortcut ([string]$st.Launcher)) } catch {}
+                    }
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{
+                                    launcher = [string]$st.Launcher
+                                    root = [string]$st.Root
+                                    zzmi = [bool]$st.Zzmi
+                                    modsPath = $modsPath
+                                    shortcut = $shortcut
+                                }) })
+                }
+                'xxmiUninstall' {
+                    $u = Uninstall-XxmiPlugin
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{
+                                    root = [string]$u.root
+                                    removed = [int]$u.removed
+                                    keptMods = [bool]$u.keptMods
+                                    zzmi = $false
+                                    launcher = [string]$u.launcher
+                                }) })
+                }
+                'installZip' {
+                    $zip = [string]$req.path
+                    if (-not (Test-Path -LiteralPath $zip)) { throw '安装包不存在' }
+                    $name = if ($req.name) { [string]$req.name } else { [IO.Path]::GetFileNameWithoutExtension($zip) }
+                    $r = Install-ArchiveFile $zip $name '' '本地安装' ''
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ folder = [string]$r }) })
+                }
+                'gbFeed' {
+                    $items = @(Get-GbFeedItems ([int]($req.page -as [int])) ([string]$req.sort) ([string]$req.search) ([int]($req.catId -as [int])) ([string]$req.r18))
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ items = $items; count = $items.Count; route = [string]$script:LastGBRoute }) })
+                }
+                'gbCategories' {
+                    $cats = @(Get-GbCategories)
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ items = $cats }) })
+                }
+                'gbCharacters' {
+                    $chars = Get-GbCharacters
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = $chars })
+                }
+                'oneDragonInfo' {
+                    $info = Get-OneDragonInfo
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = $info })
+                }
+                'oneDragonLaunch' {
+                    $od = Get-OneDragonInstall
+                    if (-not $od.installed -or -not $od.launcher) { throw '未检测到本机安装的一条龙，请先按 B站教程安装。' }
+                    $r = Start-OneDragonApp $od
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = $r })
+                }
+                'oneDragonInstall' {
+                    # 管理器只负责提供安装包，不代下载、不自动安装。
+                    # 玩家按 B站教程安装后，oneDragonInfo 会自动识别并切换为“打开一条龙”。
+                    $od = Get-OneDragonInstall
+                    if ($od.installed -and $od.launcher) {
+                        $r = Start-OneDragonApp $od
+                        $r | Add-Member -NotePropertyName alreadyInstalled -NotePropertyValue $true -Force
+                        Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = $r })
+                    } else {
+                        $installer = Join-Path $script:AppDir 'onedragon\OneDragon-Installer.exe'
+                        if (-not (Test-Path -LiteralPath $installer)) {
+                            $fallbacks = @(
+                                'E:\onedragon\ZenlessZoneZero-OneDragon-v2.6.2-Full-Environment\OneDragon-Installer.exe',
+                                'E:\zzz.one\.claude\OneDragon-Installer.exe'
+                            )
+                            foreach ($p in $fallbacks) { if (Test-Path -LiteralPath $p) { $installer = $p; break } }
+                        }
+                        if (Test-Path -LiteralPath $installer) {
+                            Start-Process -FilePath 'explorer.exe' -ArgumentList ('/select,"{0}"' -f $installer)
+                            Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ started = $false; provided = $true; installer = $installer; folder = (Split-Path -Parent $installer); alreadyInstalled = $false }) })
+                        } else {
+                            $folder = Join-Path $script:AppDir 'onedragon'
+                            if (Test-Path -LiteralPath $folder) { Start-Process -FilePath 'explorer.exe' -ArgumentList ('"{0}"' -f $folder) }
+                            throw '随包的一条龙安装包缺失，请按 B站教程从官方 Release 下载安装包。'
+                        }
+                    }
+                }
+                'animationInfo' {
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = (Get-AnimationInfo) })
+                }
+                'animationSave' {
+                    $opening = @()
+                    $launch = @()
+                    foreach ($p in @($req.opening)) {
+                        $full = Resolve-AnimationPath ([string]$p)
+                        if ($full -and $full -match '(?i)\.(mp4|webm|mov|m4v)$') { $opening += $full }
+                    }
+                    foreach ($p in @($req.launch)) {
+                        $full = Resolve-AnimationPath ([string]$p)
+                        if ($full -and $full -match '(?i)\.(mp4|webm|mov|m4v)$') { $launch += $full }
+                    }
+                    if ($opening.Count -eq 0) { $opening = @($script:DefaultSettings.animations.opening) }
+                    if ($launch.Count -eq 0) { $launch = @($script:DefaultSettings.animations.launch) }
+                    $script:Settings.animations = @{ opening = @($opening); launch = @($launch) }
+                    Save-Settings
+                    $result = Get-AnimationInfo
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = $result })
+                }
+                'gameLaunch' {
+                    $r = Start-GameFromUi
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = $r })
+                }
+                'gameStatus' {
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = (Get-GameLaunchStatus) })
+                }
+                'gameFocus' {
+                    Focus-GameWindow
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ focused = $true }) })
+                }
+                'gbDetail' {
+                    $d = Get-GbDetail ([int]$req.modId)
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = $d })
+                }
+                'gbTranslate' {
+                    $texts = @($req.texts | ForEach-Object { [string]$_ })
+                    $tr = @(Translate-GBTextBatch $texts)
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ texts = $tr; count = $tr.Count }) })
+                }
+                'gbInstall' {
+                    $folder = Install-GBModHeadless ([int]$req.modId)
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ folder = $folder }) })
+                }
+                'workshopFeed' {
+                    $items = @(Get-SteamWorkshopFeed ([string]$req.sort) ([int]($req.days -as [int])) ([string]$req.q) ([int]($req.page -as [int])))
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ items = $items; count = $items.Count; page = [int]($req.page -as [int]) }) })
+                }
+                'workshopStatus' {
+                    $s = Get-SteamClientInfo
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = $s })
+                }
+                'workshopRepair' {
+                    $r = Repair-WallpaperWorkshop
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = $r })
+                }
+                'workshopDownload' {
+                    $r = Start-WorkshopDownload ([string]$req.id) ([string]$req.title)
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = $r })
+                }
+                'steamLogin' {
+                    $s = Get-SteamClientInfo
+                    if (-not $s.steamPath) { throw '没有找到 Steam 客户端' }
+                    try { if (-not $s.running) { Start-Process (Join-Path $s.steamPath 'steam.exe') | Out-Null } } catch {}
+                    Start-Process 'steam://openurl/https://store.steampowered.com/login/'
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ opened = $true }) })
+                }
+                'workshopOpen' {
+                    $wid = [regex]::Replace([string]$req.id, '[^0-9]', '')
+                    if (-not $wid) { throw '无效的创意工坊编号' }
+                    Start-Process ('steam://url/CommunityFilePage/' + $wid)
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ opened = $true }) })
+                }
+                'importWallpaper' {
+                    $ofd = New-Object System.Windows.Forms.OpenFileDialog
+                    $ofd.Title = '导入壁纸'
+                    $ofd.Filter = '壁纸文件 (视频/图片)|*.mp4;*.webm;*.mov;*.m4v;*.jpg;*.jpeg;*.png;*.gif;*.webp;*.bmp|所有文件 (*.*)|*.*'
+                    $ofd.CheckFileExists = $true
+                    $ofd.TopMost = $true
+                    if ($ofd.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) {
+                        Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ cancelled = $true }) })
+                    } else {
+                        $destDir = Join-Path $script:AppDir 'wallpapers'
+                        New-Item -ItemType Directory -Path $destDir -Force | Out-Null
+                        $src = $ofd.FileName
+                        $name = [IO.Path]::GetFileName($src)
+                        $dest = Join-Path $destDir $name
+                        if ([IO.Path]::GetFullPath($src) -ne [IO.Path]::GetFullPath($dest)) { Copy-Item -LiteralPath $src -Destination $dest -Force }
+                        $script:WallpaperCache = $null
+                        $kind = if ([IO.Path]::GetExtension($src) -match '^\.(mp4|webm|mov|m4v)$') { 'video' } else { 'image' }
+                        Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ title = [IO.Path]::GetFileNameWithoutExtension($name); kind = $kind; path = $dest; cancelled = $false }) })
+                    }
+                }
+                'chooseCustomDir' {
+                    $owner = [IntPtr]::Zero
+                    try {
+                        $wp = Get-Process -Name 'ZzzWebShell' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+                        if ($wp) { $owner = $wp.MainWindowHandle }
+                    } catch {}
+                    $selected = ''
+                    try { $selected = [ZzzModernFolderDialog]::Show($owner, '选择自定义壁纸存放目录', '') } catch {
+                        $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+                        $dlg.Description = '选择自定义壁纸存放目录'
+                        if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $selected = [string]$dlg.SelectedPath }
+                    }
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ path = [string]$selected }) })
+                }
+                'weSettings' {
+                    $s = Get-SteamClientInfo
+                    if (-not $s.weExe) { throw '没有找到 Wallpaper Engine，可先安装 Steam 版壁纸引擎' }
+                    Start-Process -FilePath $s.weExe -ArgumentList '-settings' -ErrorAction SilentlyContinue
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ opened = $true; exe = $s.weExe }) })
+                }
+                'settingsInfo' {
+                    $h = $script:Settings.hotkey
+                    $parts = @()
+                    if ($h.ctrl) { $parts += 'Ctrl' }
+                    if ($h.alt) { $parts += 'Alt' }
+                    if ($h.shift) { $parts += 'Shift' }
+                    $hk = ($parts -join '+')
+                    if ($hk) { $hk += '+' }
+                    $hk += [string]$h.key
+                    $zi = Get-ZzmiConfigInfo ([string]$script:Settings.launchGame.exe)
+                    $zm = if ($zi) { [string]$zi.ModsPath } else { '' }
+                    $zsync = $false
+                    if ($zm) {
+                        try { $zsync = [IO.Path]::GetFullPath($zm) -ieq [IO.Path]::GetFullPath([string]$script:Settings.modsPath) } catch {}
+                    }
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{
+                                    modsPath = [string]$script:Settings.modsPath
+                                    tempDir = [string]$script:Settings.tempDir
+                                    backupDir = [string]$script:Settings.backupDir
+                                    backupKeepDays = [int]$script:Settings.backupKeepDays
+                                    hotkey = $hk
+                                    launchExe = [string]$script:Settings.launchGame.exe
+                                    zzmiModsPath = $zm
+                                    zzmiConfigPath = $(if ($zi) { [string]$zi.ConfigPath } else { '' })
+                                    modsPathSynced = $zsync
+                                }) })
+                }
+                'settingsSave' {
+                    $mp = [string]$req.modsPath
+                    $syncResult = $null
+                    if ($mp) {
+                        if (-not (Test-Path -LiteralPath $mp)) { throw 'Mods 目录不存在' }
+                        $syncResult = Set-ZzmiLauncherModsPath $mp ([string]$script:Settings.launchGame.exe)
+                        $script:Settings.modsPath = [string]$syncResult.ModsPath
+                    }
+                    if ($null -ne $req.tempDir) { $script:Settings.tempDir = [string]$req.tempDir }
+                    if ($null -ne $req.backupDir) { $script:Settings.backupDir = [string]$req.backupDir }
+                    if ($null -ne $req.backupKeepDays) {
+                        $k = 0
+                        if ([int]::TryParse([string]$req.backupKeepDays, [ref]$k) -and $k -ge 0 -and $k -le 3650) { $script:Settings.backupKeepDays = $k }
+                    }
+                    Save-Settings
+                    Update-List
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{
+                        saved = $true
+                        modsPath = [string]$script:Settings.modsPath
+                        zzmiSynced = $(if ($syncResult) { [bool]$syncResult.Synced } else { $false })
+                        zzmiRestartRequired = $(if ($syncResult) { [bool]$syncResult.RestartRequired } else { $false })
+                        zzmiMessage = $(if ($syncResult) { [string]$syncResult.Message } else { '' })
+                    }) })
+                }
+                'installFolder' {
+                    $src = [string]$req.path
+                    if (-not $src -or -not (Test-Path -LiteralPath $src)) { throw '文件夹不存在' }
+                    $item = Get-Item -LiteralPath $src
+                    $nm = if ([string]$req.name) { [string]$req.name } else { $item.Name }
+                    $name = Sanitize-Name $nm
+                    if ([string]::IsNullOrWhiteSpace($name)) { $name = Sanitize-Name $item.Name }
+                    $root = Get-ModRoot $src
+                    $dest = Ensure-DestFolder $name
+                    Copy-ModTree $root $dest
+                    Set-CatalogEntry @{
+                        folder = (Split-Path -Leaf $dest); name = $nm; author = '未知'
+                        authorUrl = ''; source = '本地文件夹'; url = ''
+                        category = ''; desc = ''; installedAt = (Get-Date -Format 'yyyy-MM-dd HH:mm')
+                    }
+                    Update-List
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ folder = (Split-Path -Leaf $dest) }) })
+                }
+                'deleteMod' {
+                    $folder = [string]$req.folder
+                    $p = Join-Path $script:Settings.modsPath $folder
+                    if (-not (Test-Path -LiteralPath $p)) { throw 'MOD 目录不存在（可能已被改名）' }
+                    Move-ToBackup $p | Out-Null
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ folder = $folder }) })
+                }
+                'backupInfo' {
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{
+                                    count = @(Get-BackupEntries).Count
+                                    totalMB = [int](Get-BackupTotalMB)
+                                }) })
+                }
+                'cleanupBackups' {
+                    $r = Invoke-BackupCleanup 0
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = $r })
+                }
+                'open' {
+                    $p = [string]$req.path
+                    if ($p -and (Test-Path -LiteralPath $p)) { Start-Process 'explorer.exe' -ArgumentList ('"' + $p + '"') }
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true })
+                }
+                'openUrl' {
+                    $u = [string]$req.url
+                    if ($u -notmatch '^https?://') { throw '不支持的链接' }
+                    Start-Process $u
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true })
+                }
+                'wallpaper' {
+                    $bk = [string]$req.kind
+                    $bp = [string]$req.path
+                    $bs = if ($req.scrim -ne $null) { [int]$req.scrim } else { 20 }
+                    if ($bk -notin 'video', 'image', 'gradient') { throw ('不支持的壁纸类型: ' + $bk) }
+                    if ($bk -ne 'gradient' -and -not (Test-Path -LiteralPath $bp)) { throw '壁纸文件不存在' }
+                    $script:BgKind = $bk
+                    $script:BgPath = $bp
+                    $script:BgScrim = $bs
+                    $obj = [pscustomobject]@{
+                        kind = $bk; path = $bp; scrim = $bs; title = [string]$req.title
+                        blur = if ($null -ne $req.blur) { [double]$req.blur } else { 0 }
+                        brightness = if ($null -ne $req.brightness) { [int]$req.brightness } else { 100 }
+                        contrast = if ($null -ne $req.contrast) { [int]$req.contrast } else { 100 }
+                        saturation = if ($null -ne $req.saturation) { [int]$req.saturation } else { 100 }
+                        fit = if ([string]$req.fit) { [string]$req.fit } else { 'cover' }
+                        flip = [bool]$req.flip
+                        posX = if ($null -ne $req.posX) { [int]$req.posX } else { 0 }
+                        posY = if ($null -ne $req.posY) { [int]$req.posY } else { 0 }
+                        zoom = if ($null -ne $req.zoom) { [int]$req.zoom } else { 100 }
+                        opacity = if ($null -ne $req.opacity) { [int]$req.opacity } else { 100 }
+                        sound = [bool]$req.sound
+                        volume = if ($null -ne $req.volume) { [int]$req.volume } else { 80 }
+                        glass = $req.glass
+                        playback = $req.playback
+                    }
+                    $f = Join-Path $script:AppDir 'webui-bg.json'
+                    [IO.File]::WriteAllText($f, ($obj | ConvertTo-Json -Compress), (New-Object System.Text.UTF8Encoding($false)))
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = $obj })
+                }
+                'quit' { Send-UiReply ([pscustomobject]@{ id = $id; ok = $true }); break }
+                default { throw ('未知命令: ' + $cmd) }
+            }
+        } catch {
+            Send-UiReply ([pscustomobject]@{ id = $id; ok = $false; error = $_.Exception.Message })
+        }
+    }
 }
 
 try {
@@ -8279,6 +11348,28 @@ try {
         Open-FolderPath ([string]$TestOpenFolder)
         Start-Sleep -Seconds 4
         Write-Output ('TESTOPENFOLDER opened=' + (Test-FolderWindowOpen ([string]$TestOpenFolder)))
+    }
+    elseif ($DumpJson) {
+        # 给 WebView2 网页壳喂数据：只读，不建界面
+        $obj = Get-UiSnapshot -IncludeWallpapers
+        $json = $obj | ConvertTo-Json -Depth 8
+        [IO.File]::WriteAllText($DumpJson, $json, (New-Object System.Text.UTF8Encoding($false)))
+        Write-Output ('DUMP mods=' + @($obj.mods).Count + ' wallpapers=' + @($obj.wallpapers).Count + ' -> ' + $DumpJson)
+        exit
+    }
+    elseif ($Bridge) {
+        Start-UiBridge
+        exit
+    }
+    elseif ($TestWe) {
+        Write-Output ('WE-LIBS ' + (@(Get-SteamLibraries) -join ' ; '))
+        $list = @(Get-WallpaperEngineProjects)
+        Write-Output ('WE-COUNT ' + $list.Count)
+        foreach ($grp in ($list | Group-Object Kind)) { Write-Output ('WE-KIND ' + $grp.Name + '=' + $grp.Count) }
+        foreach ($it in ($list | Select-Object -First 10)) {
+            Write-Output ('WE-ITEM ' + $it.Kind + ' | ' + $it.Title + ' | ' + $it.File)
+        }
+        exit
     }
     elseif ($TestLayout) {
         Run-LayoutAudit

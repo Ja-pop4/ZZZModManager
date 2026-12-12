@@ -69,8 +69,8 @@ class ZzzModManagerLauncher
         int hostPid;
         if (HelperAlive(out hostPid))
         {
-            TouchTrigger("show");
-            Log("second launch -> show panel (host=" + hostPid + ")");
+            ActivateApp(false);
+            Log("second launch -> activate app (host=" + hostPid + ")");
             return;
         }
         KillStaleHost();
@@ -104,7 +104,7 @@ class ZzzModManagerLauncher
         mods |= 0x4000; // MOD_NOREPEAT
         uint vk = VkFromName(keyName);
 
-        // ---- 启动主程序（隐藏控制台） ----
+        // ---- 启动主程序（WebView2 网页壳；缺失时回退旧界面） ----
         string extra = "";
         if (args != null && args.Length > 0)
         {
@@ -112,6 +112,31 @@ class ZzzModManagerLauncher
             foreach (var a in args) parts.Add("\"" + a + "\"");
             extra = " " + string.Join(" ", parts);
         }
+        string shell = Path.Combine(appDir, "ZzzWebShell.exe");
+        string shellHtml = Path.Combine(appDir, "webui", "index.html");
+        if (File.Exists(shell) && File.Exists(shellHtml))
+        {
+            try
+            {
+                var psiShell = new ProcessStartInfo
+                {
+                    FileName = shell,
+                    Arguments = "--ps \"" + script + "\" --html \"" + shellHtml + "\" --userdata \"" + Path.Combine(appDir, "webui-data") + "\"",
+                    WorkingDirectory = appDir,
+                    UseShellExecute = false
+                };
+                var proc = Process.Start(psiShell);
+                appPid = proc.Id;
+                Log("web shell launched pid=" + appPid);
+            }
+            catch (Exception exShell)
+            {
+                Log("ERROR spawning web shell: " + exShell.Message);
+                MessageBox.Show("启动失败：" + exShell.Message, "绝区零 MOD 管理器", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+        }
+        else
         try
         {
             // 某些 WDAC / 应用程序控制策略会限制未签名 exe 派生的子进程，
@@ -180,7 +205,7 @@ class ZzzModManagerLauncher
         IntPtr handle = host.Handle;
         bool registered = RegisterHotKey(handle, 1, mods, vk);
         Log("hotkey host registered=" + registered + " key=" + keyName);
-        host.Pressed += delegate { TouchTrigger("toggle"); };
+        host.Pressed += delegate { ActivateApp(true); };
 
         // 定时检查主程序是否还活着；退出则结束宿主
         var watch = new System.Windows.Forms.Timer();
@@ -249,6 +274,35 @@ class ZzzModManagerLauncher
         }
         catch { }
         Log("helper stopped");
+    }
+
+    static IntPtr FindAppWindow()
+    {
+        int pid = ReadPidFile(instanceFile);
+        if (pid > 0)
+        {
+            try
+            {
+                var p = Process.GetProcessById(pid);
+                if (p.MainWindowHandle != IntPtr.Zero) return p.MainWindowHandle;
+            }
+            catch { }
+        }
+        return FindWindow(null, "绝区零 MOD 管理器");
+    }
+
+    static void ActivateApp(bool toggle)
+    {
+        try
+        {
+            IntPtr h = FindAppWindow();
+            if (h == IntPtr.Zero) { TouchTrigger("show"); return; }
+            if (IsIconic(h)) ShowWindow(h, 9);
+            else if (toggle && GetForegroundWindow() == h) { ShowWindow(h, 6); return; }
+            else ShowWindow(h, 9);
+            SetForegroundWindow(h);
+        }
+        catch { }
     }
 
     static int ReadPidFile(string f)
@@ -347,4 +401,14 @@ class ZzzModManagerLauncher
     static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool IsIconic(IntPtr hWnd);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool SetForegroundWindow(IntPtr hWnd);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern IntPtr GetForegroundWindow();
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
 }

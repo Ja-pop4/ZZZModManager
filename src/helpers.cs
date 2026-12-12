@@ -2962,3 +2962,163 @@ public class ZzzImageBox : Control
         }
     }
 }
+
+// 列表整行绘制：一次调用画完 5 个单元格。
+// 原来每个单元格都回调一次 PowerShell（FillRectangle + DrawLine + TextRenderer 全在脚本层），
+// 翻一屏 85 个单元格要 260ms 以上；搬到这里后同样的行只需几毫秒。
+public static class ZzzRowPainter
+{
+    static SolidBrush bEven = new SolidBrush(Color.FromArgb(20, 22, 27));
+    static SolidBrush bOdd = new SolidBrush(Color.FromArgb(24, 26, 32));
+    static SolidBrush bSel = new SolidBrush(Color.FromArgb(44, 48, 59));
+    static Pen pSep = new Pen(Color.FromArgb(32, 35, 42), 1f);
+    static Pen pBox = new Pen(Color.FromArgb(90, 95, 105), 1f);
+    static SolidBrush bAccent;
+    static Pen pCheck;
+    static Color cAccent = Color.Empty;
+    static Color cInk = Color.Empty;
+
+    static void SyncAccent(Color accent, Color ink)
+    {
+        if (bAccent == null || accent.ToArgb() != cAccent.ToArgb())
+        {
+            if (bAccent != null) bAccent.Dispose();
+            bAccent = new SolidBrush(accent);
+            cAccent = accent;
+        }
+        if (pCheck == null || ink.ToArgb() != cInk.ToArgb())
+        {
+            if (pCheck != null) pCheck.Dispose();
+            pCheck = new Pen(ink, 2f);
+            cInk = ink;
+        }
+    }
+
+    public static void PaintRow(Graphics g, Rectangle b, string[] texts, int[] cols, double scale,
+        bool chk, bool sel, int index, Image thumb, Font fReg, Font fBold,
+        Color fg, Color accent, Color ink, bool note)
+    {
+        if (b.Width <= 0 || b.Height <= 0 || texts == null || cols == null) return;
+        if (accent != cAccent || ink != cInk) SyncAccent(accent, ink);
+
+        Func<double, int> Z = v => (int)Math.Round(v * scale);
+        int bx = b.X, by = b.Y, bh = b.Height;
+
+        SolidBrush back = sel ? bSel : ((index % 2) == 1 ? bOdd : bEven);
+        g.FillRectangle(back, b);
+        g.DrawLine(pSep, bx, by + bh - 1, bx + b.Width, by + bh - 1);
+
+        int c0 = cols.Length > 0 ? cols[0] : b.Width;
+
+        // 缩略图
+        if (thumb != null)
+        {
+            int ih = Math.Min(Z(36), Math.Max(1, bh - Z(10)));
+            if (ih > 1)
+            {
+                InterpolationMode old = g.InterpolationMode;
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.DrawImage(thumb, bx + Z(8), by + (bh - ih) / 2, ih, ih);
+                g.InterpolationMode = old;
+            }
+        }
+
+        // 勾选框（点击判定仍由原生 ListView 负责，这里只画）
+        int cbx = bx + Z(50);
+        int cby = by + (bh - Z(15)) / 2;
+        if (chk)
+        {
+            int s = Z(15);
+            g.FillRectangle(bAccent, cbx, cby, s, s);
+            Point[] pts = new Point[]
+            {
+                new Point(cbx + Z(3), cby + Z(8)),
+                new Point(cbx + Z(6), cby + Z(11)),
+                new Point(cbx + Z(12), cby + Z(4))
+            };
+            g.DrawLines(pCheck, pts);
+        }
+        else
+        {
+            g.DrawRectangle(pBox, cbx + Z(1), cby + Z(1), Z(13), Z(13));
+        }
+
+        TextFormatFlags fl = TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
+
+        // 第 0 列：名称
+        Rectangle r0 = new Rectangle(bx + Z(74), by, Math.Max(Z(20), c0 - Z(80)), bh);
+        TextRenderer.DrawText(g, texts.Length > 0 && texts[0] != null ? texts[0] : "", fReg, r0, fg, fl);
+
+        // 其余列
+        int x = bx + c0;
+        for (int i = 1; i < cols.Length; i++)
+        {
+            int cw = cols[i];
+            string t = (i < texts.Length && texts[i] != null) ? texts[i] : "";
+            Font f = (i == 3) ? fBold : fReg;
+            Color tc = (i == 3 && t == "已启用") ? accent : fg;
+            Rectangle r = new Rectangle(x + Z(8), by, Math.Max(Z(20), cw - Z(14)), bh);
+            TextRenderer.DrawText(g, t, f, r, tc, fl);
+            x += cw;
+        }
+    }
+
+    // 老入口保留给别处的自绘控件复用：整行底色 + 分隔线
+    public static void PaintRowBackground(Graphics g, Rectangle b, bool sel, int index)
+    {
+        if (b.Width <= 0 || b.Height <= 0) return;
+        g.FillRectangle(sel ? bSel : ((index % 2) == 1 ? bOdd : bEven), b);
+        g.DrawLine(pSep, b.X, b.Bottom - 1, b.Right, b.Bottom - 1);
+    }
+}
+
+// 行数据的载体：PowerShell 里继续用 $item.Tag.Dir / .Meta / .Note 这套写法，不用改业务代码
+public class ZzzItemTag
+{
+    public object Dir;
+    public object Meta;
+    public string BaseName;
+    public string Note;
+    public bool Enabled;
+}
+
+// 批量建行：PowerShell 逐行 new ListViewItem + 4 个 SubItem 大约 15ms/行，
+// 300 个 mod 就是 4.5 秒；放到 C# 里整批建，只剩零头。
+public static class ZzzListBuilder
+{
+    public static void AddRows(ListView lv, string[] names, string[] authors, string[] sources,
+        string[] status, string[] notes, bool[] chk, object[] dirs, object[] metas, string[] baseNames,
+        Color dim)
+    {
+        if (lv == null || names == null) return;
+        int n = names.Length;
+        lv.BeginUpdate();
+        try
+        {
+            for (int i = 0; i < n; i++)
+            {
+                ListViewItem it = new ListViewItem(names[i] != null ? names[i] : "");
+                it.SubItems.Add(authors != null && i < authors.Length && authors[i] != null ? authors[i] : "");
+                it.SubItems.Add(sources != null && i < sources.Length && sources[i] != null ? sources[i] : "");
+                it.SubItems.Add(status != null && i < status.Length && status[i] != null ? status[i] : "");
+                string note = (notes != null && i < notes.Length && notes[i] != null) ? notes[i] : "";
+                it.SubItems.Add(note);
+                it.Tag = new ZzzItemTag
+                {
+                    Dir = (dirs != null && i < dirs.Length) ? dirs[i] : null,
+                    Meta = (metas != null && i < metas.Length) ? metas[i] : null,
+                    BaseName = (baseNames != null && i < baseNames.Length) ? baseNames[i] : "",
+                    Note = note,
+                    Enabled = (chk != null && i < chk.Length) ? chk[i] : false
+                };
+                it.ToolTipText = note;
+                lv.Items.Add(it);
+                bool on = (chk != null && i < chk.Length) && chk[i];
+                it.Checked = on;
+                if (note.Length > 0) it.ForeColor = Color.FromArgb(255, 92, 92);
+                else if (!on) it.ForeColor = dim;
+            }
+        }
+        finally { lv.EndUpdate(); }
+    }
+}
