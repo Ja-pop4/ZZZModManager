@@ -577,6 +577,12 @@ body.glass-on .search,body.glass-on .libsearch,body.glass-on .shopsearch{border-
 body.glass-border .card,body.glass-border .looksec,body.glass-border .playsec,body.glass-border .scard,body.glass-border .propcard{border-color:rgba(255,255,255,calc(.16 * var(--ui-a)))}
 body.ui-clear .titlebar,body.ui-clear .top,body.ui-clear .side,body.ui-clear .main,body.ui-clear .head,body.ui-clear .card,body.ui-clear .drawer,body.ui-clear .looksec,body.ui-clear .gcard,body.ui-clear .scard,body.ui-clear .playsec{backdrop-filter:none!important;box-shadow:none!important;border-color:transparent!important;background-image:none!important;background-color:transparent!important}
 body.glass-on .wp{border:1px solid rgba(255,255,255,.10)}
+/* ---------- 顶栏一体化（标题栏 + 工具栏共用一层渐变与模糊，消除接缝） ---------- */
+.app:before{content:'';position:absolute;left:0;right:0;top:0;height:104px;pointer-events:none;z-index:-1;
+  background:linear-gradient(180deg,rgba(11,10,8,calc(.62 * var(--ui-a))),rgba(11,10,8,calc(.28 * var(--ui-a))));
+  backdrop-filter:blur(calc(10px * var(--ui-a)))}
+body.glass-on .app:before{background:linear-gradient(180deg,rgba(var(--g-rgb),calc(var(--g-alpha) * .80 * var(--ui-a))),rgba(var(--g-rgb),calc(var(--g-alpha) * .28 * var(--ui-a))))}
+.titlebar,body.glass-on .titlebar,.top,body.glass-on .top{background:transparent!important;backdrop-filter:none!important}
 </style>
 
 <script src="scene-bg.js"></script>
