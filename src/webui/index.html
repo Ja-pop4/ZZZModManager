@@ -9,7 +9,7 @@
 :root{
   color-scheme:dark;
   --yellow:#f5e600; --amber:#ffb400; --ink:#0a0908; --text:#efece0; --dim:#b6b1a2;
-  --line:rgba(245,230,0,.14); --line2:rgba(255,255,255,.07);
+  --ui-a:1; --line:rgba(245,230,0,calc(.14 * var(--ui-a))); --line2:rgba(255,255,255,calc(.07 * var(--ui-a)));
   --ok:#b7f04a; --bad:#ff6b5e;
   --panel:rgba(15,14,11,.74); --panel2:rgba(22,21,17,.66);
 }
@@ -27,10 +27,9 @@ body{font:14px/1.55 "Microsoft YaHei UI","Segoe UI",sans-serif;color:var(--text)
 
 /* ---------- 自绘玻璃标题栏（原生标题栏已隐藏） ---------- */
 .titlebar{height:36px;flex:0 0 36px;display:flex;align-items:center;gap:9px;padding:0 10px 0 14px;position:relative;z-index:60;
-  background:linear-gradient(180deg,rgba(10,14,22,.82),rgba(10,14,22,.36));
-  border-bottom:1px solid rgba(255,255,255,.10);backdrop-filter:blur(12px) saturate(1.18);user-select:none}
-body.glass-on .titlebar{background:linear-gradient(180deg,rgba(var(--g-rgb),calc(var(--g-alpha) * .82)),rgba(var(--g-rgb),calc(var(--g-alpha) * .22)));
-  border-bottom-color:rgba(var(--g-rgb),.20)}
+  background:linear-gradient(180deg,rgba(10,14,22,calc(.82 * var(--ui-a))),rgba(10,14,22,calc(.36 * var(--ui-a))));
+  backdrop-filter:blur(calc(12px * var(--ui-a))) saturate(1.18);user-select:none}
+body.glass-on .titlebar{background:linear-gradient(180deg,rgba(var(--g-rgb),calc(var(--g-alpha) * .82 * var(--ui-a))),rgba(var(--g-rgb),calc(var(--g-alpha) * .22 * var(--ui-a))))}
 .tb-brand{display:flex;align-items:center;gap:8px;min-width:0;color:var(--text);font-size:12px;letter-spacing:1.4px;white-space:nowrap}
 .tb-logo{width:18px;height:18px;border-radius:4px;overflow:hidden;background:#0b0b0a;box-shadow:0 0 10px rgba(245,230,0,.20);flex:0 0 auto}
 .tb-logo img{width:100%;height:100%;object-fit:contain;display:block}
@@ -44,8 +43,8 @@ body.glass-on .titlebar{background:linear-gradient(180deg,rgba(var(--g-rgb),calc
 
 /* ---------- 顶栏 ---------- */
 .top{height:68px;flex:0 0 68px;display:flex;align-items:center;gap:16px;padding:0 20px;position:relative;z-index:45;
-  background:linear-gradient(180deg,rgba(11,10,8,.62),rgba(11,10,8,.30));border-bottom:1px solid var(--line);
-  backdrop-filter:blur(8px)}
+  background:linear-gradient(180deg,rgba(11,10,8,calc(.62 * var(--ui-a))),rgba(11,10,8,calc(.30 * var(--ui-a))));
+  backdrop-filter:blur(calc(8px * var(--ui-a)))}
 .brand{display:flex;align-items:center;gap:12px;white-space:nowrap}
 .mark{width:54px;height:54px;border-radius:14px;padding:2px;border:1px solid rgba(245,230,0,.40);background:#0c0c0b;position:relative;cursor:pointer;
   box-shadow:0 0 20px rgba(245,230,0,.12),inset 0 1px 0 rgba(255,255,255,.08);transition:.18s;display:block;outline:none;font-family:inherit}
@@ -56,7 +55,7 @@ body.glass-on .titlebar{background:linear-gradient(180deg,rgba(var(--g-rgb),calc
 .brand b{font-size:17px;letter-spacing:3px;color:var(--yellow)}
 .brand span{font-size:10px;color:var(--dim);letter-spacing:2.5px;border:1px solid var(--line);padding:2px 7px;border-radius:5px}
 .search{flex:1;max-width:540px;position:relative}
-.search input{width:100%;height:40px;border-radius:20px;border:1px solid var(--line2);background:rgba(0,0,0,.30);
+.search input{width:100%;height:40px;border-radius:20px;border:1px solid var(--line2);background:rgba(0,0,0,calc(.30 * var(--ui-a)));
   color:var(--text);padding:0 40px 0 42px;outline:none;font-size:13px;transition:.2s}
 .search input:focus{border-color:rgba(245,230,0,.55);box-shadow:0 0 0 3px rgba(245,230,0,.08);background:rgba(0,0,0,.6)}
 .search svg{position:absolute;left:15px;top:12px;width:16px;height:16px;stroke:var(--dim);fill:none}
@@ -83,8 +82,8 @@ body.glass-on .titlebar{background:linear-gradient(180deg,rgba(var(--g-rgb),calc
 /* ---------- 主体 ---------- */
 .body{flex:1;display:flex;min-height:0}
 .side{width:256px;flex:0 0 256px;padding:16px 14px;display:flex;flex-direction:column;gap:12px;
-  border-right:1px solid var(--line);background:rgba(9,8,6,.22);backdrop-filter:blur(3px);overflow:auto}
-.card{border:1px solid rgba(255,255,255,.10);border-radius:14px;background:linear-gradient(155deg,rgba(30,29,24,.40),rgba(13,12,10,.28));padding:14px;backdrop-filter:blur(5px) saturate(1.1);box-shadow:inset 0 1px 0 rgba(255,255,255,.07),0 10px 26px rgba(0,0,0,.18)}
+  border-right:1px solid var(--line);background:rgba(9,8,6,calc(.22 * var(--ui-a)));backdrop-filter:blur(calc(3px * var(--ui-a)));overflow:auto}
+.card{border:1px solid rgba(255,255,255,calc(.10 * var(--ui-a)));border-radius:14px;background:linear-gradient(155deg,rgba(30,29,24,calc(.40 * var(--ui-a))),rgba(13,12,10,calc(.28 * var(--ui-a))));padding:14px;backdrop-filter:blur(calc(5px * var(--ui-a))) saturate(1.1);box-shadow:inset 0 1px 0 rgba(255,255,255,calc(.07 * var(--ui-a))),0 10px 26px rgba(0,0,0,calc(.18 * var(--ui-a)))}
 .hero{position:relative;overflow:hidden}
 .hero .glow{position:absolute;right:-40px;bottom:-60px;width:150px;height:150px;border-radius:50%;
   background:radial-gradient(circle,rgba(245,230,0,.18),transparent 70%)}
@@ -113,9 +112,9 @@ body.glass-on .titlebar{background:linear-gradient(180deg,rgba(var(--g-rgb),calc
 .status i.ok{background:var(--ok);box-shadow:0 0 8px rgba(183,240,74,.55)}
 
 /* ---------- 列表 ---------- */
-.main{position:relative;flex:1;min-width:0;display:flex;flex-direction:column;background:linear-gradient(180deg,rgba(9,8,6,.34),rgba(9,8,6,.20));backdrop-filter:none}
+.main{position:relative;flex:1;min-width:0;display:flex;flex-direction:column;background:linear-gradient(180deg,rgba(9,8,6,calc(.34 * var(--ui-a))),rgba(9,8,6,calc(.20 * var(--ui-a))));backdrop-filter:none}
 .head{height:44px;flex:0 0 44px;display:flex;align-items:center;padding:0 12px;gap:14px;border-bottom:1px solid var(--line2);
-  font-size:10px;letter-spacing:2px;color:var(--dim);background:rgba(8,8,6,.32)}
+  font-size:10px;letter-spacing:2px;color:var(--dim);background:rgba(8,8,6,calc(.32 * var(--ui-a)))}
 .head .c1{flex:1}
 .head .thumbsp{width:58px;flex:0 0 58px;margin-right:14px}
 .head .c2{width:96px;flex:0 0 96px;text-align:right}
@@ -189,8 +188,8 @@ body.glass-on .titlebar{background:linear-gradient(180deg,rgba(var(--g-rgb),calc
 
 /* ---------- 壁纸抽屉 ---------- */
 .drawer{position:fixed;top:0;right:0;bottom:0;width:468px;z-index:9;transform:translateX(104%);
-  transition:transform .3s cubic-bezier(.2,.8,.2,1);background:linear-gradient(160deg,rgba(27,25,20,.68),rgba(10,9,7,.74));border-left:1px solid rgba(255,255,255,.10);
-  backdrop-filter:blur(12px);display:flex;flex-direction:column;box-shadow:-30px 0 60px rgba(0,0,0,.45)}
+  transition:transform .3s cubic-bezier(.2,.8,.2,1);background:linear-gradient(160deg,rgba(27,25,20,calc(.68 * var(--ui-a))),rgba(10,9,7,calc(.74 * var(--ui-a))));border-left:1px solid rgba(255,255,255,calc(.10 * var(--ui-a)));
+  backdrop-filter:blur(calc(12px * var(--ui-a)));display:flex;flex-direction:column;box-shadow:-30px 0 60px rgba(0,0,0,calc(.45 * var(--ui-a)))}
 .drawer:before{content:"";position:absolute;inset:0;pointer-events:none;background:radial-gradient(95% 46% at 22% 0%,rgba(255,255,255,.07),transparent 62%)}
 .drawer>*{position:relative;z-index:1}
 .drawer.open{transform:none}
@@ -220,7 +219,7 @@ body.glass-on .titlebar{background:linear-gradient(180deg,rgba(var(--g-rgb),calc
 .wpMode button{flex:1;height:32px;border-radius:9px;border:1px solid rgba(255,255,255,.08);background:rgba(255,255,255,.03);color:var(--dim);font:600 12px var(--font);cursor:pointer}
 .wpMode button.on{color:var(--yellow);border-color:rgba(245,230,0,.45);background:rgba(245,230,0,.09)}
 .lookpane{flex:1;overflow:auto;padding:14px 16px;display:none;flex-direction:column;gap:12px}
-.looksec{border:1px solid rgba(255,255,255,.10);border-radius:13px;background:linear-gradient(155deg,rgba(44,42,35,.50),rgba(15,14,11,.40));backdrop-filter:blur(13px) saturate(1.1);padding:14px;box-shadow:inset 0 1px 0 rgba(255,255,255,.10),inset 0 -1px 0 rgba(0,0,0,.18),0 10px 26px rgba(0,0,0,.22)}
+.looksec{border:1px solid rgba(255,255,255,calc(.10 * var(--ui-a)));border-radius:13px;background:linear-gradient(155deg,rgba(44,42,35,calc(.50 * var(--ui-a))),rgba(15,14,11,calc(.40 * var(--ui-a))));backdrop-filter:blur(calc(13px * var(--ui-a))) saturate(1.1);padding:14px;box-shadow:inset 0 1px 0 rgba(255,255,255,calc(.10 * var(--ui-a))),inset 0 -1px 0 rgba(0,0,0,calc(.18 * var(--ui-a))),0 10px 26px rgba(0,0,0,calc(.22 * var(--ui-a)))}
 .looksec .lh{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
 .looksec .lh b{font-size:12px;color:var(--text);letter-spacing:.5px}
 .looksec .lh span{font-size:10px;color:#8f897a}
@@ -368,7 +367,7 @@ body.glass-on .titlebar{background:linear-gradient(180deg,rgba(var(--g-rgb),calc
 .modLoadDock .ldBar{flex:0 0 44px;width:44px;height:3px;border-radius:3px;background:rgba(255,255,255,.1);overflow:hidden}
 .modLoadDock .ldBar i{display:block;width:45%;height:100%;background:var(--yellow);border-radius:3px;animation:ldbar 1s ease-in-out infinite}
 @keyframes ldbar{0%{transform:translateX(-110%)}100%{transform:translateX(260%)}}
-.gcard{border:1px solid rgba(255,255,255,.10);border-radius:14px;padding:9px;background:linear-gradient(160deg,rgba(30,29,24,.42),rgba(13,12,10,.30));backdrop-filter:blur(5px) saturate(1.1);box-shadow:inset 0 1px 0 rgba(255,255,255,.06),0 12px 28px rgba(0,0,0,.24);transition:.2s;cursor:pointer}
+.gcard{border:1px solid rgba(255,255,255,calc(.10 * var(--ui-a)));border-radius:14px;padding:9px;background:linear-gradient(160deg,rgba(30,29,24,calc(.42 * var(--ui-a))),rgba(13,12,10,calc(.30 * var(--ui-a))));backdrop-filter:blur(calc(5px * var(--ui-a))) saturate(1.1);box-shadow:inset 0 1px 0 rgba(255,255,255,calc(.06 * var(--ui-a))),0 12px 28px rgba(0,0,0,calc(.24 * var(--ui-a)));transition:.2s;cursor:pointer}
 .gcard:hover{border-color:rgba(245,230,0,.35);transform:translateY(-2px)}
 .gcard img{width:100%;height:156px;object-fit:cover;border-radius:10px;background:#222}
 .gcard .gph{height:156px;border-radius:10px;background:linear-gradient(145deg,#24231d,#14130f);display:flex;align-items:center;justify-content:center;color:#777266;font-size:12px}
@@ -403,7 +402,7 @@ body.glass-on .titlebar{background:linear-gradient(180deg,rgba(var(--g-rgb),calc
 .menuRows .menuRow span{font-size:11px;color:#a39d8c}
 .menuRows .menuRow em{font-style:normal;color:var(--yellow);font-size:11px;margin-left:5px}
 /* ---------- v1.4 壁纸中心 ---------- */
-.drawer{width:560px;background:linear-gradient(160deg,rgba(22,21,17,.92),rgba(8,8,7,.96));backdrop-filter:blur(18px) saturate(1.05)}
+.drawer{width:560px;background:linear-gradient(160deg,rgba(22,21,17,calc(.92 * var(--ui-a))),rgba(8,8,7,calc(.96 * var(--ui-a))));backdrop-filter:blur(calc(18px * var(--ui-a))) saturate(1.05)}
 .dhead{padding:14px 16px 10px}
 .wpMode{display:flex;gap:4px;margin-top:10px;padding:4px;border:1px solid rgba(255,255,255,.08);border-radius:11px;background:rgba(0,0,0,.18)}
 .wpMode button{height:34px;border:0;border-radius:8px;background:transparent;color:#989284;font:600 12px var(--font);cursor:pointer;letter-spacing:.5px}
@@ -416,7 +415,7 @@ body.glass-on .titlebar{background:linear-gradient(180deg,rgba(var(--g-rgb),calc
 .subpane{flex:1;min-height:0;display:none;flex-direction:column}
 .subpane.on{display:flex}
 .libbar{padding:10px 14px 8px;display:flex;flex-direction:column;gap:8px}
-.libsearch,.shopsearch{height:34px;border-radius:8px;border:1px solid rgba(255,255,255,.09);background:rgba(0,0,0,.32);color:var(--text);padding:0 10px;font-size:11.5px;outline:none}
+.libsearch,.shopsearch{height:34px;border-radius:8px;border:1px solid rgba(255,255,255,calc(.09 * var(--ui-a)));background:rgba(0,0,0,calc(.32 * var(--ui-a)));color:var(--text);padding:0 10px;font-size:11.5px;outline:none}
 .filterline{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 .fbtn{height:28px;padding:0 9px;border-radius:7px;border:1px solid rgba(255,255,255,.10);background:rgba(0,0,0,.24);color:#aaa496;font-size:10.5px;cursor:pointer;display:flex;align-items:center;gap:5px}
 .fbtn:hover,.fbtn.on{color:var(--yellow);border-color:rgba(245,230,0,.4)}
@@ -452,7 +451,7 @@ body.glass-on .titlebar{background:linear-gradient(180deg,rgba(var(--g-rgb),calc
 .shopbar{display:flex;gap:6px;flex-wrap:wrap}
 .shopbar select{flex:1;min-width:100px;height:30px;border-radius:7px;border:1px solid rgba(255,255,255,.09);background:#12110e;color:#b8b2a3;font-size:10.5px;padding:0 6px;outline:none}
 .shopGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
-.scard{border:1px solid rgba(255,255,255,.09);border-radius:9px;overflow:hidden;background:rgba(5,5,4,.36);min-width:0}
+.scard{border:1px solid rgba(255,255,255,calc(.09 * var(--ui-a)));border-radius:9px;overflow:hidden;background:rgba(5,5,4,calc(.36 * var(--ui-a)));min-width:0}
 .scard .spv{height:118px;background:#050504;position:relative}
 .scard .spv img{width:100%;height:100%;object-fit:cover;display:block}
 .scard .tag{position:absolute;left:5px;top:5px;font-size:8px;padding:1px 4px;border-radius:4px;background:rgba(0,0,0,.75);color:#ddd8c8}
@@ -489,7 +488,7 @@ body.glass-on .titlebar{background:linear-gradient(180deg,rgba(var(--g-rgb),calc
 /* 播放 */
 .playPane{flex:1;overflow:auto;padding:12px 14px 16px;display:none;flex-direction:column;gap:9px}
 .playPane.on{display:flex}
-.playsec{border:1px solid rgba(255,255,255,.10);border-radius:11px;background:rgba(255,255,255,.035);padding:11px}
+.playsec{border:1px solid rgba(255,255,255,calc(.10 * var(--ui-a)));border-radius:11px;background:rgba(255,255,255,calc(.035 * var(--ui-a)));padding:11px}
 .playsec .ph{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
 .playsec .ph b{font-size:11.5px;color:#e8e3d4;letter-spacing:.5px}
 .playsec .ph span{font-size:9.5px;color:#837d70}
@@ -523,9 +522,9 @@ body.glass-on .titlebar{background:linear-gradient(180deg,rgba(var(--g-rgb),calc
 .glassBanner{font-size:9.5px;line-height:1.55;color:#8f897a;margin:-2px 0 8px}
 
 /* 玻璃接管外观变量 */
-body.glass-on .side{background:rgba(var(--g-rgb),calc(var(--g-alpha) * .58));backdrop-filter:blur(8px) saturate(1.08)}
-body.glass-on .main{background:linear-gradient(180deg,rgba(var(--g-rgb),calc(var(--g-alpha) * .30)),rgba(var(--g-rgb),calc(var(--g-alpha) * .10)));backdrop-filter:none}
-body.glass-on .top{background:linear-gradient(180deg,rgba(var(--g-rgb),calc(var(--g-alpha) * .80)),rgba(var(--g-rgb),calc(var(--g-alpha) * .28)));backdrop-filter:blur(10px)}
+body.glass-on .side{background:rgba(var(--g-rgb),calc(var(--g-alpha) * .58 * var(--ui-a)));backdrop-filter:blur(calc(8px * var(--ui-a))) saturate(1.08)}
+body.glass-on .main{background:linear-gradient(180deg,rgba(var(--g-rgb),calc(var(--g-alpha) * .30 * var(--ui-a))),rgba(var(--g-rgb),calc(var(--g-alpha) * .10 * var(--ui-a))));backdrop-filter:none}
+body.glass-on .top{background:linear-gradient(180deg,rgba(var(--g-rgb),calc(var(--g-alpha) * .80 * var(--ui-a))),rgba(var(--g-rgb),calc(var(--g-alpha) * .28 * var(--ui-a))));backdrop-filter:blur(calc(10px * var(--ui-a)))}
 
 /* 绝区零一条龙：图标按钮与下载/链接面板 */
 .odPanel{position:fixed;left:18px;top:112px;width:370px;z-index:74;border:1px solid rgba(245,230,0,.28);border-radius:16px;
@@ -560,8 +559,8 @@ body.glass-on .top{background:linear-gradient(180deg,rgba(var(--g-rgb),calc(var(
 .odLink svg{width:14px;height:14px;stroke:currentColor;fill:none;flex:0 0 auto}
 .odFoot{margin-top:10px;font-size:9.5px;line-height:1.55;color:#817c6f}
 .odFoot b{color:#bbb39b;font-weight:500}
-body.glass-on .card,body.glass-on .gcard,body.glass-on .looksec,body.glass-on .playsec,body.glass-on .scard{background:linear-gradient(155deg,rgba(var(--g-rgb),calc(var(--g-alpha) * 1.15)),rgba(var(--g-rgb),calc(var(--g-alpha) * .55)));border-radius:var(--g-radius);backdrop-filter:blur(var(--g-blur)) saturate(1.15)}
-body.glass-on .drawer{background:linear-gradient(160deg,rgba(var(--g-rgb),calc(var(--g-alpha) + .34)),rgba(var(--g-rgb),calc(var(--g-alpha) + .45)));border-radius:var(--g-radius) 0 0 var(--g-radius)}
+body.glass-on .card,body.glass-on .gcard,body.glass-on .looksec,body.glass-on .playsec,body.glass-on .scard{background:linear-gradient(155deg,rgba(var(--g-rgb),calc(var(--g-alpha) * 1.15 * var(--ui-a))),rgba(var(--g-rgb),calc(var(--g-alpha) * .55 * var(--ui-a))));border-radius:var(--g-radius);backdrop-filter:blur(calc(var(--g-blur) * var(--ui-a))) saturate(1.15)}
+body.glass-on .drawer{background:linear-gradient(160deg,rgba(var(--g-rgb),calc((var(--g-alpha) + .34) * var(--ui-a))),rgba(var(--g-rgb),calc((var(--g-alpha) + .45) * var(--ui-a))));border-radius:var(--g-radius) 0 0 var(--g-radius)}
 body.glass-on .search,body.glass-on .libsearch,body.glass-on .shopsearch{border-radius:calc(var(--g-radius) * .55)}
 #wpList .wp{border-radius:calc(var(--g-radius) * .72)}
 .wpLookBody .looksec{background:rgba(20,19,16,.42)}
@@ -575,7 +574,8 @@ body.glass-on .search,body.glass-on .libsearch,body.glass-on .shopsearch{border-
 .wpempty{grid-column:1/-1;padding:44px 18px;text-align:center;color:#8f897a;font-size:12px;display:flex;flex-direction:column;gap:7px}
 .wpempty b{color:#d6d0c0;font-size:13px}.wpempty span{font-size:10.5px}
 .wpmore{grid-column:1/-1;text-align:center;font-size:9.5px;color:#7f796c;padding:8px 0 14px}
-body.glass-border .card,body.glass-border .looksec,body.glass-border .playsec,body.glass-border .scard,body.glass-border .propcard{border-color:rgba(255,255,255,.16)}
+body.glass-border .card,body.glass-border .looksec,body.glass-border .playsec,body.glass-border .scard,body.glass-border .propcard{border-color:rgba(255,255,255,calc(.16 * var(--ui-a)))}
+body.ui-clear .titlebar,body.ui-clear .top,body.ui-clear .side,body.ui-clear .main,body.ui-clear .head,body.ui-clear .card,body.ui-clear .drawer,body.ui-clear .looksec,body.ui-clear .gcard,body.ui-clear .scard,body.ui-clear .playsec{backdrop-filter:none!important;box-shadow:none!important;border-color:transparent!important;background-image:none!important;background-color:transparent!important}
 body.glass-on .wp{border:1px solid rgba(255,255,255,.10)}
 </style>
 
@@ -891,9 +891,11 @@ body.glass-on .wp{border:1px solid rgba(255,255,255,.10)}
       <div class="prow"><label>遮挡/最小化</label><div class="grow"></div><button class="toggle" id="pPauseHidden"></button></div>
     </div>
     <div class="playsec">
-      <div class="ph"><b>声音控制</b><span>仅视频壁纸</span></div>
+      <div class="ph"><b>声音控制</b><span id="sndScope">—</span></div>
       <div class="prow"><label>壁纸声音</label><div class="grow"></div><button class="toggle" id="lSound"></button></div>
       <div class="prow"><label>音量</label><input id="lVolume" type="range" min="0" max="100" value="80"><em id="vVolume">80%</em></div>
+      <div class="prow"><label>背景音乐</label><em id="sndFile" title="图片 / GIF / 网页壁纸用的附加音乐" style="max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#9a9486;font-size:9.5px">未选择</em><div class="grow"></div><button class="chg" id="sndPick" style="height:26px;padding:0 9px;border-radius:6px;border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.05);color:#bbb5a6;font-size:9.5px;cursor:pointer">选择</button><button class="chg" id="sndClear" style="height:26px;padding:0 9px;border-radius:6px;border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.05);color:#bbb5a6;font-size:9.5px;cursor:pointer">清除</button></div>
+      <div class="prow" style="align-items:flex-start;height:auto;min-height:0;padding:2px 0 3px"><em id="sndHint" style="width:auto;flex:1;text-align:left;white-space:pre-line;word-break:break-word;font-size:9.5px;line-height:1.65;color:#8f897c"></em></div>
     </div>
     <div class="playsec">
       <div class="ph"><b>自定义壁纸</b><span>存储位置</span></div>
@@ -940,6 +942,11 @@ body.glass-on .wp{border:1px solid rgba(255,255,255,.10)}
       <div class="lh"><b>透明度与遮罩</b><span>增强可读性</span></div>
       <div class="lrow"><label>壁纸透明度</label><input id="lOpacity" type="range" min="0" max="100" value="0"><em id="vOpacity">0%</em></div>
       <div class="lrow"><label>整体暗化</label><input id="lDim" type="range" min="0" max="100" value="20"><em id="vDim">20%</em></div>
+    </div>
+    <div class="looksec">
+      <div class="lh"><b>界面透明度</b><span>0% 完全透出壁纸</span></div>
+      <div class="lrow"><label>面板不透明</label><input id="gUIAlpha" type="range" min="0" max="100" value="100"><em id="vGUIAlpha">100%</em></div>
+      <div class="glassBanner">0% 时面板底色、描边、模糊与阴影一起消失，直接看到壁纸；文字与按钮仍在（想更好读可把上面的「整体暗化」调高）。</div>
     </div>
     <div class="looksec"><button class="btn ghost" id="lookReset">恢复默认外观</button></div>
   </div>
@@ -1638,11 +1645,12 @@ window.addEventListener('scenebg', ()=>{
     const live = (st.status==='ready' || st.status==='paused');
     if(im) im.style.display = live ? 'none' : 'block';
     if(bf) bf.style.display = (live || !im || im.style.display==='none') ? 'none' : 'block';
-    k.textContent = st.status==='ready' ? (st.paused ? '场景壁纸 · 已暂停（省 GPU）' : '场景壁纸 · 本地实时渲染（WebGL）')
-      : st.status==='loading' ? ('场景壁纸 · 正在解码场景包' + (st.progress>0 ? ' ' + Math.round(st.progress*100) + '%' : '…'))
-      : st.status==='too-big' ? '场景壁纸 · 包太大，只显示预览'
-      : st.status==='failed' ? '场景壁纸 · 渲染失败，已退回预览'
-      : '场景壁纸';
+    const nm = (state.bg && state.bg.wpType==='gif') ? 'GIF 壁纸' : '场景壁纸';
+    k.textContent = st.status==='ready' ? (st.paused ? (nm + ' · 已暂停（省 GPU）') : (nm + ' · 本地实时渲染（WebGL）'))
+      : st.status==='loading' ? (nm + ' · 正在解码' + (nm==='GIF 壁纸' ? ' GIF 包' : '场景包') + (st.progress>0 ? ' ' + Math.round(st.progress*100) + '%' : '…'))
+      : st.status==='too-big' ? (nm + ' · 包太大，只显示预览')
+      : st.status==='failed' ? (nm + ' · 渲染失败，已退回预览')
+      : nm;
   }
   syncSceneCtl();
 });
@@ -1667,12 +1675,172 @@ function syncSceneCtl(){
   }
 }
 
+/* ---------------- 壁纸声音（场景原声 / 视频原声 / 图片·GIF·网页 的背景音乐） ----------------
+ * 音频对象统一放在 scene-bg.js 里（window.SceneBG.audio*）：
+ *   场景 → 从 scene.pkg + scene.json 里取它自带的音乐列表，按 loop/random/single 轮播；
+ *   视频 → 用 #bgv 自己的音轨；
+ *   图片 / GIF / 网页 → 没有音轨，走「背景音乐」这一条附加通道。
+ * 这里只负责：判定当前壁纸能发什么声、把开关和音量翻译成播放器的调用。 */
+function sndBaseName(p){ const s=String(p||'').replace(/\\/g,'/'); return s.slice(s.lastIndexOf('/')+1); }
+function sndSourceOf(bg){
+  bg = bg || state.bg || {};
+  if(bg.audio) return 'file';                                        // 显式配的背景音乐优先
+  if(bg.kind==='scene' && (bg.dir||bg.wallDir) && bg.path) return 'scene';
+  if(bg.kind==='video' && bg.path) return 'video';
+  return '';
+}
+/* 声音开关：老记录没有 sound 字段时按类型给默认值 —— 场景/图片默认开，视频默认关（升级后不会突然响） */
+function bgSoundOn(bg){
+  const b = bg || state.bg || {};
+  if(b.sound===true || b.sound===false) return b.sound;
+  return sndSourceOf(b) !== 'video';
+}
+function bgVolume01(bg){ const v=Number((bg||state.bg||{}).volume); return (isFinite(v)?v:80)/100; }
+function fmtClock(s){ s=Number(s)||0; const m=Math.floor(s/60), x=Math.floor(s%60); return m+':'+String(x).padStart(2,'0'); }
+
+function applyBgAudio(bg){
+  bg = bg || state.bg || {};
+  if(!window.SceneBG) return;
+  const src = sndSourceOf(bg), on = bgSoundOn(bg), vol = bgVolume01(bg);
+  const v = $('#bgv');
+  if(src==='video'){
+    if(v){ v.muted = !on; v.volume = vol; }
+    try{ window.SceneBG.audioStop(); }catch(e){ /* 忽略 */ }
+  } else {
+    if(v) v.muted = true;          // 视频元素让位，别和附加音乐叠音
+    if(src==='scene'){
+      const dir = bg.dir || bg.wallDir || '';
+      const name = sndBaseName(bg.path) || 'scene.pkg';
+      try{ window.SceneBG.audioScene({ dir:dir, name:name, enabled:on, volume:vol }); }catch(e){ /* 忽略 */ }
+    } else if(src==='file'){
+      try{ window.SceneBG.audioFile({ path:bg.audio, enabled:on, volume:vol }); }catch(e){ /* 忽略 */ }
+    } else {
+      try{ window.SceneBG.audioStop(); }catch(e){ /* 忽略 */ }
+    }
+  }
+  syncSndUI();
+}
+
+function syncSndUI(){
+  const scope=$('#sndScope'), fileEl=$('#sndFile'), hint=$('#sndHint'), snd=$('#lSound'), vol=$('#lVolume');
+  if(!scope) return;
+  const bg = Object.assign(bgDefaults(), state.bg||{});
+  const src = sndSourceOf(bg);
+  const st = (window.SceneBG && window.SceneBG.audioState) ? window.SceneBG.audioState()
+    : {playing:false,hasAudio:false,loading:false,track:'',index:0,total:0,currentTime:0,duration:0,error:''};
+  const available = src==='video' ? !!bg.path : (src==='file' ? !!bg.audio : (src==='scene' && !!st.hasAudio));
+  const soundOn = bgSoundOn(bg);
+  const label = {scene:'场景原声', video:'视频原声', file:'背景音乐'}[src] || '无音轨';
+  scope.textContent = label + (available ? (soundOn ? ' · 已开启' : ' · 已关闭') : (src ? ' · 无音轨' : ''));
+  scope.style.color = available ? '#9fe8d8' : '#8f897c';
+  if(fileEl) fileEl.textContent = bg.audio ? sndBaseName(bg.audio) : '未选择';
+  if(snd){ snd.classList.toggle('on', soundOn && available); snd.disabled = !available; snd.style.opacity = available?'1':'.4'; }
+  if(vol){
+    if(document.activeElement!==vol) vol.value = bg.volume==null?80:bg.volume;
+    vol.disabled = !available || !soundOn;
+    vol.style.opacity = (available && soundOn)?'1':'.4';
+    const lab=$('#vVolume'); if(lab) lab.textContent=(bg.volume==null?80:bg.volume)+'%';
+  }
+  if(hint){
+    let t='';
+    if(src==='scene'){
+      if(st.loading) t='正在读取场景自带的音乐列表…';
+      else if(!st.hasAudio) t='这张场景没有音轨。可以点「选择」给它配一首背景音乐。';
+      else if(!soundOn) t='场景自带 '+(st.total||0)+' 首音乐，已关闭；点上面的「壁纸声音」打开。';
+      else if(st.error==='autoplay-blocked') t='系统拦下了自动播放，点一下「壁纸声音」开关重开即可。';
+      else if(st.error) t=st.error;
+      else {
+        const trk = sndBaseName(st.track||'') || '音乐';
+        const pos = st.duration>0 ? (fmtClock(st.currentTime)+' / '+fmtClock(st.duration)) : fmtClock(st.currentTime);
+        t = '正在播放 '+trk+'\n'+pos+' · 第 '+(st.index||1)+'/'+(st.total||1)+' 首';
+      }
+    } else if(src==='video'){
+      t = soundOn ? '使用视频自己的音轨。' : '视频音轨已关闭。';
+    } else if(src==='file'){
+      if(!soundOn) t = '背景音乐已关闭。点上面的「壁纸声音」打开。';
+      else {
+        const nm = sndBaseName(bg.audio) || '背景音乐';
+        const pos = st.duration>0 ? (fmtClock(st.currentTime)+' / '+fmtClock(st.duration)) : fmtClock(st.currentTime);
+        t = '循环播放：'+nm + ((st.currentTime>0 || st.duration>0) ? ('\n'+pos) : '');
+      }
+    } else {
+      t = '这类壁纸没有音轨。点「选择」挑一首当背景音乐（mp3 / ogg / wav / flac / m4a）。';
+    }
+    hint.textContent = t;
+  }
+}
+
+function toggleBgSound(){
+  if(!state.bg) return;
+  const src = sndSourceOf(state.bg);
+  if(!src){ toast('这张壁纸没有音轨，先给「背景音乐」点「选择」挑一首', true); return; }
+  state.bg.sound = !bgSoundOn(state.bg);
+  applyBgAudio(state.bg);
+  syncPlayback(); syncLook();
+  if(state.bg.path) saveBg(state.bg);
+}
+
+function setBgVolume(){
+  if(!state.bg) return;
+  if(window.SceneBG && window.SceneBG.audioSetVolume){ try{ window.SceneBG.audioSetVolume(bgVolume01(state.bg)); }catch(e){ /* 忽略 */ } }
+  const v=$('#bgv'); if(v) v.volume = bgVolume01(state.bg);
+  syncSndUI(); syncPlayback();
+}
+
+async function pickBgAudio(){
+  try{
+    const r = await api('chooseAudioFile');
+    if(!r || r.cancelled || !r.path) return;
+    if(!state.bg) return;
+    state.bg.audio = r.path;
+    state.bg.sound = true;
+    applyBgAudio(state.bg);
+    if(state.bg.path) await saveBg(state.bg);
+    toast('背景音乐已设为：' + (r.name || sndBaseName(r.path)));
+  }catch(e){ toast('选择背景音乐失败：'+e.message, true); }
+}
+
+function clearBgAudio(){
+  if(!state.bg || !state.bg.audio) return;
+  state.bg.audio = '';
+  applyBgAudio(state.bg);
+  if(state.bg.path) saveBg(state.bg);
+  toast('背景音乐已清除');
+}
+
+// 播放页停留时每秒刷新一次进度文案（场景音乐是轮播的，曲目会自己变）
+setInterval(function(){ if(state.mode==='play') syncSndUI(); }, 1000);
+
 /* ---------------- 背景 / 壁纸 ---------------- */
+/* 预览型壁纸（GIF / 场景 / 网页在管理器里只拿得到 WE 的缩略图）：
+ * 原图远小于屏幕时不再硬拉满 —— 最多放大 PREVIEW_MAX_SCALE 倍、居中，配合模糊垫底，
+ * 这样一张 192×192 的预览动图还看得出在动，而不是整屏一片糊色块。 */
+const PREVIEW_MAX_SCALE = 4;
+const GIF_MAX_SCALE = 6;                        // GIF 是像素画，可以放得更大；整数倍 + 最近邻采样才不糊
+function layoutPreviewImg(im, small, oFit, tf, crisp){
+  if(!im) return;
+  const reset = ()=>{ im.style.width=''; im.style.height=''; im.style.left=''; im.style.top=''; im.style.objectFit=oFit; im.style.transform=tf; im.style.imageRendering='auto'; im._fitSmall=false; im._bgNote=''; };
+  if(!small) return reset();
+  const w = im.naturalWidth||0, h = im.naturalHeight||0;
+  if(!w || !h) return;                          // 还没解码完，onload 会再进来一次
+  const vw = window.innerWidth||1366, vh = window.innerHeight||768;
+  let s = Math.min(crisp?GIF_MAX_SCALE:PREVIEW_MAX_SCALE, vw/w, vh/h);
+  if(crisp) s = Math.floor(s);                  // 整数倍缩放：像素边界对齐，不会出现半像素糊边
+  if(s <= 1.001) return reset();                // 原图本来就够大 -> 正常构图
+  const dW = Math.round(w*s), dH = Math.round(h*s);
+  im.style.width=dW+'px'; im.style.height=dH+'px';
+  im.style.left=Math.round((vw-dW)/2)+'px'; im.style.top=Math.round((vh-dH)/2)+'px';
+  im.style.objectFit='fill'; im.style.transform='none';
+  im.style.imageRendering = crisp ? 'pixelated' : 'auto';
+  im._fitSmall = true;
+  im._bgNote = w+'×'+h+' · '+(crisp?'最近邻':'平滑')+' '+s+'×（'+dW+'×'+dH+'）';
+}
+
 function applyBg(){
   const v = $('#bgv'), im = $('#bgi'), bf = $('#bgif');
   v.pause(); v.style.display='none'; im.style.display='none'; v.removeAttribute('src'); im.removeAttribute('src');
   if(bf){ bf.style.display='none'; bf.removeAttribute('src'); }
-  const bg = Object.assign({blur:0,brightness:100,contrast:100,saturation:100,fit:'cover',flip:false,posX:0,posY:0,zoom:100,opacity:100,sound:false,volume:80,scrim:20}, state.bg||{});
+  const bg = Object.assign({blur:0,brightness:100,contrast:100,saturation:100,fit:'cover',flip:false,posX:0,posY:0,zoom:100,opacity:100,sound:null,volume:80,audio:'',scrim:20}, state.bg||{});
   if(!bg.dir && bg.wallDir) bg.dir = bg.wallDir;
   const sceneOn = (bg.kind==='scene' && !!bg.dir && !!window.SceneBG);
   if(!sceneOn && window.SceneBG){ try{ window.SceneBG.unmount(); }catch(e){} }
@@ -1680,8 +1848,11 @@ function applyBg(){
   // 以前硬按 1:1 原像素放，一张 192×192 的缩略图就变成屏幕正中一块小方块。
   // 等比留边时用同一张图的模糊放大版垫底，屏幕不留黑区。
   const previewOnly = !sceneOn && (bg.wpType==='scene' || bg.wpType==='web' || !!bg.previewFallback);
+  // GIF 也一样：管理器拿到的是 WE 自带的 preview.gif（192×192 上下），不是真实壁纸
+  const isGifLike = !sceneOn && (/.gif($|[?#])/i.test(String(bg.path||bg.preview||'')) || bg.wpType==='gif');
+  const smallPreview = !sceneOn && bg.kind!=='video' && (previewOnly || isGifLike);
   const oFit = (bg.fit==='stretch') ? 'fill' : (bg.fit||'cover');
-  const softFill = !sceneOn && bg.kind!=='video' && previewOnly;
+  const softFill = smallPreview;
   const filt = `blur(${bg.blur}px) brightness(${bg.brightness}%) contrast(${bg.contrast}%) saturate(${bg.saturation}%)`;
   const tf = `translate(${bg.posX}%, ${bg.posY}%) scale(${bg.zoom/100}) scaleX(${bg.flip?-1:1})`;
   if(bf && softFill && (bg.preview || bg.path)){
@@ -1698,7 +1869,7 @@ function applyBg(){
   });
   if(bg.kind==='video' && bg.path){
     v.src=fileUrl(bg.path); v.style.display='block';
-    v.muted = !bg.sound;
+    v.muted = !bgSoundOn(bg);
     v.volume = (bg.volume==null?80:bg.volume)/100;
     if(!v._bgBound){ v._bgBound = true;
       v.addEventListener('error', ()=>{
@@ -1720,25 +1891,34 @@ function applyBg(){
       });
     }
     v.play().catch(()=>{
-      if(!bg.sound) return;
+      if(!bgSoundOn(bg)) return;
       v.muted = true; state.bg.sound=false; syncPlayback(); syncLook();
       toast('系统暂时拦截了有声播放，点一下「壁纸声音」开关即可开启');
       v.play().catch(()=>{});
     });
   }
-  else if(bg.kind==='image' && (bg.path||bg.preview)){ im.src=fileUrl(bg.path||bg.preview); im.style.display='block'; }
+  else if(bg.kind==='image' && (bg.path||bg.preview)){
+    im.onload = ()=>{ layoutPreviewImg(im, smallPreview, oFit, tf, isGifLike);
+      // 首帧解码前 layoutPreviewImg 会早退，_bgNote 要到 onload 才有；补刷一次文案
+      const k2 = bg.wpType || (currentWp()?wpTypeOf(currentWp()):'');
+      if($('#bgKind') && k2==='gif' && !bg.previewFallback) $('#bgKind').textContent='GIF 壁纸 · 动图'+(im._bgNote?('（'+im._bgNote+'）'):'');
+    };
+    im.src = fileUrl(bg.path||bg.preview); im.style.display='block';
+    layoutPreviewImg(im, smallPreview, oFit, tf, isGifLike);   // 命中缓存时可能不再触发 onload
+  }
   else if(sceneOn){
-    // 引擎上屏前先给一张等比预览兜底：contain 永不放大，宁可留黑边也不糊。
-    if(bg.preview){ im.src=fileUrl(bg.preview); im.style.display='block'; }
+    // 引擎上屏前先给一张等比预览兜底：最多放大 4 倍居中，宁可留边也不糊。
+    if(bg.preview){ im.onload = ()=>{ layoutPreviewImg(im, true, 'contain', 'none'); }; im.src=fileUrl(bg.preview); im.style.display='block'; layoutPreviewImg(im, true, 'contain', 'none'); }
     mountSceneBg(bg);
   }
   $('#bgName').textContent = bg.title || (bg.path? bg.path.split(/[\\/]/).pop() : '跟随设置（渐变）');
   const cw=currentWp();
   const ck=bg.wpType || (cw?wpTypeOf(cw):'');
-  $('#bgKind').textContent = sceneOn?'场景壁纸 · 本地实时渲染（WebGL）':bg.previewFallback?'图片壁纸 · 只有缩略图（已放大铺满）':previewOnly?'场景壁纸 · 仅预览（原生画面由 Wallpaper Engine 渲染）':ck==='gif'?'GIF 壁纸 · 动图':bg.kind==='video'?((state.bg&&state.bg.videoFailed)?'视频壁纸 · 无法播放（已退回预览）':'视频壁纸 · GPU 合成'):bg.kind==='image'?'图片壁纸':'渐变色';
+  $('#bgKind').textContent = sceneOn?(ck==='gif'?'GIF 壁纸 · 本地实时渲染（WebGL）':'场景壁纸 · 本地实时渲染（WebGL）'):ck==='gif'?(bg.previewFallback?'GIF 壁纸 · 仅预览动图（WE 原生画面不导出）':('GIF 壁纸 · 动图'+(((im._bgNote)?'（'+im._bgNote+'）':'')))):bg.previewFallback?'图片壁纸 · 只有缩略图（等比放大）':previewOnly?'场景壁纸 · 仅预览（原生画面由 Wallpaper Engine 渲染）':bg.kind==='video'?((state.bg&&state.bg.videoFailed)?'视频壁纸 · 无法播放（已退回预览）':'视频壁纸 · GPU 合成'):bg.kind==='image'?'图片壁纸':'渐变色';
   const s = (bg.scrim==null?20:bg.scrim)/100;
   setScrim(s);
   syncLook();
+  applyBgAudio(bg);
   syncPlayback();
   syncSceneCtl();
   renderProps();
@@ -1758,7 +1938,7 @@ $('#scrimR').addEventListener('input', e=>{
   scrimTimer = setTimeout(()=>{ if(state.bg.kind!=='gradient' && state.bg.path) saveBg(state.bg); }, 500);
 });
 
-function bgDefaults(){ return {blur:0,brightness:100,contrast:100,saturation:100,fit:'cover',flip:false,posX:0,posY:0,zoom:100,opacity:100,scrim:20,sound:false,volume:80}; }
+function bgDefaults(){ return {blur:0,brightness:100,contrast:100,saturation:100,fit:'cover',flip:false,posX:0,posY:0,zoom:100,opacity:100,scrim:20,sound:null,volume:80,audio:''}; }
 function applyBgStyle(){
   const bg = Object.assign(bgDefaults(), state.bg||{});
   const filt = `blur(${bg.blur}px) brightness(${bg.brightness}%) contrast(${bg.contrast}%) saturate(${bg.saturation}%)`;
@@ -1767,6 +1947,7 @@ function applyBgStyle(){
   const oFit = (bg.fit==='stretch') ? 'fill' : (bg.fit||'cover');
   ['#bgv','#bgi'].forEach(sel=>{ const el=$(sel); if(!el) return; el.style.filter=filt; el.style.opacity=(bg.opacity==null?100:bg.opacity)/100;
     if(sel==='#bgi' && sceneOn){ el.style.objectFit='contain'; el.style.transform='none'; return; }
+    if(sel==='#bgi' && el._fitSmall){ return; }   // 小预览图已按 4 倍上限居中，别被通用构图覆盖
     el.style.objectFit=oFit; el.style.transform=tf; });
   if(sceneOn && window.SceneBG){ try{ window.SceneBG.setLook(bg); window.SceneBG.setFit(bg.fit||'cover'); }catch(e){} }
   setScrim((bg.scrim==null?35:bg.scrim)/100);
@@ -1776,10 +1957,8 @@ function syncLook(){
   const bg = Object.assign(bgDefaults(), state.bg||{});
   const set=(id,v,label)=>{ const el=$('#'+id); if(el){ el.value=v; const l=$('#v'+id.slice(1)); if(l) l.textContent=label; } };
   set('lBlur',bg.blur,bg.blur+' px'); set('lBright',bg.brightness,bg.brightness+'%'); set('lContrast',bg.contrast,bg.contrast+'%'); set('lSat',bg.saturation,bg.saturation+'%');  set('lPosX',bg.posX,bg.posX+'%'); set('lPosY',bg.posY,bg.posY+'%'); set('lZoom',bg.zoom,bg.zoom+'%'); set('lOpacity',100-(bg.opacity==null?100:bg.opacity),(100-(bg.opacity==null?100:bg.opacity))+'%'); set('lDim',bg.scrim,bg.scrim+'%');
-  const isVideo = (state.bg.kind==='video' && state.bg.path);
   set('lVolume', bg.volume==null?80:bg.volume, (bg.volume==null?80:bg.volume)+'%');
-  const snd=$('#lSound'); if(snd){ snd.classList.toggle('on',!!bg.sound && !!isVideo); snd.disabled=!isVideo; snd.style.opacity=isVideo?'1':'.4'; }
-  const vol=$('#lVolume'); if(vol){ vol.disabled=!isVideo || !bg.sound; vol.style.opacity=(!isVideo||!bg.sound)?'.4':'1'; }
+  syncSndUI();   // 开关/滑条能不能点，取决于「当前壁纸能发什么声」，统一交给它刷新
   $('#lFlip').classList.toggle('on',!!bg.flip);
   const sr=$('#scrimR'); if(sr && document.activeElement!==sr) sr.value=bg.scrim;
   $('#fitRow').querySelectorAll('button').forEach(b=>b.classList.toggle('on', b.dataset.fit===(bg.fit||'cover')));
@@ -1792,25 +1971,15 @@ function bindLook(){
     el.addEventListener('input',()=>{
       state.bg[key] = (key==='opacity') ? (100-Number(el.value)) : Number(el.value); const lab=$('#v'+id.slice(1)); if(lab) lab.textContent=el.value+suf;
       if(key==='scrim'){ $('#scrimR').value=el.value; }
-      if(key==='volume'){ const v=$('#bgv'); v.volume=Number(el.value)/100; if(state.bg.sound){ v.muted=false; v.play().catch(()=>{}); } }
+      if(key==='volume'){ setBgVolume(); }
       applyBgStyle();
       clearTimeout(lookTimer); lookTimer=setTimeout(()=>{ if(state.bg.kind!=='gradient'&&state.bg.path) saveBg(state.bg); },600);
     });
   });
   $('#fitRow').addEventListener('click',e=>{ const b=e.target.closest('[data-fit]'); if(!b) return; state.bg.fit=b.dataset.fit; syncLook(); applyBgStyle(); saveBg(state.bg); });
   $('#lFlip').addEventListener('click',()=>{ state.bg.flip=!state.bg.flip; syncLook(); applyBgStyle(); if(state.bg.path) saveBg(state.bg); });
-  $('#lSound').addEventListener('click',()=>{
-    if(state.bg.kind!=='video' || !state.bg.path) return;
-    state.bg.sound = !state.bg.sound;
-    const v=$('#bgv');
-    if(state.bg.sound){
-      v.muted=false; v.volume=(state.bg.volume==null?80:state.bg.volume)/100;
-      const p=v.play(); if(p&&p.catch) p.catch(()=>{ v.muted=true; state.bg.sound=false; syncLook(); toast('系统拦截了有声播放，请再点一次开关', true); });
-    } else { v.muted=true; }
-    syncLook();
-    if(state.bg.path) saveBg(state.bg);
-  });
-  $('#lookReset').addEventListener('click',()=>{ Object.assign(state.bg,bgDefaults()); $('#bgv').muted=true; syncLook(); applyBgStyle(); if(state.bg.path) saveBg(state.bg); });
+  $('#lSound').addEventListener('click', toggleBgSound);
+  $('#lookReset').addEventListener('click',()=>{ Object.assign(state.bg,bgDefaults()); const v0=$('#bgv'); if(v0) v0.muted=true; if(window.SceneBG){ try{ window.SceneBG.audioStop(); }catch(e){} } syncLook(); applyBgStyle(); applyBgAudio(state.bg); if(state.bg.path) saveBg(state.bg); });
   $('#wpLook').addEventListener('dblclick',e=>{
     const lab=e.target.closest('.lrow label'); if(!lab) return;
     const sec=lab.closest('.looksec'); if(!sec) return;
@@ -1829,7 +1998,7 @@ bindLook();
 
 /* ---------------- 壁纸中心 v1.4：玻璃 / 播放 / 工坊 ---------------- */
 function glassDefaults(){
-  return {enabled:true,preset:'balanced',radius:14,fidelity:80,accent:'#67DCE7',color:'#0D1524',theme:'pure',border:true};
+  return {enabled:true,preset:'balanced',radius:14,fidelity:80,accent:'#67DCE7',color:'#0D1524',theme:'pure',border:true,uiAlpha:100};
 }
 function playbackDefaults(){
   return {transition:'fade',transitionMs:1800,rotation:false,rotationMin:10,rate:1,pauseHidden:true,customDir:''};
@@ -1860,6 +2029,9 @@ function applyGlass(){
   root.style.setProperty('--yellow', g.accent);
   document.body.classList.toggle('glass-on', g.enabled!==false);
   document.body.classList.toggle('glass-border', !!g.border);
+  const ua = Math.max(0, Math.min(100, Number(g.uiAlpha==null?100:g.uiAlpha))) / 100;
+  root.style.setProperty('--ui-a', ua.toFixed(2));
+  document.body.classList.toggle('ui-clear', ua <= 0.001);
 }
 function renderThemeGrid(){
   const box=$('#themeGrid'); if(!box) return;
@@ -1878,6 +2050,7 @@ function syncGlass(){
   const gb=$('#gBorder'); if(gb) gb.classList.toggle('on',!!g.border);
   document.querySelectorAll('#gPreset button').forEach(b=>b.classList.toggle('on',b.dataset.p===g.preset));
   document.querySelectorAll('#themeGrid button').forEach(b=>b.classList.toggle('on',b.dataset.theme===g.theme));
+  const gu=$('#gUIAlpha'); if(gu && document.activeElement!==gu){ const ua=Math.round(Number(g.uiAlpha==null?100:g.uiAlpha)); gu.value=ua; if($('#vGUIAlpha')) $('#vGUIAlpha').textContent=ua+'%'; }
 }
 let glassSaveTimer=0;
 function saveGlassSoon(){
@@ -1916,9 +2089,10 @@ function syncPlayback(){
   if($('#pState')) $('#pState').textContent = ck==='gif'?'GIF 循环中':(state.bg.kind==='video' ? ($('#bgv') && $('#bgv').paused?'已暂停':'正在播放') : '静态');
   if($('#pPlay')) $('#pPlay').textContent = ($('#bgv') && $('#bgv').paused) ? '播放' : '暂停';
   if($('#pSound')){
-    const snd=!!state.bg.sound && state.bg.kind==='video';
+    const src0=sndSourceOf(state.bg||{});
+    const snd=bgSoundOn(state.bg) && !!src0;
     $('#pSound').classList.toggle('on',snd); $('#pSound').textContent = snd?'音乐开':'音乐关';
-    $('#pSound').disabled = state.bg.kind!=='video';
+    $('#pSound').disabled = !src0;
   }
   if($('#pRot')) $('#pRot').classList.toggle('on',!!p.rotation);
   if($('#pRotState')) $('#pRotState').textContent = p.rotation ? `每 ${p.rotationMin} 分钟` : '未开启';
@@ -2144,8 +2318,10 @@ $('#btnSteamLogin').addEventListener('click', async ()=>{
 /* 播放页 */
 $('#pChoose').addEventListener('click',()=>{ showMode('wall'); showSub('lib'); });
 $('#pPlay').addEventListener('click',()=>{ const v=$('#bgv'); if(!v.src) return; if(v.paused){ v.play().catch(()=>toast('播放被系统拦截',true)); } else v.pause(); syncPlayback(); });
-$('#pSound').addEventListener('click',()=>{ if(state.bg.kind!=='video') return; state.bg.sound=!state.bg.sound; const v=$('#bgv'); v.muted=!state.bg.sound; if(state.bg.sound){ v.volume=(state.bg.volume==null?80:state.bg.volume)/100; v.play().catch(()=>{v.muted=true;state.bg.sound=false;syncPlayback();toast('系统拦截了有声播放，再点一次开关',true);}); } syncPlayback(); syncLook(); saveBg(state.bg); });
-$('#pClear').addEventListener('click',()=>{ state.bg={kind:'gradient',path:'',title:'跟随设置（渐变）',scrim:20,blur:0,brightness:100,contrast:100,saturation:100,fit:'cover',flip:false,posX:0,posY:0,zoom:100,opacity:100,sound:false,volume:80}; applyBg(); saveBg(state.bg); });
+$('#pSound').addEventListener('click',()=>{ toggleBgSound(); syncPlayback(); syncLook(); });
+$('#sndPick').addEventListener('click', pickBgAudio);
+$('#sndClear').addEventListener('click', clearBgAudio);
+$('#pClear').addEventListener('click',()=>{ state.bg={kind:'gradient',path:'',title:'跟随设置（渐变）',scrim:20,blur:0,brightness:100,contrast:100,saturation:100,fit:'cover',flip:false,posX:0,posY:0,zoom:100,opacity:100,sound:null,volume:80,audio:''}; applyBg(); saveBg(state.bg); });
 $('#pRefresh').addEventListener('click',async ()=>{ toast('正在刷新壁纸库…'); await loadWallpapers(true); });
 $('#pTrans').addEventListener('change',e=>{ state.playback.transition=e.target.value; applyPlayback(); saveBg(state.bg); });
 $('#pSpeed').addEventListener('click',e=>{ const b=e.target.closest('button[data-ms]'); if(!b) return; state.playback.transitionMs=Number(b.dataset.ms); applyPlayback(); syncPlayback(); saveBg(state.bg); });
@@ -2163,6 +2339,8 @@ document.addEventListener('visibilitychange',()=>{
   const v=$('#bgv');
   if(document.hidden) v.pause();
   else if(state.bg.kind==='video' && v.src) v.play().catch(()=>{});
+  // 场景音乐 / 背景音乐一起跟着切（壁纸声音也尊重「切到后台就暂停」）
+  if(window.SceneBG && window.SceneBG.audioPause){ try{ window.SceneBG.audioPause(!!document.hidden); }catch(e){ /* 忽略 */ } }
 });
 
 /* 外观 & 玻璃 */
@@ -2176,6 +2354,8 @@ $('#gAccent').addEventListener('change',saveGlassSoon);
 $('#gColor').addEventListener('input',e=>{ state.glass.color=e.target.value; state.glass.preset='custom'; state.glass.theme='custom'; $('#gColorVal').textContent=e.target.value; applyGlass(); syncGlass(); });
 $('#gColor').addEventListener('change',saveGlassSoon);
 $('#gBorder').addEventListener('click',()=>{ state.glass.border=!state.glass.border; applyGlass(); syncGlass(); saveGlassSoon(); });
+$('#gUIAlpha').addEventListener('input',e=>{ state.glass.uiAlpha=Number(e.target.value); if($('#vGUIAlpha')) $('#vGUIAlpha').textContent=state.glass.uiAlpha+'%'; applyGlass(); });
+$('#gUIAlpha').addEventListener('change',saveGlassSoon);
 document.querySelectorAll('#gPreset button').forEach(b=>b.addEventListener('click',()=>setGlassPreset(b.dataset.p)));
 $('#themeGrid').addEventListener('click',e=>{
   const b=e.target.closest('[data-theme]'); if(!b) return;
@@ -2205,7 +2385,8 @@ async function saveBg(bg){
       blur:Number(bg.blur)||0, brightness:Number(bg.brightness)||100, contrast:Number(bg.contrast)||100,
       saturation:Number(bg.saturation)||100, fit:bg.fit||'cover', flip:!!bg.flip,
       posX:Number(bg.posX)||0, posY:Number(bg.posY)||0, zoom:Number(bg.zoom)||100, opacity:Number(bg.opacity)||100,
-      sound:!!bg.sound, volume:Number(bg.volume)||80,
+      sound:bgSoundOn(bg), volume:Number(bg.volume)||80, audio:String(bg.audio||''),
+      wpType:bg.wpType||'',
       glass:state.glass, playback:state.playback});
     setLive(true);
   }catch(e){ toast('壁纸保存失败：'+e.message, true); }
@@ -2253,18 +2434,21 @@ function ratingLabel(r){ const k=ratingKey(r); return k==='everyone'?'全年龄'
 function typeLabel(k){ return {video:'视频',image:'图片',web:'网页',scene:'场景',gif:'GIF',missing:'待下载'}[k]||'场景'; }
 
 function useWallpaper(w){
-  const isScene = (wpTypeOf(w)==='scene') && !!w.dir && !!w.pkg && (w.hasPkg !== false);
+  // GIF 背景有两个来源：用户导入的 .gif 文件（直接当图片放），和 WE 的「GIF 背景」项目
+  // （画面在 gifscene.pkg 里，preview.gif 往往只有一两百像素）。后者必须像场景一样交给 WebGL
+  // 引擎，否则只能把 200×200 的预览放大 3~4 倍糊在屏幕中间，看着就是「GIF 不能正常播放」。
+  const isGifScene = (wpTypeOf(w)==='gif') && !!w.dir && !!w.pkg && (w.hasPkg !== false);
+  const isScene = ((wpTypeOf(w)==='scene') || isGifScene) && !!w.dir && !!w.pkg && (w.hasPkg !== false);
   const kind = isScene ? 'scene' : (w.kind==='video' ? 'video' : 'image');
   let path = isScene ? w.pkg : (w.kind==='video' ? w.file : (w.preview || w.file));
   // 原图优先：导入的本地图片只有 file 是本体，preview 是缩略图，铺满屏必然糊。
   const IMG_RE = /\.(png|jpe?g|webp|bmp|avif|gif|apng)($|[?#])/i;
   if(!isScene && w.kind!=='video' && w.file && IMG_RE.test(w.file)) path = w.file;
-  // GIF 场景的 file 是 gifscene.json（GIF 打进了 pkg），背景只能用动画预览 GIF；
-  // 用户直接导入的 .gif 则优先用真实 GIF 文件。
-  if(w.kind==='gif'){
+  // 没有 gifscene.pkg 的 GIF（例如用户直接导入的 .gif）只能当图片放：优先用真实 GIF 文件。
+  if(!isScene && w.kind==='gif'){
     path = (w.file && IMG_RE.test(w.file)) ? w.file : (w.preview || w.file);
   }
-  const keep = Object.assign(bgDefaults(), state.bg);
+  const keep = Object.assign(bgDefaults(), state.bg, { audio: '' });   // 附加音乐跟着壁纸走：换壁纸就清掉
   const sceneExtra = isScene
     ? {dir:w.dir||'', pkgSize:Number(w.pkgSize)||0, props:Array.isArray(w.props)?w.props:[], fps:Number(keep.fps)||30, quality:keep.quality||'native', allowScripts:!!keep.allowScripts}
     : {dir:'', pkgSize:0, props:[], _sceneReload:false};

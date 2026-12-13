@@ -10871,7 +10871,9 @@ function Get-WallpaperLibrary {
                 $pkgPath = ''
                 $pkgSize = [long]0
                 if ($_.Dir) {
+                    # 原生画面在包里：场景是 scene.pkg，WE 的「GIF 背景」是 gifscene.pkg（preview.gif 只有一两百像素）。
                     $cand = Join-Path ([string]$_.Dir) 'scene.pkg'
+                    if (-not (Test-Path -LiteralPath $cand -PathType Leaf)) { $cand = Join-Path ([string]$_.Dir) 'gifscene.pkg' }
                     if (Test-Path -LiteralPath $cand -PathType Leaf) {
                         $pkgPath = [string]$cand
                         try { $pkgSize = [long](Get-Item -LiteralPath $cand).Length } catch { $pkgSize = [long]0 }
@@ -10889,7 +10891,9 @@ function Get-WallpaperLibrary {
                 $pkgPath = ''
                 $pkgSize = [long]0
                 if ($_.Dir) {
+                    # 原生画面在包里：场景是 scene.pkg，WE 的「GIF 背景」是 gifscene.pkg（preview.gif 只有一两百像素）。
                     $cand = Join-Path ([string]$_.Dir) 'scene.pkg'
+                    if (-not (Test-Path -LiteralPath $cand -PathType Leaf)) { $cand = Join-Path ([string]$_.Dir) 'gifscene.pkg' }
                     if (Test-Path -LiteralPath $cand -PathType Leaf) {
                         $pkgPath = [string]$cand
                         try { $pkgSize = [long](Get-Item -LiteralPath $cand).Length } catch { $pkgSize = [long]0 }
@@ -11492,6 +11496,20 @@ function Start-UiBridge {
                         Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ title = [IO.Path]::GetFileNameWithoutExtension($name); kind = $kind; path = $dest; cancelled = $false }) })
                     }
                 }
+                'chooseAudioFile' {
+                    # 给图片 / GIF / 网页壁纸配「背景音乐」：只选不复制，用户往往就想用歌单里那个文件
+                    $ofd = New-Object System.Windows.Forms.OpenFileDialog
+                    $ofd.Title = '选择背景音乐'
+                    $ofd.Filter = '音频文件 (mp3/ogg/wav/flac/m4a)|*.mp3;*.ogg;*.oga;*.opus;*.wav;*.flac;*.m4a;*.aac|所有文件 (*.*)|*.*'
+                    $ofd.CheckFileExists = $true
+                    $ofd.TopMost = $true
+                    if ($ofd.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) {
+                        Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ cancelled = $true; path = ''; name = '' }) })
+                    } else {
+                        $ap = $ofd.FileName
+                        Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ cancelled = $false; path = $ap; name = [IO.Path]::GetFileName($ap) }) })
+                    }
+                }
                 'chooseCustomDir' {
                     $owner = [IntPtr]::Zero
                     try {
@@ -11625,6 +11643,15 @@ function Start-UiBridge {
                     if ($bk -notin 'video', 'image', 'gradient', 'scene') { throw ('不支持的壁纸类型: ' + $bk) }
                     if ($bk -ne 'gradient' -and -not (Test-Path -LiteralPath $bp)) { throw '壁纸文件不存在' }
                     if ($bk -eq 'scene' -and ($bp -notmatch '(?i)\.pkg$')) { throw '场景壁纸要给 scene.pkg 的路径' }
+                    # 背景音乐：图片 / GIF / 网页壁纸没有自带音轨，可以挂一首歌。
+                    # 只认存在 + 音频扩展名的路径，免得把任意文件写进配置再被前端当音源播。
+                    $ba = [string]$req.audio
+                    if ("$($req.audio)" -ne '') {
+                        if (-not (Test-Path -LiteralPath $ba)) { throw '背景音乐文件不存在' }
+                        if ($ba -notmatch '(?i)\.(mp3|ogg|oga|opus|wav|flac|m4a|aac)$') { throw '背景音乐的格式不支持（mp3 / ogg / wav / flac / m4a）' }
+                    } else {
+                        $ba = ''
+                    }
                     $script:BgKind = $bk
                     $script:BgPath = $bp
                     $script:BgScrim = $bs
@@ -11642,13 +11669,15 @@ function Start-UiBridge {
                         opacity = if ($null -ne $req.opacity) { [int]$req.opacity } else { 100 }
                         sound = [bool]$req.sound
                         volume = if ($null -ne $req.volume) { [int]$req.volume } else { 80 }
+                        audio = $ba
                         glass = $req.glass
                         playback = $req.playback
                     }
                     if ($bk -eq 'scene') {
-                        # 场景壁纸重启后还要能认出来：网页靠 wpType 判断「这是实时渲染的场景」，
+                        # 场景 / GIF 壁纸重启后还要能认出来：网页靠 wpType 判断「这是实时渲染的场景」，
                         # 否则会把 preview.gif 当普通图片铺满 4K 屏，看起来就是「糊」。
-                        $obj | Add-Member -NotePropertyName wpType -NotePropertyValue 'scene' -Force
+                        # GIF 背景（gifscene.pkg）同样走引擎，但 wpType 记成 gif，界面上文案才分得清。
+                        $obj | Add-Member -NotePropertyName wpType -NotePropertyValue $(if ([string]$req.wpType) { [string]$req.wpType } else { 'scene' }) -Force
                         $obj | Add-Member -NotePropertyName id -NotePropertyValue ([string]$req.id) -Force
                         $obj | Add-Member -NotePropertyName wallDir -NotePropertyValue ([string]$req.wallDir) -Force
                         $obj | Add-Member -NotePropertyName props -NotePropertyValue $req.props -Force
