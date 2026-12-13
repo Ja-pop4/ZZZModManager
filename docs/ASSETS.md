@@ -21,6 +21,7 @@
 - **XXMI Launcher**：上游 `SpectrumQT/XXMI-Launcher`，GPL-3.0。本仓库 `assets/xxmi/XXMI-Launcher-Portable-v2.5.0.zip` 是其官方 Release 原包（61,136,855 字节，MD5 `059D3298EF72E8EABC1F2327D4CC4B87`），未做任何修改，仅用于让用户离线安装。GPL-3.0 要求分发时能获取对应源码，源码地址：<https://github.com/SpectrumQT/XXMI-Launcher>，许可全文见同仓库 `LICENSE`。
 - **ZZMI 插件**：XXMI 生态里绝区零专用的模型导入器（3DMigoto 系，GPL-3.0）。本仓库 `assets/xxmi/ZZMI-Plugin-1.5.3.zip` 是官方渠道部署到本机的 1.5.3 版本文件（d3d11.dll、d3dcompiler_47.dll、d3dx.ini、Core 目录），去掉用户 MOD、着色器缓存和 ShaderFixes 后打包。上游与许可信息见 <https://github.com/SpectrumQT/XXMI-Launcher> 及其安装的 ZZMI 包。
 - **3DMigoto**：ZZMI 的底层注入框架，GPL-3.0，<https://github.com/bo3b/3Dmigoto>。
+- **webwallgl 3.2.0**：场景壁纸（Wallpaper Engine 的 scene 类型）的 WebGL 实时渲染核，MIT 许可（Copyright (c) 2026 oneincase &lt;462534624@qq.com&gt;）。本仓库 `src/webui/engine/webwallgl.global.min.js` 是上游 3.2.0 构建产物，未做任何修改，许可全文见同目录 `webwallgl.LICENSE.txt`；上游 <https://github.com/oneincase/webwallgl>。它只在本地解包 scene.pkg 并绘制到网页壳的画布里，不联网、不上传任何数据。
 - **7-Zip**：可选解压工具，遵循其自身许可证。
 - **ffmpeg**：可选视频处理工具，遵循其自身许可证；本仓库不附带 ffmpeg 二进制文件。
 - **Microsoft YaHei UI / Noto Sans SC**：仅调用系统或用户机器已有字体，不在本仓库分发字体文件。

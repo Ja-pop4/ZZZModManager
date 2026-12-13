@@ -17,7 +17,9 @@
 html,body{height:100%;overflow:hidden}
 body{font:14px/1.55 "Microsoft YaHei UI","Segoe UI",sans-serif;color:var(--text);background:var(--ink);-webkit-font-smoothing:antialiased;text-shadow:0 1px 2px rgba(0,0,0,.35)}
 #bg{position:fixed;inset:0;z-index:0;background:radial-gradient(120% 120% at 80% 0%,#241d0b,#0a0908 70%)}
-#bg video,#bg img{width:100%;height:100%;object-fit:cover;display:none}
+#bg video,#bg img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:none;z-index:1}
+#bg #bgif{z-index:0;filter:blur(28px) brightness(.85) saturate(1.05);transform:scale(1.08)}
+#bg #scenebg{z-index:0}
 #scrim{position:fixed;inset:0;z-index:1;pointer-events:none;
   background:radial-gradient(120% 90% at 72% 8%,rgba(0,0,0,.06),rgba(0,0,0,.66) 72%),
              linear-gradient(100deg,rgba(10,9,7,.94),rgba(10,9,7,.52) 42%,rgba(10,9,7,.28))}
@@ -577,9 +579,10 @@ body.glass-border .card,body.glass-border .looksec,body.glass-border .playsec,bo
 body.glass-on .wp{border:1px solid rgba(255,255,255,.10)}
 </style>
 
+<script src="scene-bg.js"></script>
 </head>
 <body>
-<div id="bg"><video id="bgv" muted loop playsinline></video><img id="bgi" alt=""></div>
+<div id="bg"><img id="bgif" alt="" aria-hidden="true"><video id="bgv" muted loop playsinline></video><img id="bgi" alt=""></div>
 <div id="scrim"></div>
 
 <div class="app">
@@ -849,6 +852,14 @@ body.glass-on .wp{border:1px solid rgba(255,255,255,.10)}
           <div class="muted">导入本地视频或图片，复制到管理器的自定义壁纸目录；不会移动原文件。</div>
           <div class="propbtns"><button id="btnImportWall">导入壁纸</button><button id="btnWeSettings">壁纸引擎设置</button></div>
         </div>
+        <div class="propcard" id="sceneCard" style="display:none">
+          <h4>场景实时渲染</h4>
+          <div class="muted" id="sceneState">—</div>
+          <div class="prow"><label>帧率上限</label><div class="pbtns" id="sceneFps"><button data-fps="24">24</button><button data-fps="30" class="on">30</button><button data-fps="60">60</button></div></div>
+          <div class="prow"><label>渲染质量</label><div class="pbtns" id="sceneQ"><button data-q="native" class="on">原生</button><button data-q="low">省电</button></div></div>
+          <div class="prow"><label>执行壁纸脚本</label><div class="grow"></div><button class="toggle" id="sceneScripts"></button></div>
+          <div class="propbtns"><button id="sceneReload">重新加载场景</button><button id="sceneUnload">停止渲染</button></div>
+        </div>
         <div class="propcard">
           <h4>壁纸引擎</h4>
           <div class="muted" id="weState">正在检测 Wallpaper Engine...</div>
@@ -1078,7 +1089,7 @@ function api(cmd, args){
     const id = ++seq;
     const timer = setTimeout(()=>{ pending.delete(id); setLive(false,'后端没有响应'); rej(new Error('后端没有响应')); }, 45000);
     pending.set(id, { res:d=>{clearTimeout(timer); res(d);}, rej:e=>{clearTimeout(timer); setLive(false,e.message); rej(e);} });
-    post(Object.assign({id,cmd}, args||{}));
+    post(Object.assign({cmd}, args||{}, {id}));
   });
 }
 
@@ -1358,6 +1369,15 @@ async function loadList(silent){
     state.glass = Object.assign(glassDefaults(), raw.glass || {});
     state.playback = Object.assign(playbackDefaults(), raw.playback || {});
     state.bg = Object.assign({scrim:20}, raw);
+    if(state.bg.wallDir && !state.bg.dir) state.bg.dir = state.bg.wallDir;
+    if(state.bg.kind==='scene' && !state.bg.dir){
+      const m0 = (state.wallpapers||[]).find(x=>x.pkg && state.bg.path && x.pkg===state.bg.path) ||
+                 (state.wallpapers||[]).find(x=>x.id && String(x.id)===String(state.bg.id||''));
+      if(m0){ state.bg.dir=m0.dir||''; state.bg.pkgSize=Number(m0.pkgSize)||0; }
+    }
+    if(state.bg.kind==='image' && !state.bg.wpType && (state.wallpapers||[]).length){
+      pendingSceneUpgrade = findSceneUpgrade(state.bg);
+    }
     if(state.bg.title && (state.bg.title.indexOf('?') >= 0 || state.bg.title.indexOf('\uFFFD') >= 0) && state.bg.path){
       const m=(state.wallpapers||[]).find(w=>w.file===state.bg.path);
       if(m && m.title && m.title.indexOf('\uFFFD') < 0) state.bg.title=m.title;
@@ -1367,6 +1387,10 @@ async function loadList(silent){
     else $('#fTime').textContent = '刷新于 ' + (d.generatedAt||'');
     applyGlass();
     applyBg();
+    if(pendingSceneUpgrade){
+      const m2 = pendingSceneUpgrade; pendingSceneUpgrade = null;
+      setTimeout(()=>{ toast('检测到旧的场景壁纸记录，已切到本地实时渲染'); useWallpaper(m2); }, 80);
+    }
     applyPlayback();
     syncGlass();
     syncPlayback();
@@ -1435,6 +1459,9 @@ async function loadWallpapers(force){
     const d = await api('wallpapers', {force:!!force});
     state.wallpapers = dedupeWallpapers(d.wallpapers || []);
     state.wpLoaded = true;
+    if(state.ready && state.bg && state.bg.kind!=='scene' && findSceneUpgrade(state.bg)){
+      setTimeout(trySceneUpgrade, 60);
+    }
   }catch(e){
     state.wpLoaded = true;
     state.wallpapers = [];
@@ -1535,40 +1562,185 @@ async function toggleMod(idx){
   }
 }
 
+/* ---------------- 场景壁纸实时渲染（WebWallGL） ----------------
+   以前场景类壁纸只能显示 preview 图（工坊里常常只有 160×160），铺满 4K 屏必然糊。
+   现在把 scene.pkg 交给 webwallgl 自己解包渲染，原生分辨率出画；
+   包字节优先 fetch，被拦下就走 PowerShell 桥的 4MB 分块读取（见 scene-bg.js）。 */
+let sceneKey = '', pendingSceneUpgrade = null;
+
+/* 老版本保存的场景壁纸，记录里只有 preview.gif（160x160）的路径和标题，没有 dir/wpType/id。
+   壁纸库到手后用它反查真正的场景条目，才能升级成实时渲染。 */
+function findSceneUpgrade(want){
+  if(!want) return null;
+  const list = state.wallpapers || [];
+  const lc = v => String(v == null ? '' : v).toLowerCase();
+  if(want.id){
+    const a = list.find(x => x.id && String(x.id) === String(want.id));
+    if(a && wpTypeOf(a) === 'scene' && a.pkg) return a;
+  }
+  if(want.path){
+    const b = list.find(x => x.pkg && lc(x.pkg) === lc(want.path));
+    if(b && wpTypeOf(b) === 'scene') return b;
+    const c = list.find(x => x.preview && lc(x.preview) === lc(want.path));
+    if(c && wpTypeOf(c) === 'scene' && c.pkg) return c;
+  }
+  if(want.title){
+    const t = String(want.title).trim();
+    const d = t ? list.find(x => x.title && String(x.title).trim() === t) : null;
+    if(d && wpTypeOf(d) === 'scene' && d.pkg) return d;
+  }
+  return null;
+}
+
+function trySceneUpgrade(){
+  if(!state.bg || state.bg.kind === 'scene') return false;
+  const m = findSceneUpgrade(state.bg);
+  if(!m) return false;
+  toast('检测到旧的场景壁纸记录，已切到本地实时渲染');
+  useWallpaper(m);
+  return true;
+}
+
+function sceneLookOf(bg){
+  return { blur:Number(bg.blur)||0, brightness:bg.brightness==null?100:bg.brightness, contrast:bg.contrast==null?100:bg.contrast,
+    saturation:bg.saturation==null?100:bg.saturation, flip:!!bg.flip, posX:Number(bg.posX)||0, posY:Number(bg.posY)||0,
+    zoom:bg.zoom==null?100:bg.zoom, opacity:bg.opacity==null?100:bg.opacity };
+}
+
+function mountSceneBg(bg){
+  if(!window.SceneBG) return;
+  const dir = bg.dir || bg.wallDir || '';
+  if(!dir) return;
+  const key = [dir, bg.path, bg.fps||30, bg.quality||'native', bg.allowScripts?1:0].join('|');
+  const cur = window.SceneBG.state();
+  if(key === sceneKey && cur.mounted){ window.SceneBG.setLook(sceneLookOf(bg)); window.SceneBG.setFit(bg.fit||'cover'); return; }
+  sceneKey = key;
+  window.SceneBG.mount({
+    id: String(bg.id||''), dir: dir, pkgPath: bg.path, pkgSize: Number(bg.pkgSize)||0,
+    projectPath: dir.replace(/[\\/]+$/,'') + '\\project.json',
+    props: Array.isArray(bg.props) ? bg.props : null,
+    fit: bg.fit||'cover', fps: Number(bg.fps)||30, quality: bg.quality||'native',
+    allowScripts: !!bg.allowScripts, look: sceneLookOf(bg), force: !!bg._sceneReload
+  }).then(res=>{
+    bg._sceneReload = false;
+    if(res && res.ok) return;
+    if(res && res.reason==='too-big') toast('场景包 ' + fmtSize(res.size) + '，超过自动加载上限：管理器内只显示预览，想看原生画面请用 Wallpaper Engine', true);
+    else if(res && res.reason==='error') toast('场景渲染失败：' + (res.error||'未知原因'), true);
+  }).catch(e=>{ toast('场景渲染失败：' + (e && e.message ? e.message : e), true); });
+}
+
+window.addEventListener('scenebg', ()=>{
+  const st = window.SceneBG ? window.SceneBG.state() : null; if(!st) return;
+  const k = $('#bgKind');
+  if(k && state.bg && state.bg.kind==='scene' && String(st.id||'')===String(state.bg.id||'')){
+    // 画布上屏后必须收掉兜底预览图，否则那张 preview 会一直压在场景上面。
+    const im = $('#bgi'), bf = $('#bgif');
+    const live = (st.status==='ready' || st.status==='paused');
+    if(im) im.style.display = live ? 'none' : 'block';
+    if(bf) bf.style.display = (live || !im || im.style.display==='none') ? 'none' : 'block';
+    k.textContent = st.status==='ready' ? (st.paused ? '场景壁纸 · 已暂停（省 GPU）' : '场景壁纸 · 本地实时渲染（WebGL）')
+      : st.status==='loading' ? ('场景壁纸 · 正在解码场景包' + (st.progress>0 ? ' ' + Math.round(st.progress*100) + '%' : '…'))
+      : st.status==='too-big' ? '场景壁纸 · 包太大，只显示预览'
+      : st.status==='failed' ? '场景壁纸 · 渲染失败，已退回预览'
+      : '场景壁纸';
+  }
+  syncSceneCtl();
+});
+
+function syncSceneCtl(){
+  const card = $('#sceneCard'); if(!card) return;
+  const isScene = !!(state.bg && state.bg.kind==='scene' && (state.bg.dir || state.bg.wallDir));
+  card.style.display = isScene ? '' : 'none';
+  if(!isScene) return;
+  const fps = Number(state.bg.fps)||30, q = state.bg.quality||'native';
+  const fb = $('#sceneFps'); if(fb) fb.querySelectorAll('button').forEach(b=>b.classList.toggle('on', Number(b.dataset.fps)===fps));
+  const qb = $('#sceneQ'); if(qb) qb.querySelectorAll('button').forEach(b=>b.classList.toggle('on', b.dataset.q===q));
+  const sw = $('#sceneScripts'); if(sw) sw.classList.toggle('on', !!state.bg.allowScripts);
+  const st = window.SceneBG ? window.SceneBG.state() : {status:'idle'};
+  if($('#sceneState')){
+    $('#sceneState').textContent =
+      st.status==='ready' ? ('实时渲染中 · 原生分辨率 · 帧率上限 ' + fps + ' FPS' + (st.paused?' · 已暂停':''))
+      : st.status==='loading' ? ('正在解码场景包' + (st.progress>0 ? ' ' + Math.round(st.progress*100) + '%' : '…'))
+      : st.status==='failed' ? ('渲染失败：' + (st.error||'未知原因') + '（预览已退回，点「重新加载场景」可再试一次）')
+      : st.status==='too-big' ? '场景包超过 128MB 自动加载上限：为了稳定性只显示预览，原生画面请用 Wallpaper Engine 本体'
+      : '未加载：点壁纸卡片即可实时渲染';
+  }
+}
+
 /* ---------------- 背景 / 壁纸 ---------------- */
 function applyBg(){
-  const v = $('#bgv'), im = $('#bgi');
+  const v = $('#bgv'), im = $('#bgi'), bf = $('#bgif');
   v.pause(); v.style.display='none'; im.style.display='none'; v.removeAttribute('src'); im.removeAttribute('src');
+  if(bf){ bf.style.display='none'; bf.removeAttribute('src'); }
   const bg = Object.assign({blur:0,brightness:100,contrast:100,saturation:100,fit:'cover',flip:false,posX:0,posY:0,zoom:100,opacity:100,sound:false,volume:80,scrim:20}, state.bg||{});
-  // 场景 / 网页壁纸管理器只能拿到预览图：按 1:1 原像素放，不拉伸、不放大，
-  // 否则一张 512～1024 的方图铺到 2K/4K 屏幕上就成了"糊"的 bug。
-  const previewOnly = (bg.wpType==='scene' || bg.wpType==='web');
+  if(!bg.dir && bg.wallDir) bg.dir = bg.wallDir;
+  const sceneOn = (bg.kind==='scene' && !!bg.dir && !!window.SceneBG);
+  if(!sceneOn && window.SceneBG){ try{ window.SceneBG.unmount(); }catch(e){} }
+  // 场景 / 网页壁纸管理器只能拿到预览图：拿不到原图就按「填充方式」铺满 ——
+  // 以前硬按 1:1 原像素放，一张 192×192 的缩略图就变成屏幕正中一块小方块。
+  // 等比留边时用同一张图的模糊放大版垫底，屏幕不留黑区。
+  const previewOnly = !sceneOn && (bg.wpType==='scene' || bg.wpType==='web' || !!bg.previewFallback);
+  const oFit = (bg.fit==='stretch') ? 'fill' : (bg.fit||'cover');
+  const softFill = !sceneOn && bg.kind!=='video' && previewOnly;
   const filt = `blur(${bg.blur}px) brightness(${bg.brightness}%) contrast(${bg.contrast}%) saturate(${bg.saturation}%)`;
   const tf = `translate(${bg.posX}%, ${bg.posY}%) scale(${bg.zoom/100}) scaleX(${bg.flip?-1:1})`;
+  if(bf && softFill && (bg.preview || bg.path)){
+    bf.onerror = ()=>{ bf.style.display='none'; };
+    bf.src = fileUrl(bg.preview || bg.path);
+    bf.style.display = 'block';
+  }
   [v,im].forEach(el=>{
-    el.style.filter=previewOnly?`brightness(${bg.brightness}%) contrast(${bg.contrast}%) saturate(${bg.saturation}%)`:filt;
+    el.style.filter=filt;
     el.style.opacity=(bg.opacity==null?100:bg.opacity)/100;
-    el.style.objectFit=previewOnly?'none':(bg.fit||'cover');
-    el.style.transform=previewOnly?'none':tf;
+    el.style.objectFit=sceneOn?'contain':oFit;
+    el.style.transform=sceneOn?'none':tf;
     el.style.imageRendering='auto';
   });
   if(bg.kind==='video' && bg.path){
     v.src=fileUrl(bg.path); v.style.display='block';
     v.muted = !bg.sound;
     v.volume = (bg.volume==null?80:bg.volume)/100;
+    if(!v._bgBound){ v._bgBound = true;
+      v.addEventListener('error', ()=>{
+        const cur = state.bg || {};
+        if(cur.kind!=='video' || !v.getAttribute('src')) return;
+        if(v.getAttribute('src') !== fileUrl(cur.path||'')) return;
+        cur.videoFailed = true;
+        if(cur.preview){ im.src=fileUrl(cur.preview); im.style.display='block'; im.style.objectFit='contain'; im.style.transform='none'; }
+        if($('#bgKind')) $('#bgKind').textContent='视频壁纸 · 无法播放（已退回预览）';
+        const names={1:'加载被中断',2:'网络读取失败',3:'解码失败',4:'系统不支持这个编码/封装'};
+        const code = v.error && v.error.code ? ('错误码 '+v.error.code+'·'+(names[v.error.code]||'未知')) : '';
+        toast('这段视频播不了'+(code?'（'+code+'）':'')+'，已退回等比预览；建议换成场景版壁纸，或先用 ffmpeg 转成 H.264 8bit。', true);
+      });
+      v.addEventListener('playing', ()=>{
+        const cur = state.bg || {};
+        if(cur.kind!=='video') return;
+        cur.videoFailed = false;
+        if($('#bgKind')) $('#bgKind').textContent='视频壁纸 · 播放中';
+      });
+    }
     v.play().catch(()=>{
-      if(bg.sound){ v.muted = true; state.bg.sound=false; syncPlayback(); syncLook(); toast('系统暂时拦截了有声播放，点一下「壁纸声音」开关即可开启'); }
+      if(!bg.sound) return;
+      v.muted = true; state.bg.sound=false; syncPlayback(); syncLook();
+      toast('系统暂时拦截了有声播放，点一下「壁纸声音」开关即可开启');
+      v.play().catch(()=>{});
     });
   }
   else if(bg.kind==='image' && (bg.path||bg.preview)){ im.src=fileUrl(bg.path||bg.preview); im.style.display='block'; }
+  else if(sceneOn){
+    // 引擎上屏前先给一张等比预览兜底：contain 永不放大，宁可留黑边也不糊。
+    if(bg.preview){ im.src=fileUrl(bg.preview); im.style.display='block'; }
+    mountSceneBg(bg);
+  }
   $('#bgName').textContent = bg.title || (bg.path? bg.path.split(/[\\/]/).pop() : '跟随设置（渐变）');
   const cw=currentWp();
   const ck=bg.wpType || (cw?wpTypeOf(cw):'');
-  $('#bgKind').textContent = previewOnly?'场景壁纸 · 管理器内仅预览（原生画面由 Wallpaper Engine 渲染）':ck==='gif'?'GIF 壁纸 · 动图':bg.kind==='video'?'视频壁纸 · GPU 合成':bg.kind==='image'?'图片壁纸':'渐变色';
+  $('#bgKind').textContent = sceneOn?'场景壁纸 · 本地实时渲染（WebGL）':bg.previewFallback?'图片壁纸 · 只有缩略图（已放大铺满）':previewOnly?'场景壁纸 · 仅预览（原生画面由 Wallpaper Engine 渲染）':ck==='gif'?'GIF 壁纸 · 动图':bg.kind==='video'?((state.bg&&state.bg.videoFailed)?'视频壁纸 · 无法播放（已退回预览）':'视频壁纸 · GPU 合成'):bg.kind==='image'?'图片壁纸':'渐变色';
   const s = (bg.scrim==null?20:bg.scrim)/100;
   setScrim(s);
   syncLook();
   syncPlayback();
+  syncSceneCtl();
   renderProps();
 }
 function setScrim(k){
@@ -1591,7 +1763,12 @@ function applyBgStyle(){
   const bg = Object.assign(bgDefaults(), state.bg||{});
   const filt = `blur(${bg.blur}px) brightness(${bg.brightness}%) contrast(${bg.contrast}%) saturate(${bg.saturation}%)`;
   const tf = `translate(${bg.posX}%, ${bg.posY}%) scale(${bg.zoom/100}) scaleX(${bg.flip?-1:1})`;
-  ['#bgv','#bgi'].forEach(sel=>{ const el=$(sel); if(!el) return; el.style.filter=filt; el.style.opacity=(bg.opacity==null?100:bg.opacity)/100; el.style.objectFit=(bg.fit==='stretch'?'fill':(bg.fit||'cover')); el.style.transform=tf; });
+  const sceneOn = !!(state.bg && state.bg.kind==='scene' && (state.bg.dir || state.bg.wallDir));
+  const oFit = (bg.fit==='stretch') ? 'fill' : (bg.fit||'cover');
+  ['#bgv','#bgi'].forEach(sel=>{ const el=$(sel); if(!el) return; el.style.filter=filt; el.style.opacity=(bg.opacity==null?100:bg.opacity)/100;
+    if(sel==='#bgi' && sceneOn){ el.style.objectFit='contain'; el.style.transform='none'; return; }
+    el.style.objectFit=oFit; el.style.transform=tf; });
+  if(sceneOn && window.SceneBG){ try{ window.SceneBG.setLook(bg); window.SceneBG.setFit(bg.fit||'cover'); }catch(e){} }
   setScrim((bg.scrim==null?35:bg.scrim)/100);
 }
 function syncLook(){
@@ -2022,7 +2199,9 @@ $('#btnWeSettings').addEventListener('click', async ()=>{ try{ await api('weSett
 
 async function saveBg(bg){
   try{
-    await api('wallpaper', {kind:bg.kind, path:bg.path, scrim:Number(bg.scrim)||20, title:bg.title||'',
+    await api('wallpaper', {kind:bg.kind, path:bg.path, scrim:Number(bg.scrim)||20, title:bg.title||'', id:bg.id||'',
+      wallDir:bg.dir||'', pkgSize:Number(bg.pkgSize)||0, fps:Number(bg.fps)||30, quality:bg.quality||'native',
+      allowScripts:!!bg.allowScripts, props:Array.isArray(bg.props)?bg.props:null,
       blur:Number(bg.blur)||0, brightness:Number(bg.brightness)||100, contrast:Number(bg.contrast)||100,
       saturation:Number(bg.saturation)||100, fit:bg.fit||'cover', flip:!!bg.flip,
       posX:Number(bg.posX)||0, posY:Number(bg.posY)||0, zoom:Number(bg.zoom)||100, opacity:Number(bg.opacity)||100,
@@ -2074,15 +2253,24 @@ function ratingLabel(r){ const k=ratingKey(r); return k==='everyone'?'全年龄'
 function typeLabel(k){ return {video:'视频',image:'图片',web:'网页',scene:'场景',gif:'GIF',missing:'待下载'}[k]||'场景'; }
 
 function useWallpaper(w){
-  const kind = w.kind==='video' ? 'video' : 'image';
-  let path = w.kind==='video' ? w.file : (w.preview || w.file);
+  const isScene = (wpTypeOf(w)==='scene') && !!w.dir && !!w.pkg && (w.hasPkg !== false);
+  const kind = isScene ? 'scene' : (w.kind==='video' ? 'video' : 'image');
+  let path = isScene ? w.pkg : (w.kind==='video' ? w.file : (w.preview || w.file));
+  // 原图优先：导入的本地图片只有 file 是本体，preview 是缩略图，铺满屏必然糊。
+  const IMG_RE = /\.(png|jpe?g|webp|bmp|avif|gif|apng)($|[?#])/i;
+  if(!isScene && w.kind!=='video' && w.file && IMG_RE.test(w.file)) path = w.file;
   // GIF 场景的 file 是 gifscene.json（GIF 打进了 pkg），背景只能用动画预览 GIF；
   // 用户直接导入的 .gif 则优先用真实 GIF 文件。
   if(w.kind==='gif'){
-    path = (w.file && /\.gif($|[?#])/i.test(w.file)) ? w.file : (w.preview || w.file);
+    path = (w.file && IMG_RE.test(w.file)) ? w.file : (w.preview || w.file);
   }
   const keep = Object.assign(bgDefaults(), state.bg);
-  state.bg = Object.assign(keep, {kind, path, preview:w.preview, scrim:Number($('#scrimR').value)||20, title:w.title, id:w.id, wpType:wpTypeOf(w)});
+  const sceneExtra = isScene
+    ? {dir:w.dir||'', pkgSize:Number(w.pkgSize)||0, props:Array.isArray(w.props)?w.props:[], fps:Number(keep.fps)||30, quality:keep.quality||'native', allowScripts:!!keep.allowScripts}
+    : {dir:'', pkgSize:0, props:[], _sceneReload:false};
+  const previewFallback = !isScene && w.kind!=='video' && !!w.preview && path === w.preview;
+  state.bg = Object.assign(keep, sceneExtra, {kind, path, preview:w.preview, previewFallback, videoFailed:false, scrim:Number($('#scrimR').value)||20, title:w.title, id:w.id, wpType:wpTypeOf(w)});
+  sceneKey = '';
   applyBg(); renderWallpapers();
   saveBg(state.bg);
   toast('已切换壁纸：'+w.title);
@@ -2167,8 +2355,9 @@ function renderProps(){
   if($('#propKind')) $('#propKind').textContent = w? typeLabel(wpTypeOf(w)) : (state.bg.wpType==='gif'?'GIF':state.bg.kind==='video'?'视频壁纸':state.bg.kind==='image'?'图片壁纸':'渐变背景');
   if($('#propSource')) $('#propSource').textContent = !w?'系统':({custom:'本地导入',workshop:'创意工坊',we:'Wallpaper Engine',steam:'Steam 创意工坊'}[w.source]||'Wallpaper Engine');
   const ex=$('#propExtra'); if(!ex) return;
+  syncSceneCtl();
   const lines = w ? [
-    w.realW ? `分辨率 <b style="color:#bbb5a6">${w.realW} × ${w.realH}</b>（原生，直接播放）` : (w.width&&w.height ? `预览图 <b style="color:#bbb5a6">${w.width} × ${w.height}</b>（场景壁纸由 Wallpaper Engine 渲染，管理器内不放大以免发糊）` : ''),
+    w.realW ? `分辨率 <b style="color:#bbb5a6">${w.realW} × ${w.realH}</b>（原生，直接播放）` : (w.width&&w.height ? `预览图 <b style="color:#bbb5a6">${w.width} × ${w.height}</b>（${w.hasPkg ? ('场景包 <b style="color:#bbb5a6">' + (w.pkgSize ? fmtSize(w.pkgSize) : '已就绪') + '</b> 本地实时渲染') : '场景包缺失，只显示预览'}）` : ''),
     `内容分级 <b style="color:#bbb5a6">${ratingLabel(w.rating)}</b>`,
     (w.tags&&w.tags.length) ? `标签 ${esc(w.tags.slice(0,6).join(' · '))}` : ''
   ].filter(Boolean) : [];
@@ -2202,6 +2391,50 @@ $('#wpList').addEventListener('scroll', e=>{
     box.scrollTop=keep;
   }
 });
+
+/* 场景渲染面板：帧率 / 质量 / 脚本开关 / 重载 / 停止 / 暂停 */
+(function bindScene(){
+  const fpsBox = $('#sceneFps');
+  if(fpsBox) fpsBox.addEventListener('click', e=>{
+    const b=e.target.closest('[data-fps]'); if(!b) return;
+    state.bg.fps = Number(b.dataset.fps)||30;
+    if(window.SceneBG) window.SceneBG.setFps(state.bg.fps);
+    syncSceneCtl(); saveBg(state.bg);
+  });
+  const qBox = $('#sceneQ');
+  if(qBox) qBox.addEventListener('click', e=>{
+    const b=e.target.closest('[data-q]'); if(!b) return;
+    state.bg.quality = b.dataset.q;
+    if(window.SceneBG) window.SceneBG.setQuality(state.bg.quality);
+    syncSceneCtl(); saveBg(state.bg);
+  });
+  const sw = $('#sceneScripts');
+  if(sw) sw.addEventListener('click', ()=>{
+    state.bg.allowScripts = !state.bg.allowScripts;
+    state.bg._sceneReload = true; sceneKey='';
+    syncSceneCtl(); applyBg(); saveBg(state.bg);
+    toast(state.bg.allowScripts ? '已允许壁纸脚本执行（只对信任的场景打开）' : '已禁止壁纸脚本执行');
+  });
+  const rl = $('#sceneReload');
+  if(rl) rl.addEventListener('click', ()=>{
+    if(window.SceneBG) window.SceneBG.forget(state.bg.id);
+    state.bg._sceneReload = true; sceneKey=''; applyBg();
+  });
+  const ul = $('#sceneUnload');
+  if(ul) ul.addEventListener('click', ()=>{
+    if(window.SceneBG) window.SceneBG.unmount();
+    toast('已停止场景渲染：再点一次这张壁纸就能恢复');
+    syncSceneCtl();
+  });
+  const pl = $('#pPlay');
+  if(pl) pl.addEventListener('click', ()=>{
+    if(!(state.bg && state.bg.kind==='scene') || !window.SceneBG) return;
+    const st = window.SceneBG.state(); if(!st.mounted) return;
+    if(st.paused){ window.SceneBG.resume(); toast('场景渲染已继续'); }
+    else { window.SceneBG.pause(); toast('场景渲染已暂停（省 GPU）'); }
+    syncSceneCtl();
+  });
+})();
 
 /* ---------------- 交互 ---------------- */
 $('#btnRefresh').addEventListener('click', ()=>loadList(true));

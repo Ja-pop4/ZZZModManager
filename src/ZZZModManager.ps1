@@ -10838,6 +10838,24 @@ function Get-AnimationInfo {
     }
 }
 
+function Resolve-SceneWallpaperDir([string]$dir) {
+    # 场景壁纸原生画质只存在于 scene.pkg 里；网页要自己解包渲染，就必须按需把包读出去。
+    # 这里只放行管理器会扫描的那些壁纸来源，避免变成「任意路径读文件」的后门。
+    if (-not $dir) { throw '缺少壁纸目录' }
+    $full = [IO.Path]::GetFullPath($dir)
+    if (-not (Test-Path -LiteralPath $full -PathType Container)) { throw ('壁纸目录不存在: ' + $full) }
+    $allowed = $false
+    if ($full -match '(?i)[\\/]steamapps[\\/]workshop[\\/]content[\\/]431960([\\/]|$)') { $allowed = $true }
+    if ($full -match '(?i)[\\/]wallpaper[_ -]?engine[\\/]projects([\\/]|$)') { $allowed = $true }
+    foreach ($own in @((Join-Path $script:AppDir 'wallpapers'), (Join-Path $script:AppDir 'workshop'))) {
+        try { $ownFull = [IO.Path]::GetFullPath($own).TrimEnd('\', '/') + '\' } catch { continue }
+        if ($full.TrimEnd('\', '/').StartsWith($ownFull.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) { $allowed = $true }
+    }
+    if (-not $allowed) { throw ('不在允许的壁纸目录里: ' + $full) }
+    if (-not (Test-Path -LiteralPath (Join-Path $full 'project.json') -PathType Leaf)) { throw ('不是壁纸项目目录（缺 project.json）: ' + $full) }
+    return $full
+}
+
 function Get-WallpaperLibrary {
     # 壁纸库与 MOD 列表拆开：MOD 区不再被 300+ 个创意工坊项目的 JSON 扫描拖慢。
     param([switch]$Force)
@@ -10848,20 +10866,42 @@ function Get-WallpaperLibrary {
     $wallpapers = @()
     try {
         $weItems = @(Get-WallpaperEngineProjects | Select-Object -First 600 | ForEach-Object {
+                # 场景壁纸的原生画面在 scene.pkg 里（preview.gif 往往只有一两百像素），
+                # 网页要拿 WebGL 引擎自己解包渲染就得知道包在哪、多大。
+                $pkgPath = ''
+                $pkgSize = [long]0
+                if ($_.Dir) {
+                    $cand = Join-Path ([string]$_.Dir) 'scene.pkg'
+                    if (Test-Path -LiteralPath $cand -PathType Leaf) {
+                        $pkgPath = [string]$cand
+                        try { $pkgSize = [long](Get-Item -LiteralPath $cand).Length } catch { $pkgSize = [long]0 }
+                    }
+                }
                 [pscustomobject]@{
                     title = $_.Title; kind = $_.Kind; gif = [bool]$_.Gif; type = $_.Type; file = $_.File; preview = $_.Preview; thumb = $_.Thumb
                     id = $_.Id; rating = $_.Rating; orientation = $_.Orientation; width = $_.PreviewW; height = $_.PreviewH
                     realW = [int]$_.RealW; realH = [int]$_.RealH; native = [bool]$_.Native
                     tags = @($_.Tags); source = $_.Source; props = @($_.Props)
+                    dir = [string]$_.Dir; pkg = $pkgPath; hasPkg = [bool]($pkgPath -ne ''); pkgSize = $pkgSize
                 }
             })
         $custom = @(Get-CustomWallpaperProjects | ForEach-Object {
+                $pkgPath = ''
+                $pkgSize = [long]0
+                if ($_.Dir) {
+                    $cand = Join-Path ([string]$_.Dir) 'scene.pkg'
+                    if (Test-Path -LiteralPath $cand -PathType Leaf) {
+                        $pkgPath = [string]$cand
+                        try { $pkgSize = [long](Get-Item -LiteralPath $cand).Length } catch { $pkgSize = [long]0 }
+                    }
+                }
                 [pscustomobject]@{
                     title = $_.Title; kind = $_.Kind; gif = [bool]$_.Gif; type = $_.Type; file = $_.File; preview = $_.Preview
                     thumb = $(if ($_.Gif) { [string]$_.Preview } else { Get-StaticWallpaperThumb $_.Preview })
                     id = $_.Id; rating = $_.Rating; orientation = $_.Orientation; width = $_.PreviewW; height = $_.PreviewH
                     realW = [int]$_.RealW; realH = [int]$_.RealH; native = [bool]$_.Native
                     tags = @($_.Tags); source = $_.Source; props = @($_.Props)
+                    dir = [string]$_.Dir; pkg = $pkgPath; hasPkg = [bool]($pkgPath -ne ''); pkgSize = $pkgSize
                 }
             })
         # 自定义导入和 Wallpaper Engine 可能把同一项目各枚举一次；按创意工坊 ID 去重。
@@ -11120,12 +11160,34 @@ function Get-UiSnapshot {
     return $snap
 }
 
+function Write-BridgeLog($msg) {
+    # 桥接诊断日志：出问题（例如网页端报“后端没有响应”）时先看这个文件。
+    try {
+        $f = Join-Path $script:AppDir 'webui-bridge.log'
+        try {
+            if ((Test-Path -LiteralPath $f) -and ((Get-Item -LiteralPath $f).Length -gt 262144)) { Remove-Item -LiteralPath $f -Force }
+        } catch {}
+        $nl = [string][char]13 + [string][char]10
+        $line = ((Get-Date).ToString('HH:mm:ss.fff')) + ' ' + [string]$msg + $nl
+        [IO.File]::AppendAllText($f, $line, (New-Object System.Text.UTF8Encoding($false)))
+    } catch {}
+}
+
 function Send-UiReply($obj) {
     try {
         $line = $obj | ConvertTo-Json -Depth 8 -Compress
         [Console]::Out.WriteLine($line)
         [Console]::Out.Flush()
-    } catch {}
+    } catch {
+        # 序列化失败也必须回一个包：否则网页端会一直等到 45 秒超时（表现为“后端没有响应”）
+        try { Write-BridgeLog ('reply-fail ' + $_.Exception.Message) } catch {}
+        $fid = 0
+        try { if ($obj -and $obj.PSObject.Properties['id']) { $fid = [int]$obj.id } } catch {}
+        try {
+            [Console]::Out.WriteLine('{"id":' + $fid + ',"ok":false,"error":"reply serialize failed"}')
+            [Console]::Out.Flush()
+        } catch {}
+    }
 }
 
 function Start-UiBridge {
@@ -11134,7 +11196,9 @@ function Start-UiBridge {
     try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch {}
     $script:SuppressDialogs = $true
     # 网页壳没有走 WinForms 的启动修复流程，这里补上：快捷方式、ZZMI 启动路径、Mods 目录。
+    Write-BridgeLog 'bridge starting'
     Repair-XxmiEnvironment
+    Write-BridgeLog 'bridge repair done'
     Send-UiReply ([pscustomobject]@{ id = 0; ok = $true; ready = $true })
     while ($true) {
         $line = $null
@@ -11145,8 +11209,9 @@ function Start-UiBridge {
         $id = 0
         try {
             $req = $line | ConvertFrom-Json
-            if ($req.id) { $id = [int]$req.id }
+            if ($null -ne $req.id -and "$($req.id)" -ne '') { $tmpId = 0L; if ([int64]::TryParse([string]$req.id, [ref]$tmpId)) { $id = $tmpId } }
             $cmd = [string]$req.cmd
+            $swCmd = [Diagnostics.Stopwatch]::StartNew()
             switch ($cmd) {
                 'ping' { Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = 'pong' }) }
                 'iconSync' {
@@ -11172,6 +11237,49 @@ function Start-UiBridge {
                     Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{
                                     wallpapers = @($w)
                                     generatedAt = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
+                                }) })
+                }
+                'sceneProject' {
+                    # 引擎建场景要 project.json（type/file/preview/general.props）；这里只回文本，大小封顶 512KB。
+                    $dir = Resolve-SceneWallpaperDir ([string]$req.dir)
+                    $pj = Join-Path $dir 'project.json'
+                    if (-not (Test-Path -LiteralPath $pj -PathType Leaf)) { throw '这个壁纸项目没有 project.json' }
+                    $len = [long](Get-Item -LiteralPath $pj).Length
+                    if ($len -gt 524288) { throw ('project.json 太大: ' + $len) }
+                    $txt = [IO.File]::ReadAllText($pj, [Text.Encoding]::UTF8)
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ dir = $dir; text = $txt }) })
+                }
+                'scenePkg' {
+                    # 分块读 scene.pkg。preview.gif 只有一百多像素，原生 4K 画面必须由网页里的 WebGL 引擎解包渲染。
+                    $dir = Resolve-SceneWallpaperDir ([string]$req.dir)
+                    $name = [string]$req.name
+                    if (-not $name) { $name = 'scene.pkg' }
+                    if (($name -notmatch '^[A-Za-z0-9_.-]+$') -or ($name -match '\.\.')) { throw ('非法的包名: ' + $name) }
+                    $pk = [IO.Path]::GetFullPath((Join-Path $dir $name))
+                    $dirFull = [IO.Path]::GetFullPath($dir).TrimEnd('\', '/') + '\'
+                    if (-not $pk.StartsWith($dirFull, [StringComparison]::OrdinalIgnoreCase)) { throw '包路径越界' }
+                    if (-not (Test-Path -LiteralPath $pk -PathType Leaf)) { throw ('找不到 ' + $name) }
+                    $size = [long](Get-Item -LiteralPath $pk).Length
+                    $off = [long]$req.off
+                    if ($off -lt 0 -or $off -gt $size) { throw ('偏移越界: ' + $off) }
+                    $len = [long]$req.len
+                    if ($len -le 0) { $len = 4194304 }
+                    if ($len -gt 8388608) { $len = 8388608 }
+                    if (($off + $len) -gt $size) { $len = $size - $off }
+                    $buf = New-Object byte[] ([int]$len)
+                    $read = 0
+                    $fs = [IO.File]::Open($pk, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+                    try {
+                        [void]$fs.Seek($off, [IO.SeekOrigin]::Begin)
+                        while ($read -lt $len) {
+                            $n = $fs.Read($buf, [int]$read, [int]($len - $read))
+                            if ($n -le 0) { break }
+                            $read += $n
+                        }
+                    } finally { $fs.Dispose() }
+                    $b64 = if ($read -gt 0) { [Convert]::ToBase64String($buf, 0, [int]$read) } else { '' }
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{
+                                    name = $name; size = $size; off = $off; len = $read; b64 = $b64
                                 }) })
                 }
                 'toggle' {
@@ -11514,8 +11622,9 @@ function Start-UiBridge {
                     $bk = [string]$req.kind
                     $bp = [string]$req.path
                     $bs = if ($req.scrim -ne $null) { [int]$req.scrim } else { 20 }
-                    if ($bk -notin 'video', 'image', 'gradient') { throw ('不支持的壁纸类型: ' + $bk) }
+                    if ($bk -notin 'video', 'image', 'gradient', 'scene') { throw ('不支持的壁纸类型: ' + $bk) }
                     if ($bk -ne 'gradient' -and -not (Test-Path -LiteralPath $bp)) { throw '壁纸文件不存在' }
+                    if ($bk -eq 'scene' -and ($bp -notmatch '(?i)\.pkg$')) { throw '场景壁纸要给 scene.pkg 的路径' }
                     $script:BgKind = $bk
                     $script:BgPath = $bp
                     $script:BgScrim = $bs
@@ -11536,6 +11645,18 @@ function Start-UiBridge {
                         glass = $req.glass
                         playback = $req.playback
                     }
+                    if ($bk -eq 'scene') {
+                        # 场景壁纸重启后还要能认出来：网页靠 wpType 判断「这是实时渲染的场景」，
+                        # 否则会把 preview.gif 当普通图片铺满 4K 屏，看起来就是「糊」。
+                        $obj | Add-Member -NotePropertyName wpType -NotePropertyValue 'scene' -Force
+                        $obj | Add-Member -NotePropertyName id -NotePropertyValue ([string]$req.id) -Force
+                        $obj | Add-Member -NotePropertyName wallDir -NotePropertyValue ([string]$req.wallDir) -Force
+                        $obj | Add-Member -NotePropertyName props -NotePropertyValue $req.props -Force
+                        $obj | Add-Member -NotePropertyName fps -NotePropertyValue $(if ($null -ne $req.fps) { [int]$req.fps } else { 30 }) -Force
+                        $obj | Add-Member -NotePropertyName quality -NotePropertyValue $(if ([string]$req.quality) { [string]$req.quality } else { 'native' }) -Force
+                        $obj | Add-Member -NotePropertyName allowScripts -NotePropertyValue ([bool]$req.allowScripts) -Force
+                        $obj | Add-Member -NotePropertyName pkgSize -NotePropertyValue $(if ($null -ne $req.pkgSize) { [long]$req.pkgSize } else { 0 }) -Force
+                    }
                     $f = Join-Path $script:AppDir 'webui-bg.json'
                     [IO.File]::WriteAllText($f, ($obj | ConvertTo-Json -Compress), (New-Object System.Text.UTF8Encoding($false)))
                     Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = $obj })
@@ -11543,7 +11664,11 @@ function Start-UiBridge {
                 'quit' { Send-UiReply ([pscustomobject]@{ id = $id; ok = $true }); break }
                 default { throw ('未知命令: ' + $cmd) }
             }
+            Write-BridgeLog ('cmd=' + $cmd + ' id=' + $id + ' ms=' + [int]$swCmd.Elapsed.TotalMilliseconds)
         } catch {
+            $elapsed = -1
+            try { if ($swCmd) { $elapsed = [int]$swCmd.Elapsed.TotalMilliseconds } } catch {}
+            Write-BridgeLog ('cmd=' + $cmd + ' id=' + $id + ' ms=' + $elapsed + ' ERR ' + $_.Exception.Message)
             Send-UiReply ([pscustomobject]@{ id = $id; ok = $false; error = $_.Exception.Message })
         }
     }

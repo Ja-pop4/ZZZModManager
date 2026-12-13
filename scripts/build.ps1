@@ -128,6 +128,19 @@ Get-ChildItem -LiteralPath $animDir -File | ForEach-Object {
     Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $Stage 'webui\animations') -Force
 }
 
+# 场景实时渲染（4K 场景壁纸）：scene-bg.js 与 webwallgl 渲染核
+$sceneBg = Join-Path $Src 'webui\scene-bg.js'
+if (-not (Test-Path -LiteralPath $sceneBg)) { throw "缺少场景壁纸加载器：$sceneBg" }
+Copy-Item -LiteralPath $sceneBg -Destination (Join-Path $Stage 'webui\scene-bg.js') -Force
+$engineDir = Join-Path $Src 'webui\engine'
+if (-not (Test-Path -LiteralPath $engineDir)) { throw "缺少场景渲染引擎目录：$engineDir" }
+New-Item -ItemType Directory -Path (Join-Path $Stage 'webui\engine') -Force | Out-Null
+Get-ChildItem -LiteralPath $engineDir -File | ForEach-Object {
+    Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $Stage 'webui\engine') -Force
+}
+$engineJs = Join-Path $Stage 'webui\engine\webwallgl.global.min.js'
+if (-not (Test-Path -LiteralPath $engineJs)) { throw "缺少场景渲染引擎：$engineJs" }
+
 # 创意工坊直连下载组件：DepotDownloader（含许可证）
 $ToolsDir = Join-Path $Src 'tools'
 if (Test-Path -LiteralPath $ToolsDir) {
@@ -183,7 +196,7 @@ $installerArgs += Join-Path $Src 'installer.cs'
 Invoke-Csc $installerArgs
 
 $stageCount = @(Get-ChildItem -LiteralPath $Stage -Recurse -File).Count
-$expectCount = 29
+$expectCount = 32
 if ($stageCount -ne $expectCount) { throw "安装载荷应为 $expectCount 个文件（含网页壳与离线资源），实际为 $stageCount 个。" }
 $setupSize = (Get-Item -LiteralPath $Setup).Length
 if ($setupSize -lt 150MB) { throw "安装包只有 $([math]::Round($setupSize/1MB,1)) MB，离线资源没打进去。" }
