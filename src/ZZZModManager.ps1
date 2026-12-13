@@ -7713,6 +7713,9 @@ function Get-WallpaperEngineProjects {
             (Join-Path $lib 'steamapps\workshop\content\431960')
         )
         foreach ($we in $weRoots) { $roots += (Join-Path $we 'projects') }
+        # 管理器「直连下载」把壁纸下载到自己的 workshop 目录；不扫这里就会出现“下载了却看不到”。
+        $ownCache = Join-Path $script:AppDir 'workshop'
+        if ([IO.Directory]::Exists($ownCache)) { $roots += $ownCache }
         foreach ($root in $roots) {
             if (-not (Test-Path -LiteralPath $root)) { continue }
             $files = @()
@@ -8142,11 +8145,13 @@ function Repair-WallpaperWorkshop {
 }
 
 function Start-WorkshopDownload([string]$id, [string]$title) {
+    Write-Log ('直连下载请求: ' + $id + ' · ' + $title)
     $s = Get-SteamClientInfo
     if (-not $s.depotReady) { throw '直连下载组件缺失，请先点「修复工具」或重新安装管理器' }
     $safeId = [regex]::Replace($id, '[^0-9]', '')
     if (-not $safeId) { throw '无效的创意工坊编号' }
     $dir = Join-Path $s.cache $safeId
+    Write-Log ('下载目录: ' + $dir)
     New-Item -ItemType Directory -Path $dir -Force | Out-Null
     $depot = Join-Path $script:AppDir 'tools\DepotDownloader.exe'
     $cmd = Join-Path $s.cache ('download-' + $safeId + '.cmd')
@@ -11237,7 +11242,9 @@ function Start-UiBridge {
                     Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = $r })
                 }
                 'workshopDownload' {
-                    $r = Start-WorkshopDownload ([string]$req.id) ([string]$req.title)
+                    # 参数名不能叫 id：会跟请求自带的 id 撞成重复键，网页壳解析 JSON 时整条丢掉。
+                    $widArg = if ($req.wid) { [string]$req.wid } else { [string]$req.id }
+                    $r = Start-WorkshopDownload $widArg ([string]$req.title)
                     Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = $r })
                 }
                 'steamLogin' {
@@ -11248,7 +11255,8 @@ function Start-UiBridge {
                     Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ opened = $true }) })
                 }
                 'workshopOpen' {
-                    $wid = [regex]::Replace([string]$req.id, '[^0-9]', '')
+                    $widArg = if ($req.wid) { [string]$req.wid } else { [string]$req.id }
+                    $wid = [regex]::Replace($widArg, '[^0-9]', '')
                     if (-not $wid) { throw '无效的创意工坊编号' }
                     Start-Process ('steam://url/CommunityFilePage/' + $wid)
                     Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ opened = $true }) })

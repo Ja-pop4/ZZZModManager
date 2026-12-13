@@ -1926,13 +1926,13 @@ $('#sfReset').addEventListener('click',()=>{
 });
 $('#shopGrid').addEventListener('click', async e=>{
   const open=e.target.closest('[data-sopen]');
-  if(open){ try{ await api('workshopOpen',{id:open.dataset.sopen}); }catch(err){ toast('打开失败：'+err.message,true); } return; }
+  if(open){ try{ await api('workshopOpen',{wid:open.dataset.sopen}); }catch(err){ toast('打开失败：'+err.message,true); } return; }
   const dl=e.target.closest('[data-sdl]');
   if(dl){
     const id=dl.dataset.sdl, title=dl.dataset.title||'';
     dl.disabled=true; dl.textContent='启动中…';
     try{
-      const r=await api('workshopDownload',{id,title});
+      const r=await api('workshopDownload',{wid,title});
       toast('已启动直连下载：'+(r&&r.file?r.file:'下载窗口已弹出'), false);
       if(r && r.message) console.log(r.message);
       openModal('直连下载已启动', `<div style="font-size:12px;line-height:1.7;color:#cfc9ba">已为「${esc(title)}」打开 DepotDownloader 控制台窗口。<br><br>第一次使用需要在那个黑窗口里按提示扫码登录 Steam；登录后会自动开始下载。下载完成后回到这里点「刷新壁纸」，就能在壁纸库里看到。</div>`, '知道了');
@@ -2176,7 +2176,7 @@ $('#wpList').addEventListener('click', async e=>{
     // 创意工坊清单里有、但磁盘上没下载完的壁纸：点一下直接用 Steam 直连补下来。
     openModal('这张壁纸还没下载', `<div style="font-size:12px;line-height:1.7;color:#cfc9ba">「${esc(w.title||'')}」在 Steam 创意工坊的订阅清单里，但本地文件不完整（编号 ${esc(String(w.id||''))}）。<br><br>可以用 Steam 直连把它补下来：会弹出一个控制台窗口，首次使用需按提示扫码登录 Steam，下载完成后回到这里点「刷新壁纸」。</div>`, '用 Steam 直连下载', async ()=>{
       try{
-        await api('workshopDownload',{id:String(w.id||''),title:String(w.title||'')});
+        await api('workshopDownload',{wid:String(w.id||''),title:String(w.title||'')});
         toast('已启动直连下载：'+(w.title||w.id));
       }catch(err){ toast('直连下载失败：'+err.message,true); }
     });
