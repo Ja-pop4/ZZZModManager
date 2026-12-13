@@ -7776,6 +7776,45 @@ function Get-MediaPixelSizeCached([string]$path) {
     } catch { return $null }
 }
 
+function Resolve-WallpaperFallbackFile([string]$dir) {
+    # 少数创意工坊项目没写 type / file（WE 只塞了 preview.gif 当缩略图），但目录里其实留着能用的素材。
+    # 依次挑：大视频 → 大图；都没有就返回空，前端继续走预览。
+    if (-not $dir) { return $null }
+    $videos = @()
+    $images = @()
+    foreach ($scan in @($dir, (Join-Path $dir 'files'))) {
+        if (-not (Test-Path -LiteralPath $scan -PathType Container)) { continue }
+        try {
+            foreach ($f in [IO.Directory]::EnumerateFiles($scan, '*.*', [IO.SearchOption]::TopDirectoryOnly)) {
+                $ext = [IO.Path]::GetExtension($f)
+                $len = 0
+                try { $len = (Get-Item -LiteralPath $f).Length } catch { continue }
+                if ($ext -match '(?i)^\.(mp4|webm|mov|m4v)$') {
+                    if ($len -ge 2097152) { $videos += [pscustomobject]@{ Path = $f; Size = $len } }
+                    continue
+                }
+                if ($ext -notmatch '(?i)^\.(jpe?g|png|webp|bmp)$') { continue }
+                if ((Split-Path -Leaf $f) -match '(?i)^preview\.') { continue }
+                if ($len -lt 20480) { continue }
+                try {
+                    $img = [System.Drawing.Image]::FromFile($f)
+                    try { $w = [int]$img.Width; $h = [int]$img.Height } finally { $img.Dispose() }
+                } catch { continue }
+                if (([Math]::Min($w, $h) -lt 480) -or (($w * $h) -lt 307200)) { continue }
+                $images += [pscustomobject]@{ Path = $f; Size = $len; Area = ($w * $h) }
+            }
+        } catch {}
+    }
+    if ($videos.Count -gt 0) {
+        $v = $videos | Sort-Object Size -Descending | Select-Object -First 1
+        return [pscustomobject]@{ Path = [string]$v.Path; Kind = 'video' }
+    }
+    if ($images.Count -gt 0) {
+        $i = $images | Sort-Object -Property Area -Descending | Select-Object -First 1
+        return [pscustomobject]@{ Path = [string]$i.Path; Kind = 'image' }
+    }
+    return $null
+}
 function Get-WallpaperEngineProjects {
     $out = New-Object System.Collections.ArrayList
     $seen = @{}
@@ -7833,6 +7872,11 @@ function Get-WallpaperEngineProjects {
                     $prev = ''
                     if ($o.preview) { $prev = Join-Path $dir ([string]$o.preview) }
                     $kind = Get-WallpaperKind $type $file $prev
+                    # 没声明加载文件、或者文件已经不在：退一步用项目里的 mp4 / 原画大图。
+                    if ((-not $file) -or -not (Test-Path -LiteralPath $file -PathType Leaf)) {
+                        $fb = Resolve-WallpaperFallbackFile $dir
+                        if ($fb) { $file = $fb.Path; $kind = Get-WallpaperKind $fb.Kind $file $prev }
+                    }
                     # 创意工坊目录名就是权威编号；project.json 里的 workshopid 有时缺失或写成别的值，
                     # 用它会跟订阅清单对不上，表现为“文件在、壁纸库却显示待下载”。
                     $leaf = Split-Path -Leaf $dir
@@ -8068,6 +8112,10 @@ function Get-CustomWallpaperProjects {
                 $file = if ($o.file) { Join-Path $dir ([string]$o.file) } else { '' }
                 $prev = if ($o.preview) { Join-Path $dir ([string]$o.preview) } else { '' }
                 $kind = Get-WallpaperKind $type $file $prev
+                if ((-not $file) -or -not (Test-Path -LiteralPath $file -PathType Leaf)) {
+                    $fb = Resolve-WallpaperFallbackFile $dir
+                    if ($fb) { $file = $fb.Path; $kind = Get-WallpaperKind $fb.Kind $file $prev }
+                }
                 $idKey = if ($o.workshopid) { 'id:' + ([string]$o.workshopid).ToLowerInvariant() } else { 'dir:' + $dir.ToLowerInvariant() }
                 if ($seen.ContainsKey($idKey)) { continue }
                 $seen[$idKey] = $true
