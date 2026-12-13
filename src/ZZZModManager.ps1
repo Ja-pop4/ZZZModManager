@@ -7698,11 +7698,21 @@ function Get-WallpaperEngineProjects {
     $seenIds = @{}
     try { if (-not $script:WeShell) { $script:WeShell = New-Object -ComObject Shell.Application } } catch {}
     foreach ($lib in (Get-SteamLibraries)) {
+        # Wallpaper Engine 的安装目录名可能是 "wallpaper_engine" 而不是 "Wallpaper Engine"；
+        # 有些盘的该目录还开了大小写敏感，写死名字会整批扫不到（自带壁纸就是这样丢的）。
+        $weRoots = @()
+        $common = Join-Path $lib 'steamapps\common'
+        if ([IO.Directory]::Exists($common)) {
+            try {
+                foreach ($sub in [IO.Directory]::GetDirectories($common)) {
+                    if ((Split-Path -Leaf $sub) -match '^wallpaper[_ -]?engine$') { $weRoots += $sub }
+                }
+            } catch {}
+        }
         $roots = @(
-            (Join-Path $lib 'steamapps\workshop\content\431960'),
-            (Join-Path $lib 'steamapps\common\Wallpaper Engine\projects\defaultprojects'),
-            (Join-Path $lib 'steamapps\common\Wallpaper Engine\projects\myprojects')
+            (Join-Path $lib 'steamapps\workshop\content\431960')
         )
+        foreach ($we in $weRoots) { $roots += (Join-Path $we 'projects') }
         foreach ($root in $roots) {
             if (-not (Test-Path -LiteralPath $root)) { continue }
             $files = @()
@@ -7806,6 +7816,118 @@ function Get-WallpaperKind([string]$type, [string]$file, [string]$preview) {
     if (-not $file -and $preview -match '\.gif$') { return 'gif' }
     if ($t -eq 'image' -or $t -eq 'picture') { return 'image' }
     return 'other'
+}
+
+function Get-SteamWorkshopInstalledMap {
+    # 只按磁盘目录判断“是否真的下载完整”，不能信 acf 里登记的条目。
+    $map = @{}
+    foreach ($lib in (Get-SteamLibraries)) {
+        $root = Join-Path $lib 'steamapps\workshop\content\431960'
+        if (-not (Test-Path -LiteralPath $root)) { continue }
+        try { $dirs = [IO.Directory]::GetDirectories($root) } catch { continue }
+        foreach ($d in $dirs) {
+            $wid = Split-Path -Leaf $d
+            if (-not $wid) { continue }
+            $pj = Join-Path $d 'project.json'
+            $state = if (Test-Path -LiteralPath $pj) { 'ok' } else { 'partial' }
+            if ($map.ContainsKey($wid) -and $map[$wid] -eq 'ok') { continue }
+            $map[$wid] = $state
+        }
+    }
+    return $map
+}
+
+function Get-SteamWorkshopManifest {
+    # Steam 把“已订阅/已安装”的创意工坊编号记在 appworkshop_431960.acf；
+    # 文件被清掉后这些编号仍在，壁纸库不能因此少掉一大半。
+    $res = New-Object System.Collections.ArrayList
+    $seen = @{}
+    $installed = Get-SteamWorkshopInstalledMap
+    foreach ($lib in (Get-SteamLibraries)) {
+        $acf = Join-Path $lib 'steamapps\workshop\appworkshop_431960.acf'
+        if (-not (Test-Path -LiteralPath $acf)) { continue }
+        try { $txt = [IO.File]::ReadAllText($acf) } catch { continue }
+        $start = $txt.IndexOf('"WorkshopItemsInstalled"')
+        if ($start -lt 0) { continue }
+        $end = $txt.IndexOf('"WorkshopItemDetails"', $start)
+        if ($end -lt 0) { $end = $txt.Length }
+        $slice = $txt.Substring($start, $end - $start)
+        foreach ($m in [regex]::Matches($slice, '"(\d{6,})"\s*\{([^}]*)\}')) {
+            $wid = [string]$m.Groups[1].Value
+            if (-not $wid -or $seen.ContainsKey($wid)) { continue }
+            $seen[$wid] = $true
+            $body = $m.Groups[2].Value
+            $szM = [regex]::Match($body, '"size"\s+"(\d+)"')
+            $size = if ($szM.Success) { [int64]$szM.Groups[1].Value } else { 0 }
+            $state = if ($installed.ContainsKey($wid)) { [string]$installed[$wid] } else { 'missing' }
+            [void]$res.Add([pscustomobject]@{ Id = $wid; Size = $size; State = $state })
+        }
+    }
+    return @($res)
+}
+
+function Get-SteamWorkshopDetails([string[]]$Ids) {
+    # 官方公开接口，不需要 key：编号 → 标题 / 封面 / 文件大小。
+    $cacheDir = Join-Path $script:AppDir 'cache'
+    $cachePath = Join-Path $cacheDir 'workshop-details.json'
+    $cache = @{}
+    if (Test-Path -LiteralPath $cachePath) {
+        try {
+            $raw = Get-Content -LiteralPath $cachePath -Raw
+            if ($raw) {
+                $obj = $raw | ConvertFrom-Json
+                foreach ($p in $obj.PSObject.Properties) {
+                    if ($p.Value -and $p.Value.title) {
+                        $cache[[string]$p.Name] = [pscustomobject]@{
+                            title = [string]$p.Value.title; preview = [string]$p.Value.preview
+                            size = [int64]$p.Value.size; updated = [int64]$p.Value.updated
+                        }
+                    }
+                }
+            }
+        } catch {}
+    }
+    $need = @($Ids | Where-Object { $_ -and -not $cache.ContainsKey([string]$_) } | ForEach-Object { [string]$_ } | Select-Object -Unique)
+    if ($need.Count -gt 0) {
+        $changed = $false
+        for ($i = 0; $i -lt $need.Count; $i += 100) {
+            $chunk = @($need[$i..([Math]::Min($i + 99, $need.Count - 1))])
+            $body = @{ itemcount = $chunk.Count }
+            for ($j = 0; $j -lt $chunk.Count; $j++) { $body["publishedfileids[$j]"] = $chunk[$j] }
+            $resp = $null
+            try {
+                $resp = Invoke-RestMethod -Uri 'https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/' -Method Post -Body $body -TimeoutSec 25
+            } catch {
+                # 代理不通就临时直连一次，和浏览线路保持同样的降级顺序。
+                try { Set-ZzzDirectNetwork; $resp = Invoke-RestMethod -Uri 'https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/' -Method Post -Body $body -TimeoutSec 20 }
+                finally { Set-ZzzPreferredNetwork }
+            }
+            if (-not $resp) { continue }
+            foreach ($d in @($resp.response.publishedfiledetails)) {
+                if (-not $d -or [int]$d.result -ne 1) { continue }
+                $id = [string]$d.publishedfileid
+                if (-not $id) { continue }
+                $preview = [string]$d.preview_url
+                if ($preview -and $preview -notmatch '^https?://') { $preview = 'https://images.steamusercontent.com/' + ($preview.TrimStart('/')) }
+                $cache[$id] = [pscustomobject]@{
+                    title = [string]$d.title; preview = $preview
+                    size = [int64]$d.file_size; updated = [int64]$d.time_updated
+                }
+                $changed = $true
+            }
+        }
+        if ($changed) {
+            try {
+                if (-not (Test-Path -LiteralPath $cacheDir)) { New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null }
+                $save = @{}
+                foreach ($k in $cache.Keys) {
+                    $save[$k] = [pscustomobject]@{ title = $cache[$k].title; preview = $cache[$k].preview; size = $cache[$k].size; updated = $cache[$k].updated }
+                }
+                [IO.File]::WriteAllText($cachePath, ($save | ConvertTo-Json -Depth 4 -Compress), (New-Object Text.UTF8Encoding($false)))
+            } catch {}
+        }
+    }
+    return $cache
 }
 
 function Get-WeTypeName([string]$kind, [string]$type) {
@@ -10645,7 +10767,32 @@ function Get-WallpaperLibrary {
             $seenWall[$key] = $true
             [void]$merged.Add($wp)
         }
+        # 磁盘上只认完整项目；清单里其余编号补成「待下载」卡片，避免壁纸库只剩几张。
+        # 这一步依赖网络和 Steam 清单，单独兜底：失败时至少保留本地能用的壁纸。
         $wallpapers = @($merged)
+        try {
+            $haveIds = @{}
+            foreach ($wp in @($merged)) { if ($wp.id) { $haveIds[([string]$wp.id).Trim().ToLowerInvariant()] = $true } }
+            $manifest = @(Get-SteamWorkshopManifest)
+            $missing = @($manifest | Where-Object { $_.Id -and -not $haveIds.ContainsKey(([string]$_.Id).Trim().ToLowerInvariant()) })
+            if ($missing.Count -gt 0) {
+                $details = Get-SteamWorkshopDetails @($missing | ForEach-Object { [string]$_.Id })
+                foreach ($m in $missing) {
+                    $wid = [string]$m.Id
+                    $d = $null
+                    if ($details.ContainsKey($wid)) { $d = $details[$wid] }
+                    $title = if ($d -and $d.title) { [string]$d.title } else { '创意工坊壁纸 ' + $wid }
+                    $prev = if ($d) { [string]$d.preview } else { '' }
+                    [void]$merged.Add([pscustomobject]@{
+                            title = $title; kind = 'missing'; gif = $false; type = 'scene'; file = ''; preview = $prev
+                            thumb = $prev; id = $wid; rating = 'unrated'; orientation = 'unknown'; width = 0; height = 0
+                            tags = @(); source = 'steam'; props = @(); installed = $false
+                            size = [int64]$m.Size; partial = ([string]$m.State -eq 'partial')
+                        })
+                }
+                $wallpapers = @($merged)
+            }
+        } catch { Write-Log ('读取创意工坊清单失败: ' + $_.Exception.Message) }
     } catch { Write-Log ('导出壁纸库失败: ' + $_.Exception.Message) }
     $script:WallpaperCache = @{ At = (Get-Date); Data = @($wallpapers) }
     return @($wallpapers)
@@ -11139,6 +11286,15 @@ function Start-UiBridge {
                         if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $selected = [string]$dlg.SelectedPath }
                     }
                     Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ path = [string]$selected }) })
+                }
+                'weLaunch' {
+                    $s = Get-SteamClientInfo
+                    if (-not $s.weExe) { throw '没有找到 Wallpaper Engine，可先在 Steam 里安装或校验文件' }
+                    try {
+                        if (-not $s.running) { Start-Process -FilePath $s.weExe | Out-Null }
+                        else { Start-Process 'steam://run/431960' | Out-Null }
+                    } catch {}
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ exe = [string]$s.weExe; running = [bool]$s.running }) })
                 }
                 'weSettings' {
                     $s = Get-SteamClientInfo

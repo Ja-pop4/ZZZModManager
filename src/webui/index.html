@@ -434,6 +434,10 @@ body.glass-on .titlebar{background:linear-gradient(180deg,rgba(var(--g-rgb),calc
 .wp .k{font-size:8px;padding:1px 4px;border-radius:4px}
 #wpList{overflow:auto;padding:0 14px 14px;grid-template-columns:repeat(3,minmax(0,1fr));grid-auto-rows:124px;gap:8px}
 #wpList .wp .pv{height:78px}
+#wpList .wp.miss{border-style:dashed;border-color:rgba(255,171,64,.35)}
+.libnotice{display:flex;align-items:center;gap:10px;margin:0 14px 8px;padding:8px 10px;border-radius:10px;background:rgba(255,171,64,.1);border:1px solid rgba(255,171,64,.3);font-size:11.5px;line-height:1.5;color:#e8d6b4}
+.libnotice span{flex:1;min-width:0}
+#wpList .wp.miss:hover{border-color:rgba(255,171,64,.7)}
 
 /* 创意工坊 */
 .shopPane{flex:1;min-height:0;overflow:auto;padding:10px 14px 14px;display:flex;flex-direction:column;gap:9px}
@@ -782,6 +786,10 @@ body.glass-on .wp{border:1px solid rgba(255,255,255,.10)}
           <button class="layoutbtn" id="wpLayout">卡片</button>
           <span class="libcount" id="libCount"></span>
         </div>
+      </div>
+      <div class="libnotice" id="libNotice" style="display:none">
+        <span id="libNoticeText"></span>
+        <button class="sbtn" id="btnWeRecover">启动 Wallpaper Engine 补下</button>
       </div>
       <div class="dbody" id="wpList"></div>
     </div>
@@ -1783,6 +1791,12 @@ function bindFdrop(btnId,popId){
 bindFdrop('#btnRating','#popRating'); bindFdrop('#btnWpType','#popWpType'); bindFdrop('#btnOrient','#popOrient');
 document.addEventListener('click',()=>{ ['#popRating','#popWpType','#popOrient'].forEach(id=>{ const p=$(id); if(p) p.classList.remove('open'); }); });
 $('#libSearch').addEventListener('input',e=>{ state.lib.q=e.target.value; renderWallpapers(); });
+if($('#btnWeRecover')) $('#btnWeRecover').addEventListener('click', async ()=>{
+  try{
+    const r = await api('weLaunch');
+    toast(r && r.exe ? ('已启动 Wallpaper Engine，Steam 会开始补下缺失的壁纸') : '已请求启动 Wallpaper Engine');
+  }catch(err){ toast('启动失败：'+err.message, true); }
+});
 [['frEvery','everyone'],['frPg','pg13'],['frMature','mature'],['frUnrated','unrated']].forEach(([id,k])=>{
   const el=$('#'+id); if(el) el.addEventListener('change',()=>{ el.checked?state.lib.ratings.add(k):state.lib.ratings.delete(k); renderWallpapers(); });
 });
@@ -2027,6 +2041,7 @@ function dedupeWallpapers(list){
 }
 function wpTypeOf(w){
   if(!w) return 'scene';
+  if(w.kind==='missing') return 'missing';
   if(w.kind==='gif' || w.gif) return 'gif';
   if(w.kind==='video') return 'video';
   if(w.kind==='image'){
@@ -2047,7 +2062,7 @@ function ratingKey(r){
   return 'unrated';
 }
 function ratingLabel(r){ const k=ratingKey(r); return k==='everyone'?'全年龄':k==='pg13'?'PG13':k==='mature'?'成人':'未分级'; }
-function typeLabel(k){ return {video:'视频',image:'图片',web:'网页',scene:'场景',gif:'GIF'}[k]||'场景'; }
+function typeLabel(k){ return {video:'视频',image:'图片',web:'网页',scene:'场景',gif:'GIF',missing:'待下载'}[k]||'场景'; }
 
 function useWallpaper(w){
   const kind = w.kind==='video' ? 'video' : 'image';
@@ -2081,7 +2096,11 @@ function renderWallpapers(){
   const items = all.filter(w=>{
     if(q && ((w.title||'').toLowerCase().indexOf(q)<0 && (w.author||'').toLowerCase().indexOf(q)<0)) return false;
     if(!f.ratings.has(ratingKey(w.rating))) return false;
-    if(!f.types.has(wpTypeOf(w))) return false;
+    if(!f.types.has(wpTypeOf(w))){
+      // 「待下载」不算独立类型，跟随场景筛选一起显示，避免默认筛选把它们藏起来。
+      const t0 = wpTypeOf(w);
+      if(!(t0==='missing' && f.types.has('scene'))) return false;
+    }
     if(f.orient!=='all'){
       const o = w.orientation || '';
       if(o==='portrait' && f.orient!=='portrait') return false;
@@ -2097,20 +2116,31 @@ function renderWallpapers(){
     box._items=[]; renderProps(); return;
   }
   const view = items.slice(0, f.limit||48);
-  if($('#libCount')) $('#libCount').textContent = `共 ${items.length} 张`;
+  const missCount = items.filter(w=>w.kind==='missing').length;
+  const notice = document.getElementById('libNotice');
+  if(notice){
+    if(missCount>0){
+      notice.style.display='';
+      if(document.getElementById('libNoticeText')) document.getElementById('libNoticeText').textContent =
+        `Steam 订阅记录里还有 ${missCount} 张壁纸，但本地文件已不在磁盘（管理器没有删除过创意工坊）。启动 Wallpaper Engine 后 Steam 会自动补下，也可以点卡片单独直连下载。`;
+    } else notice.style.display='none';
+  }
+  if($('#libCount')) $('#libCount').textContent = missCount ? `共 ${items.length} 张 · ${missCount} 张待下载` : `共 ${items.length} 张`;
   box.innerHTML = view.map((w,i)=>{
     const active = (state.bg.path===w.file || state.bg.path===w.preview || (state.bg.title && state.bg.title===w.title));
+    const miss = w.kind==='missing';
     const t=wpTypeOf(w), o=w.orientation;
-    return `<div class="wp ${active?'sel':''}" data-wp="${i}" title="${esc(w.title||'')}">
+    return `<div class="wp ${active?'sel':''}${miss?' miss':''}" data-wp="${i}" title="${esc(w.title||'')}">
       <div class="pv">
         ${(w.thumb||w.preview)?`<img loading="lazy" src="${fileUrl(w.thumb||w.preview)}" onerror="this.style.display='none'">`:`<div class="ph">▣</div>`}
-        <span class="k">${typeLabel(t)}${o==='portrait'?' · 竖':' · 横'}</span>
-        <span class="rate ${ratingKey(w.rating)}">${ratingLabel(w.rating)}</span>
+        <span class="k">${miss?'待下载':typeLabel(t)}${miss?'':(o==='portrait'?' · 竖':' · 横')}</span>
+        ${miss?'':`<span class="rate ${ratingKey(w.rating)}">${ratingLabel(w.rating)}</span>`}
         ${w.kind==='video'?'<span class="playglyph">▶</span>':''}
+        ${miss?'<span class="playglyph" style="font-size:14px">↓</span>':''}
         <span class="selmark">✓</span>
       </div>
       <div class="t">${esc(w.title||'未命名壁纸')}</div>
-      <div class="s">${w.width&&w.height?`${w.width}x${w.height}`:(w.source==='custom'?'本地导入':'')}${w.source==='workshop'?' · 创意工坊':''}</div>
+      <div class="s">${miss?(w.size?`${Math.round(w.size/1048576)} MB · 点此下载`:'点此下载'):(w.width&&w.height?`${w.width}x${w.height}`:(w.source==='custom'?'本地导入':''))}${(!miss&&w.source==='workshop')?' · 创意工坊':''}</div>
     </div>`;
   }).join('');
   box._items = view;
@@ -2138,10 +2168,21 @@ function renderProps(){
   ex.innerHTML = lines.map(x=>`<div class="prow" style="display:flex">${x}</div>`).join('') +
     (props.length ? `<div class="propSub">壁纸属性</div>` + props.map(p=>`<div class="prow">${esc(String(p.label||p.name||''))}<b>${esc(String(p.value==null?'':p.value))}</b></div>`).join('') : '');
 }
-$('#wpList').addEventListener('click', e=>{
+$('#wpList').addEventListener('click', async e=>{
   const el = e.target.closest('[data-wp]'); if(!el) return;
   const items = $('#wpList')._items||[]; const w = items[+el.dataset.wp];
-  if(w) useWallpaper(w);
+  if(!w) return;
+  if(w.kind==='missing'){
+    // 创意工坊清单里有、但磁盘上没下载完的壁纸：点一下直接用 Steam 直连补下来。
+    openModal('这张壁纸还没下载', `<div style="font-size:12px;line-height:1.7;color:#cfc9ba">「${esc(w.title||'')}」在 Steam 创意工坊的订阅清单里，但本地文件不完整（编号 ${esc(String(w.id||''))}）。<br><br>可以用 Steam 直连把它补下来：会弹出一个控制台窗口，首次使用需按提示扫码登录 Steam，下载完成后回到这里点「刷新壁纸」。</div>`, '用 Steam 直连下载', async ()=>{
+      try{
+        await api('workshopDownload',{id:String(w.id||''),title:String(w.title||'')});
+        toast('已启动直连下载：'+(w.title||w.id));
+      }catch(err){ toast('直连下载失败：'+err.message,true); }
+    });
+    return;
+  }
+  useWallpaper(w);
 });
 $('#wpList').addEventListener('scroll', e=>{
   const box=e.currentTarget; if(!box._all || !box._all.length) return;
