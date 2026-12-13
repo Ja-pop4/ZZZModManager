@@ -1,4 +1,4 @@
-// 绝区零 MOD 管理器 —— 安装程序（极简界面：视频背景 + 一个按钮）
+﻿// 绝区零 MOD 管理器 —— 安装程序（极简界面：视频背景 + 一个按钮）
 // 编译：csc /target:winexe /win32icon:zzz_mod_manager.ico
 //        /resource:payload.zip,payload.zip /resource:setup-bg.mp4,setup-bg.mp4
 //        /resource:app.ico,app.ico installer.cs
@@ -226,7 +226,7 @@ static class Installer
                 string exe = Path.Combine(dir, "绝区零MOD管理器.exe");
                 string uninstall = Path.Combine(dir, "卸载绝区零MOD管理器.exe");
                 key.SetValue("DisplayName", "绝区零mod管理器");
-                key.SetValue("DisplayVersion", "1.3");
+                key.SetValue("DisplayVersion", "1.4");
                 key.SetValue("DisplayIcon", exe);
                 key.SetValue("InstallLocation", dir);
                 key.SetValue("UninstallString", "\"" + uninstall + "\"");
@@ -1093,5 +1093,4 @@ class SetupWindow : Window
         });
     }
 }
-
 

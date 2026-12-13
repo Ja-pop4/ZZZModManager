@@ -367,6 +367,19 @@ body.glass-on .titlebar{background:linear-gradient(180deg,rgba(var(--g-rgb),calc
 .modLoadDock .ldBar{flex:0 0 44px;width:44px;height:3px;border-radius:3px;background:rgba(255,255,255,.1);overflow:hidden}
 .modLoadDock .ldBar i{display:block;width:45%;height:100%;background:var(--yellow);border-radius:3px;animation:ldbar 1s ease-in-out infinite}
 @keyframes ldbar{0%{transform:translateX(-110%)}100%{transform:translateX(260%)}}
+/* 下载/安装作业：右下角常驻进度卡（1.4.0） */
+.jobDock{position:fixed;right:18px;bottom:64px;z-index:75;width:min(340px,72vw);padding:12px 14px;border:1px solid rgba(245,230,0,.34);border-radius:14px;background:rgba(15,14,11,.97);box-shadow:0 14px 44px rgba(0,0,0,.6);backdrop-filter:blur(12px);opacity:0;pointer-events:none;transform:translateY(14px);transition:opacity .18s ease,transform .18s ease}
+.jobDock.show{opacity:1;pointer-events:auto;transform:translateY(0)}
+.jobDock .jdTop{display:flex;align-items:center;gap:8px}
+.jobDock .jdTop b{flex:1;min-width:0;font-size:12.5px;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.jobDock .jdTop em{font-style:normal;font-size:11px;color:var(--yellow)}
+.jobDock .jdTrack{position:relative;height:4px;margin:9px 0 7px;border-radius:4px;background:rgba(255,255,255,.1);overflow:hidden}
+.jobDock .jdTrack i{position:absolute;left:0;top:0;bottom:0;width:0;background:linear-gradient(90deg,#f5e600,#c8ff57);border-radius:4px;transition:width .25s ease}
+.jobDock .jdTrack.indet i{width:36%;animation:ldbar 1.1s ease-in-out infinite}
+.jobDock .jdBottom{display:flex;align-items:center;gap:8px}
+.jobDock .jdBottom small{flex:1;min-width:0;font-size:10.5px;color:#b9b3a3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.jobDock .jdCancel{flex:0 0 auto;height:24px;padding:0 10px;border-radius:7px;border:1px solid rgba(255,255,255,.16);background:transparent;color:#d8d2c4;font:600 11px/1 var(--font);cursor:pointer}
+.jobDock .jdCancel:hover{border-color:rgba(255,107,94,.55);color:#ff9a90}
 .gcard{border:1px solid rgba(255,255,255,calc(.10 * var(--ui-a)));border-radius:14px;padding:9px;background:linear-gradient(160deg,rgba(30,29,24,calc(.42 * var(--ui-a))),rgba(13,12,10,calc(.30 * var(--ui-a))));backdrop-filter:blur(calc(5px * var(--ui-a))) saturate(1.1);box-shadow:inset 0 1px 0 rgba(255,255,255,calc(.06 * var(--ui-a))),0 12px 28px rgba(0,0,0,calc(.24 * var(--ui-a)));transition:.2s;cursor:pointer}
 .gcard:hover{border-color:rgba(245,230,0,.35);transform:translateY(-2px)}
 .gcard img{width:100%;height:156px;object-fit:cover;border-radius:10px;background:#222}
@@ -602,7 +615,7 @@ body.glass-on .app:before{background:linear-gradient(180deg,rgba(var(--g-rgb),ca
     </div>
   </div>
   <div class="top">
-    <div class="brand"><button class="mark" id="btnOneDragon" title="绝区零一条龙 · 仅提供安装包 / 自动识别 / 一键打开"><img src="onedragon-icon.png" alt="绝区零一条龙"><span class="markArrow">▾</span></button><b>ZZZ</b><span>MOD MANAGER · V1.3</span></div>
+    <div class="brand"><button class="mark" id="btnOneDragon" title="绝区零一条龙 · 仅提供安装包 / 自动识别 / 一键打开"><img src="onedragon-icon.png" alt="绝区零一条龙"><span class="markArrow">▾</span></button><b>ZZZ</b><span>MOD MANAGER · V1.4</span></div>
     <div class="search">
       <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" stroke-width="2"/><path d="M20 20l-3.5-3.5" stroke-width="2"/></svg>
       <input id="q" placeholder="搜索 MOD 名称 / 作者 / 文件夹…">
@@ -718,6 +731,10 @@ body.glass-on .app:before{background:linear-gradient(180deg,rgba(var(--g-rgb),ca
           <div class="grow"></div>
           <select id="homeSort" style="width:118px;background:#14130f;color:#efece0;border:1px solid rgba(255,255,255,.12);border-radius:21px;height:38px;padding:0 14px"><option value="default">默认</option><option value="hot">最热</option><option value="new">最新</option><option value="like">最多喜爱</option><option value="dl">最多下载</option></select>
           <button class="btn ghost" id="btnZh" style="height:38px;padding:0 13px;border-radius:21px" title="把 GameBanana 的 MOD 标题和介绍翻译成中文">汉化补丁</button>
+        </div>
+        <div id="gbSiteNotice" style="display:none;align-items:center;gap:10px;margin-bottom:10px;padding:9px 12px;border:1px solid rgba(245,230,0,.35);border-radius:10px;background:rgba(245,230,0,.08);color:#efece0;font-size:12px;line-height:1.5">
+          <span id="gbSiteNoticeText" style="flex:1">GameBanana 站点可能已失效，请重新复制绝区零 MOD 区链接输入。</span>
+          <button class="btn" id="gbSiteNoticeBtn" style="height:30px;font-size:11px;white-space:nowrap">重新输入地址</button>
         </div>
         <div id="homeList" class="gbgrid"></div>
         <div id="homeMore" style="height:1px"></div>
@@ -976,6 +993,7 @@ body.glass-on .app:before{background:linear-gradient(180deg,rgba(var(--g-rgb),ca
 <div class="modLoadDock" id="modLoadDock" aria-live="polite" aria-busy="true"><span class="ldSpinner"></span><span class="ldCopy"><b>加载中</b><small id="modLoadText">MOD 正在读取…</small></span><span class="ldBar"><i></i></span></div>
 <div class="modal" id="modal"><div class="mbox"><div class="mt" id="mTitle"></div><div class="mc" id="mBody"></div><div class="mf"><button class="btn" id="mCancel">取消</button><button class="btn primary" id="mOk">确定</button></div></div></div>
 <div class="toast" id="toast"></div>
+<div class="jobDock" id="jobDock" aria-live="polite"><div class="jdTop"><b id="jobTitle">正在下载安装 MOD</b><em id="jobPct"></em></div><div class="jdTrack" id="jobBar"><i id="jobFill"></i></div><div class="jdBottom"><small id="jobStage">准备中…</small><button class="jdCancel" id="jobCancel">取消</button></div></div>
 
 <script>
 const ROW_H = 84;
@@ -1097,10 +1115,23 @@ let lastLaunchAnim = '';
   setTimeout(close, 15000);
 })();
 
-function api(cmd, args){
+/* ---------------- 后端调用（1.4.0）：按命令设超时 + 事件订阅 ---------------- */
+const API_TIMEOUT = { gbDetail: 30000, gbFeed: 45000, gbCategories: 25000, gbList: 60000, wallpapers: 60000, envCheck: 60000, diagExport: 90000, settingsInfo: 20000, gbTranslate: 20000, gbSiteCheck: 90000 };
+const apiSubs = new Map();
+function apiOn(name, fn){
+  if(!apiSubs.has(name)) apiSubs.set(name, new Set());
+  apiSubs.get(name).add(fn);
+  return ()=>{ const s=apiSubs.get(name); if(s) s.delete(fn); };
+}
+function apiEmit(name, data){
+  const s = apiSubs.get(name); if(!s) return;
+  for(const fn of Array.from(s)){ try{ fn(data); }catch(e){ console.error(e); } }
+}
+function api(cmd, args, opt){
+  const timeoutMs = (opt && opt.timeoutMs) || API_TIMEOUT[cmd] || 20000;
   return new Promise((res,rej)=>{
     const id = ++seq;
-    const timer = setTimeout(()=>{ pending.delete(id); setLive(false,'后端没有响应'); rej(new Error('后端没有响应')); }, 45000);
+    const timer = setTimeout(()=>{ pending.delete(id); setLive(false,'后端没有响应'); rej(new Error('后端没有响应')); }, timeoutMs);
     pending.set(id, { res:d=>{clearTimeout(timer); res(d);}, rej:e=>{clearTimeout(timer); setLive(false,e.message); rej(e);} });
     post(Object.assign({cmd}, args||{}, {id}));
   });
@@ -1109,9 +1140,96 @@ function api(cmd, args){
 window.__zzzApi = function(o){
   if(!o) return;
   if(o.ready){ requestList(); return; }
+  if(o.event){
+    apiEmit(o.event, o);
+    if(o.event==='job' && o.jobId) apiEmit('job:'+o.jobId, o);
+    if(o.event==='translate' && o.jobId) apiEmit('tr:'+o.jobId, o);
+    return;
+  }
   const p = pending.get(o.id); if(!p) return; pending.delete(o.id);
   if(o.ok){ setLive(true); p.res(o.data); } else { p.rej(new Error(o.error||'后端错误')); }
 };
+
+/* 汉化：后端常驻 worker 逐条推送，这里聚合成一次性结果，调用方不用改。 */
+function apiTranslate(texts){
+  const list = (texts||[]).map(String);
+  if(!list.length) return Promise.resolve({texts:[]});
+  const badTr = s=>/(?:MYMEMORY WARNING|INVALID SOURCE LANGUAGE|QUERY LENGTH LIMIT|PLEASE SELECT TWO DISTINCT)/i.test(String(s||''));
+  return new Promise((res,rej)=>{
+    const arr = list.slice();
+    let off=null, timer=null, settled=false;
+    const finish=(partial)=>{
+      if(settled) return; settled=true;
+      if(off) off(); clearTimeout(timer);
+      res({texts:arr, partial:!!partial});
+    };
+    api('gbTranslate', {texts:list}).then(r=>{
+      if(!r || !r.jobId){ if(r && r.texts && r.texts.length){ settled=true; res({texts:r.texts}); } else finish(true); return; }
+      off = apiOn('tr:'+r.jobId, ev=>{
+        if(typeof ev.index==='number' && ev.ok && ev.translated && !badTr(ev.translated)){ arr[ev.index] = String(ev.translated); }
+        if(ev.done) finish(false);
+      });
+      timer = setTimeout(()=>finish(true), 24000);
+    }).catch(e=>{ if(!settled){ settled=true; rej(e); } });
+  });
+}
+
+/* 作业（下载/安装）：后端在独立进程跑，主界面不阻塞，进度靠事件推回来。 */
+let jobDockTimer = 0;
+function jobDockShow(info){
+  const d=$('#jobDock'); if(!d) return;
+  d.classList.add('show');
+  d.dataset.jobId = info.jobId || '';
+  const b=$('#jobCancel'); if(b){ b.disabled=false; b.textContent='取消'; }
+  $('#jobTitle').textContent = info.title || '正在下载安装 MOD';
+  jobDockUpdate(info);
+}
+function jobDockUpdate(p){
+  const d=$('#jobDock'); if(!d) return;
+  const pct = Number(p.pct);
+  const bar=$('#jobBar'), fill=$('#jobFill');
+  const indet = !(pct>=0 && pct<=100);
+  if(bar) bar.classList.toggle('indet', indet);
+  if(fill) fill.style.width = indet ? '36%' : Math.max(0, Math.min(100,pct))+'%';
+  let line = p.stage || '进行中';
+  if(p.bytes>0){ line += ' · ' + fmtSize(p.bytes); if(p.speed>0) line += ' · ' + fmtSize(p.speed)+'/s'; }
+  const st=$('#jobStage'); if(st) st.textContent = line;
+  const pc=$('#jobPct'); if(pc) pc.textContent = indet ? '' : pct+'%';
+}
+function jobDockHide(delay){
+  clearTimeout(jobDockTimer);
+  jobDockTimer = setTimeout(()=>{ const d=$('#jobDock'); if(d) d.classList.remove('show'); }, delay==null?1600:delay);
+}
+function startJob(cmd, args, opt){
+  const o = opt || {};
+  return new Promise((res,rej)=>{
+    let off=null, timer=null, settled=false;
+    const cleanup=()=>{ if(off) off(); clearTimeout(timer); };
+    const fail=(e)=>{ if(settled) return; settled=true; cleanup(); jobDockHide(400); rej(e); };
+    api(cmd, args).then(r=>{
+      const jobId = r && r.jobId;
+      if(!jobId){ settled=true; cleanup(); res(r); return; }
+      jobDockShow({jobId, title:o.title||'正在下载安装 MOD', pct:0, stage:'准备中…'});
+      if(o.onAccepted){ try{ o.onAccepted(jobId); }catch(e){} }
+      off = apiOn('job:'+jobId, ev=>{
+        if(settled) return;
+        if(ev.phase==='accepted') return;
+        if(ev.phase==='progress'){ jobDockUpdate(ev); if(o.onProgress){ try{ o.onProgress(ev); }catch(e){} } return; }
+        if(ev.phase==='done'){ settled=true; cleanup(); jobDockUpdate({pct:100,stage:'完成'}); jobDockHide(1200); res(ev.data!=null?ev.data:{ok:true}); return; }
+        if(ev.phase==='error'){ fail(new Error((ev.stage?ev.stage+'：':'')+(ev.message||'失败'))); }
+      });
+      timer = setTimeout(()=>fail(new Error('等待后端超时，请稍后重试')), 95000);
+    }).catch(e=>{ settled=true; cleanup(); rej(e); });
+  });
+}
+function cancelCurrentJob(){
+  const d=$('#jobDock'); const id=d && d.dataset.jobId; if(!id) return;
+  const b=$('#jobCancel'); if(b){ b.disabled=true; b.textContent='正在取消…'; }
+  api('jobCancel', {jobId:id}).catch(()=>{ if(b){ b.disabled=false; b.textContent='取消'; } });
+}
+function installModJob(id, name){
+  return startJob('gbInstall', {modId:id}, {title:'安装 MOD · '+(name||('#'+id))});
+}
 
 function setLive(ok, txt){
   $('#liveDot').className = ok?'ok':'';
@@ -2675,7 +2793,7 @@ $('#mCancel').addEventListener('click', closeModal);
 $('#mOk').addEventListener('click', async ()=>{
   if(!modalOk) return closeModal();
   const fn = modalOk; modalOk = null;
-  try { await fn(); } catch(e){ toast(e.message, true); }
+  try { await fn(); } catch(e){ modalOk = fn; toast(e.message, true); }
 });
 $('#modal').addEventListener('click', e=>{ if(e.target.id==='modal') closeModal(); });
 
@@ -2870,7 +2988,8 @@ $('#btnXxmi').addEventListener('click', async ()=>{
 
 /* ---------------- 首页：GameBanana 浏览 ---------------- */
 let homePage=1, homeCat=0, homeR18='sfw', homeCatsLoaded=false, currentView='browse';
-let homeLoading=false, homeDone=false, homeToken=0, homeItems=[], homeRoute='';
+let homeLoading=false, homeDone=false, homeToken=0, homeItems=[], homeRoute='', homeGameId=19567, homeFailed=false;
+let siteCheckTimer=0;
 function homeRouteLabel(){ return ({proxy:'代理线路',direct:'宽带直连','official-api':'官方备用线路','official-cdn':'官方文件 CDN',cache:'本地缓存',failed:'连接失败'})[homeRoute] || '自动线路'; }
 let homePrefetch=null, homePrefetchTimer=0;
 let homeChar='', homeCharCn='', homeCharsLoaded=false, homeChars=[];
@@ -2992,7 +3111,7 @@ async function translateHomeItems(items){
   const quiet = homeLoading;
   if(!quiet) $('#homeState').textContent='正在汉化 MOD 标题…';
   try{
-    const r = await api('gbTranslate', {texts:pending.map(x=>x.name)});
+    const r = await apiTranslate(pending.map(x=>x.name));
     if(!zhOn) return;
     const arr=(r && r.texts) || [];
     pending.forEach((x,i)=>{ x.nameZh = (arr[i] && String(arr[i]).trim()) ? String(arr[i]) : x.name; });
@@ -3020,8 +3139,41 @@ $('#cdGrid')?.addEventListener('click', e=>{
 });
 
 function homeFeedKey(page){
-  return [page, homeCat, homeR18, ($('#homeSort')||{}).value||'default', ($('#q')?.value||'').trim()].join('|');
+  return [homeGameId, page, homeCat, homeR18, ($('#homeSort')||{}).value||'default', ($('#q')?.value||'').trim()].join('|');
 }
+function showSiteNotice(msg){
+  const el=$('#gbSiteNotice'); if(!el) return;
+  const txt=$('#gbSiteNoticeText'); if(txt) txt.textContent=String(msg||'GameBanana 站点可能已失效，请重新复制绝区零 MOD 区链接输入。');
+  el.style.display='flex';
+}
+function hideSiteNotice(){ const el=$('#gbSiteNotice'); if(el) el.style.display='none'; }
+async function checkGbSite(force){
+  try{
+    const r=await api('gbSiteCheck',{force:!!force});
+    if(!r || r.skipped) return;
+    if(r.ok){
+      if(Number(r.gameId)>0) homeGameId=Number(r.gameId);
+      if(r.changed || homeFailed) await loadHome(true);
+      else hideSiteNotice();
+    } else {
+      showSiteNotice(r.error || 'GameBanana 站点可能已失效，请重新复制绝区零 MOD 区链接输入。');
+    }
+  }catch(e){
+    showSiteNotice('站点检测失败：'+e.message+'。请重新复制绝区零 MOD 区链接输入。');
+  }
+}
+function openSiteSettings(){
+  const b=$('#btnSettings'); if(!b) return;
+  b.click();
+  let tries=0;
+  const timer=setInterval(()=>{
+    const el=$('#ssite'), modal=$('#modal'); tries++;
+    const ready = el && modal && getComputedStyle(modal).display!=='none';
+    if(ready){ clearInterval(timer); el.focus(); try{el.select();}catch(e){} }
+    else if(tries>=45){ clearInterval(timer); }
+  },80);
+}
+$('#gbSiteNoticeBtn')?.addEventListener('click', openSiteSettings);
 function prefetchHomeThumbs(items){
   // 预取下一页缩略图，滚到底时图片已经在浏览器缓存里，不再白块等待。
   for(const it of (items||[])){
@@ -3040,7 +3192,8 @@ function prefetchHomeNext(){
     try{
       const r=await api('gbFeed',{page, catId:homeCat, r18:homeR18, sort:($('#homeSort')||{}).value||'default', search:($('#q')?.value||'').trim()});
       if(token!==homeToken || homeDone) return;
-      const items=(r.items||[]).filter(x=>Number(x.gameId||19567)===19567);
+      const gid=Number(r.gameId||0); if(gid>0) homeGameId=gid;
+      const items=(r.items||[]).filter(x=>Number(x.gameId||homeGameId)===homeGameId);
       if(!items.length) return;
       if(page < homePage) return;
       homePrefetch={page, key, items};
@@ -3058,17 +3211,27 @@ async function loadHome(reset){
   try{
     const key=homeFeedKey(homePage);
     let items=[];
+    let fromCache=false;
     if(!reset && homePrefetch && homePrefetch.page===homePage && homePrefetch.key===key){
       items=homePrefetch.items; homePrefetch=null;
     }else{
       const r = await api('gbFeed', {page:homePage, catId:homeCat, r18:homeR18, sort:($('#homeSort')||{}).value||'default', search:($('#q')?.value||'').trim()});
       homeRoute = r.route || homeRoute;
+      fromCache = (r.route === 'cache');
       $('#fCount').textContent = 'GameBanana · ' + homeRouteLabel();
       if(token!==homeToken) return;
-      // 双保险：只接受 GameBanana 绝区零专区（GameID 19567）的条目。
-      items=(r.items||[]).filter(x=>Number(x.gameId||19567)===19567);
+      const gid=Number(r.gameId||0); if(gid>0) homeGameId=gid;
+      const src=$('#homeSource'); if(src) src.textContent='GameBanana · 绝区零专区 #'+homeGameId;
+      // 双保险：只接受当前绝区零专区的条目。
+      items=(r.items||[]).filter(x=>Number(x.gameId||homeGameId)===homeGameId);
     }
     if(token!==homeToken) return;
+    homeFailed=fromCache;
+    if(fromCache){
+      showSiteNotice('GameBanana 现在连不上，页面显示的是本地缓存。请重新复制绝区零 MOD 区链接输入。');
+    } else {
+      hideSiteNotice();
+    }
     const seen=new Set(homeItems.map(x=>String(x.id)));
     items=items.filter(x=>x && !seen.has(String(x.id)));
     if(!items.length){
@@ -3082,7 +3245,13 @@ async function loadHome(reset){
     $('#homeState').textContent = `${homePrefix()}已显示 ${homeItems.length} 个 MOD · ${homeRouteLabel()}`;
     if(zhOn) translateHomeItems(items);
     prefetchHomeNext();
-  }catch(e){ if(token===homeToken) $('#homeState').textContent='加载失败：'+e.message; }
+  }catch(e){
+    if(token===homeToken){
+      homeFailed=true;
+      $('#homeState').textContent='加载失败：'+e.message;
+      showSiteNotice('MOD 区加载失败，GameBanana 站点可能已失效。请重新复制绝区零 MOD 区链接输入。');
+    }
+  }
   finally { modLoadingEnd(); if(token===homeToken){ homeLoading=false; scheduleHomeFill(); if(!homeDone) prefetchHomeNext(); } }
 }
 $('#btnZh')?.addEventListener('click', ()=>{
@@ -3111,38 +3280,84 @@ browseMainEl?.addEventListener('scroll', ()=>{
 }, {passive:true});
 $('#homeSort')?.addEventListener('change',()=>{ homePage=1; loadHome(true); });
 
-async function openGbDetail(id){
-  toast('正在读取 MOD 介绍…');
-  let d;
-  try{ d = await api('gbDetail', {modId:id}); }catch(e){ toast('读取失败：'+e.message, true); return; }
-  if(zhOn){
-    try{
-      toast('正在汉化 MOD 介绍…');
-      const tr = await api('gbTranslate', {texts:[d.name||'', d.category||'', d.desc||'']});
-      const a = (tr && tr.texts) || [];
-      if(a[0]) d.name = String(a[0]);
-      if(a[1]) d.category = String(a[1]);
-      if(a[2]) d.desc = String(a[2]);
-    }catch(e){ toast('汉化失败，显示原文', true); }
-  }
-  $('.mbox').style.width='780px';
+function gbDetailHtml(d){
   const img = d.thumb? `<img src="${esc(d.thumb)}" onerror="this.style.display='none'">` : '';
   const shots = (d.images||[]).filter(u=>u && u!==d.thumb).slice(0,4);
   const gallery = shots.length ? `<div class="dgallery">${shots.map(u=>`<img src="${esc(u)}" onerror="this.style.display='none'">`).join('')}</div>` : '';
   const files = (d.files||[]).slice(0,4).map(f=>`${esc(f.name)} (${f.mb} MB)`).join(' · ');
-  openModal(d.name, `<div class="gdetail">
+  return `<div class="gdetail">
       ${img}${gallery}
-      <div class="dmeta">${esc(d.author)} · ${esc(d.category||'未分类')} · ♥${d.likes} · ↓${d.downloads}${d.r18?' · <b style="color:#ff9d9d">18+</b>':''}</div>
+      <div class="dmeta">${esc(d.author)} · <span id="gdCat">${esc(d.category||'未分类')}</span> · ♥${d.likes} · ↓${d.downloads}${d.r18?' · <b style="color:#ff9d9d">18+</b>':''}</div>
       <div class="dmeta" style="word-break:break-all">${esc(d.url)}</div>
       ${files?`<div class="dmeta">文件：${files}</div>`:''}
-      <div class="ddesc">${esc(d.desc||'（作者没有写介绍）')}</div>
+      <div class="ddesc" id="gdDesc">${esc(d.desc||'（作者没有写介绍）')}</div>
       <div style="margin-top:10px"><button class="btn" id="gdOpen">在 GameBanana 打开</button></div>
-    </div>`, '安装', async ()=>{
-      closeModal(); toast('正在下载安装…');
-      await api('gbInstall', {modId:id});
-      toast('安装完成'); await loadList(true);
+    </div>`;
+}
+async function patchGbDetailTranslate(d, rawTitle){
+  try{
+    const tr = await apiTranslate([d.name||'', d.category||'', d.desc||'']);
+    if(!$('#modal').classList.contains('open')) return;
+    if($('#mTitle').textContent !== rawTitle) return; // 已经换了别的 MOD，不要串台
+    const a=(tr && tr.texts)||[];
+    if(a[0]) $('#mTitle').textContent = String(a[0]);
+    if(a[1]){ const c=$('#gdCat'); if(c) c.textContent = String(a[1]); }
+    if(a[2]){ const dd=$('#gdDesc'); if(dd) dd.textContent = String(a[2]); }
+  }catch(e){}
+}
+async function openGbDetail(id){
+  toast('正在读取 MOD 介绍…');
+  let d;
+  try{ d = await api('gbDetail', {modId:id}); }catch(e){ toast('读取失败：'+e.message, true); return; }
+  $('.mbox').style.width='780px';
+  const rawTitle = d.name;
+  openModal(d.name, gbDetailHtml(d), '安装', async ()=>{
+    closeModal();
+    try{ await installModJob(id, rawTitle); toast('安装完成：已加入「已安装」'); await loadList(true); }
+    catch(err){ toast('安装失败：'+err.message, true); }
   });
   $('#gdOpen').onclick=()=>post({cmd:'openUrl', url:d.url});
+  // 详情先出原文，汉化在后台补——翻译卡住也不再让「详情点不了」。
+  if(zhOn) patchGbDetailTranslate(d, rawTitle);
+}
+
+/* ---------------- 环境自检 / 诊断包（1.4.0） ---------------- */
+function envBadge(s){
+  if(s==='fail') return '<b style="color:#ff8f80">✗</b>';
+  if(s==='warn') return '<b style="color:#f5e600">!</b>';
+  return '<b style="color:#78c9a2">✓</b>';
+}
+async function showEnvCheck(){
+  openModal('环境自检', '<div style="font-size:12px;color:#a39d8c">正在检查，请稍候…</div>', false);
+  let r;
+  try{ r = await api('envCheck'); }catch(e){ $('#mBody').innerHTML='<div style="color:#ff9a90">检查失败：'+esc(e.message)+'</div>'; return; }
+  const items = r.items || [];
+  const rows = items.map(it=>`<div style="display:flex;gap:8px;padding:7px 0;border-bottom:1px solid rgba(255,255,255,.06)">
+      <span style="flex:0 0 14px;text-align:center;line-height:16px">${envBadge(it.status)}</span>
+      <span style="flex:1;min-width:0"><b style="font-size:12px">${esc(it.label)}</b>
+        <div style="font-size:10.5px;color:#a39d8c;margin-top:2px;word-break:break-all">${esc(it.detail||'')}${it.hint?' · '+esc(it.hint):''}</div></span>
+    </div>`).join('');
+  const verdict = (r.fail>0)
+    ? '<b style="color:#ff8f80">发现 '+r.fail+' 个阻塞问题</b>'
+    : (r.warn>0 ? '<b style="color:#f5e600">有 '+r.warn+' 项需要注意</b>' : '<b style="color:#78c9a2">环境正常</b>');
+  $('#mBody').innerHTML = `<div style="margin-bottom:8px;font-size:12px">${verdict}<span style="color:#8a8475"> · ${esc(r.checkedAt||'')}</span></div>
+    <div style="max-height:52vh;overflow:auto">${rows}</div>
+    <div style="margin-top:10px;font-size:11px;color:#a39d8c">还连不上？点「导出诊断包」，把压缩包发给作者。</div>`;
+  $('#mOk').style.display='none';
+  $('#mCancel').textContent='关闭';
+  const old = $('#mCancel');
+  if(old && !old._envBound){
+    old._envBound = true;
+    old.addEventListener('click', ()=>closeModal());
+  }
+}
+async function exportDiag(){
+  toast('正在收集诊断信息…');
+  try{
+    const r = await api('diagExport');
+    toast('已导出诊断包：'+(r.name||''));
+    if(r.dir) post({cmd:'open', path:r.dir});
+  }catch(e){ toast('导出失败：'+e.message, true); }
 }
 
 document.querySelectorAll('#navTabs button').forEach(b=>b.onclick=()=>setView(b.dataset.view));
@@ -3156,10 +3371,14 @@ $('#btnMore').addEventListener('click', ()=>{
       <button class="menuRow" data-target="btnBackup"><b>备份与清理 <em id="mbk">—</em></b><span>卸载或覆盖的旧 MOD 都移到这里，可按天数自动清理</span></button>
       <button class="menuRow" data-target="btnWall"><b>壁纸引擎</b><span>视频 / 图片 / 场景壁纸</span></button>
       <button class="menuRow" data-target="btnRoot"><b>打开 MOD 目录</b><span>在资源管理器里查看 Mods</span></button>
+      <button class="menuRow" data-env="1"><b>环境自检</b><span>检查 WebView2 / .NET / 网络 / 目录权限，找出「后端没响应」的原因</span></button>
+      <button class="menuRow" data-diag="1"><b>导出诊断包</b><span>把环境信息、设置（已脱敏）和最近日志打包，反馈问题时附上</span></button>
     </div>`, false);
   api('backupInfo').then(d=>{ const el=$('#mbk'); if(el) el.textContent=d.count+' 个 / '+d.totalMB+' MB'; }).catch(()=>{});
   document.querySelectorAll('.menuRow').forEach(b=>b.onclick=()=>{
     if(b.dataset.anim){ closeModal(); openAnimationSettings(); return; }
+    if(b.dataset.env){ closeModal(); showEnvCheck(); return; }
+    if(b.dataset.diag){ closeModal(); exportDiag(); return; }
     const t=b.dataset.target; closeModal(); const el=$('#'+t); if(el) el.click();
   });
 });
@@ -3172,7 +3391,8 @@ $('#homeList').addEventListener('click', async e=>{
   const b=e.target.closest('[data-hinst]'), o=e.target.closest('[data-hopen]');
   if(o){ post({cmd:'openUrl', url:o.dataset.hopen}); return; }
   if(b){ b.disabled=true; b.textContent='安装中…'; toast('正在从 GameBanana 下载并安装…');
-    try{ await api('gbInstall',{modId:+b.dataset.hinst}); toast('安装完成：已加入「已安装」'); b.textContent='已安装'; await loadList(true); }
+    const id=+b.dataset.hinst, it=(homeItems||[]).find(x=>+x.id===id);
+    try{ await installModJob(id, it&&it.name); toast('安装完成：已加入「已安装」'); b.textContent='已安装'; await loadList(true); }
     catch(err){ b.disabled=false; b.textContent='安装'; toast('安装失败：'+err.message, true); }
     return;
   }
@@ -3180,11 +3400,24 @@ $('#homeList').addEventListener('click', async e=>{
   if(card) openGbDetail(+card.dataset.id);
 });
 setView('browse');
+setTimeout(()=>checkGbSite(false), 1500);
+clearInterval(siteCheckTimer);
+siteCheckTimer=setInterval(()=>checkGbSite(false), 6*60*60*1000);
 
 /* ---------------- 设置 ---------------- */
 $('#btnSettings').addEventListener('click', async ()=>{
   let s={};
   try{ s = await api('settingsInfo'); }catch(e){ toast('读取设置失败：'+e.message, true); return; }
+  const siteMode = s.gbSiteMode==='manual' ? 'manual' : 'auto';
+  const siteModeText = siteMode==='manual' ? '手动地址（已锁定，不自动追踪）' : '自动追踪（启动时和每 6 小时检测）';
+  const siteChecked = s.gbSiteCheckedAt ? ' · 上次检测 '+esc(s.gbSiteCheckedAt) : '';
+  let siteDirty = false;
+  const collect = ()=>({
+    modsPath:($('#spath').value||'').trim(),
+    tempDir:($('#stpath').value||'').trim(),
+    backupDir:($('#sbpath').value||'').trim(),
+    backupKeepDays:($('#sdays').value||'0').trim()
+  });
   openModal('设置', `
     <div>Mods 目录</div>
     <div style="display:flex;gap:8px"><input id="spath" value="${esc(s.modsPath||'')}" style="flex:1"><button class="btn" data-pick="spath">浏览</button></div>
@@ -3196,17 +3429,86 @@ $('#btnSettings').addEventListener('click', async ()=>{
     <div style="margin-top:10px">备份保留天数</div>
     <input id="sdays" value="${s.backupKeepDays??7}" style="width:90px">
     <div style="margin-top:5px;font-size:11px;color:#a39d8c">卸载或覆盖 MOD 时不会直接删，会先移到备份；超过这个天数自动清理。填 0 = 永不自动删。</div>
+    <div style="margin-top:14px;padding-top:12px;border-top:1px solid rgba(255,255,255,.12)">
+      <div>GameBanana 站点</div>
+      <div style="display:flex;gap:8px;margin-top:6px"><input id="ssite" value="${esc(s.gbSiteUrl||'')}" placeholder="https://gamebanana.com/games/19567" style="flex:1"><button class="btn" id="ssiteCheck" style="white-space:nowrap">检测并刷新</button></div>
+      <div id="ssiteState" style="margin-top:5px;font-size:11px;color:#a39d8c;word-break:break-all">${siteModeText}${siteChecked}</div>
+      <div style="margin-top:8px;padding:8px 10px;border:1px solid rgba(255,255,255,.1);border-radius:8px;font-size:11px;line-height:1.65;color:#a39d8c">
+        <b style="color:#efece0">怎么找地址：</b>打开 https://gamebanana.com/ → 点开绝区零 MOD 区域 → 复制浏览器地址栏里的链接 → 粘贴到上面 → 点「检测并刷新」。<br>
+        网站失效时，首页会提示你重新复制链接并输入。你手动输入过一次地址后，管理器就不再自动实时追踪站点；只有当你输入的地址也失效时，才会再次提醒。
+      </div>
+      ${siteMode==='manual' ? '<button class="btn ghost" id="ssiteAuto" style="margin-top:8px;height:30px;font-size:11px">恢复自动追踪</button>' : ''}
+    </div>
     <div style="margin-top:10px;font-size:11px;color:#8a8475">热键 ${esc(s.hotkey||'')} · 启动项 ${esc(s.launchExe||'')}</div>`, '保存', async ()=>{
-      const body={ modsPath:($('#spath').value||'').trim(), tempDir:($('#stpath').value||'').trim(), backupDir:($('#sbpath').value||'').trim(), backupKeepDays:($('#sdays').value||'0').trim() };
+      const siteUrl=($('#ssite').value||'').trim();
+      let siteToSend='';
+      if(siteDirty){
+        if(!siteUrl) throw new Error('请填写 GameBanana 站点地址，或点「恢复自动追踪」');
+        const st=$('#ssiteState'); if(st) st.textContent='正在检测 '+siteUrl+' …';
+        const c=await api('gbSiteCheck',{url:siteUrl, force:true});
+        if(!c || !c.ok){
+          const msg=(c&&c.error)||'站点不可用';
+          if(st) st.textContent='✗ '+msg+'（请按下面的教程重新复制链接）';
+          throw new Error(msg);
+        }
+        siteDirty=false;
+        const fixed=c.url||siteUrl;
+        $('#ssite').value=fixed;
+        if(st) st.textContent='✓ 已确认 '+fixed+' · '+(c.ms||0)+'ms';
+        siteToSend=fixed;
+      }
+      const body=collect();
+      if(siteToSend) body.gbSiteUrl=siteToSend;
       const r = await api('settingsSave', body);
       closeModal();
       if(r.zzmiRestartRequired) toast('设置已保存；ZZMI 路径已同步，重启 XXMI 启动器后生效');
       else if(r.zzmiSynced) toast('设置已保存，管理器与 ZZMI 已使用同一 Mods 目录');
       else toast('设置已保存'+(r.zzmiMessage?'；'+r.zzmiMessage:''));
       await loadList(true);
+      await loadHome(true);
+      hideSiteNotice();
   });
   const pickTitles={spath:'选择 Mods 目录',stpath:'选择下载临时目录',sbpath:'选择备份目录'};
   document.querySelectorAll('[data-pick]').forEach(b=>b.onclick=()=>chooseFolder(b.dataset.pick||'',pickTitles[b.dataset.pick]||'选择目录'));
+  const siteInput=$('#ssite');
+  if(siteInput) siteInput.addEventListener('input', ()=>{
+    siteDirty=true;
+    const st=$('#ssiteState'); if(st) st.textContent='地址已修改，保存时会先检测';
+  });
+  const checkBtn=$('#ssiteCheck');
+  if(checkBtn) checkBtn.onclick=async ()=>{
+    const url=(siteInput&&siteInput.value||'').trim();
+    if(!url){ toast('请先粘贴 GameBanana 站点地址', true); return; }
+    const old=checkBtn.textContent; checkBtn.disabled=true; checkBtn.textContent='检测中…';
+    const st=$('#ssiteState'); if(st) st.textContent='正在检测 '+url+' …';
+    try{
+      const args=(siteMode==='manual' || siteDirty) ? {url, force:true} : {force:true};
+      const r=await api('gbSiteCheck',args);
+      if(r && r.ok && !r.skipped){
+        const fixed=r.url||url; if(siteInput) siteInput.value=fixed;
+        siteDirty=false;
+        if(st) st.textContent='✓ 连接正常 · '+(r.ms||0)+'ms · 站点已保存，正在刷新 MOD 区';
+        hideSiteNotice();
+        toast('站点已确认，MOD 区已刷新');
+        await loadHome(true);
+      } else {
+        if(st) st.textContent='✗ '+((r&&r.error)||'站点检测失败')+'（请按下面的教程重新复制链接）';
+        toast('站点检测失败，请按教程重新复制链接', true);
+      }
+    }catch(e){ if(st) st.textContent='✗ 检测失败：'+e.message; toast('检测失败：'+e.message,true); }
+    finally { checkBtn.disabled=false; checkBtn.textContent=old; }
+  };
+  const autoBtn=$('#ssiteAuto');
+  if(autoBtn) autoBtn.onclick=async ()=>{
+    autoBtn.disabled=true;
+    try{
+      const body=collect(); body.gbSiteMode='auto';
+      await api('settingsSave',body);
+      closeModal(); hideSiteNotice();
+      toast('已恢复自动追踪，正在刷新 MOD 区');
+      await loadHome(true);
+    }catch(e){ autoBtn.disabled=false; toast('恢复失败：'+e.message,true); }
+  };
 });
 
 /* ---------------- 在线 MOD（GameBanana） ---------------- */
@@ -3225,7 +3527,7 @@ async function translateGbItems(items){
   const pending=items.filter(x=>x && x.name && !x.nameZh);
   if(!pending.length) return;
   try{
-    const r=await api('gbTranslate',{texts:pending.map(x=>x.name)});
+    const r=await apiTranslate(pending.map(x=>x.name));
     if(!zhOn) return;
     const arr=(r&&r.texts)||[];
     pending.forEach((x,i)=>{ x.nameZh=(arr[i]&&String(arr[i]).trim())?String(arr[i]):x.name; });
@@ -3270,7 +3572,7 @@ $('#btnDiscover') && $('#btnDiscover').addEventListener('click', ()=>{
     const b=e.target.closest('[data-gbinst]'), o=e.target.closest('[data-gbopen]');
     if(o){ post({cmd:'openUrl', url:o.dataset.gbopen}); return; }
     if(b){ b.disabled=true; b.textContent='安装中…'; toast('正在从 GameBanana 下载并安装…');
-      try{ await api('gbInstall', {modId:+b.dataset.gbinst}); toast('安装完成'); closeModal(); await loadList(true); }
+      try{ await installModJob(+b.dataset.gbinst); toast('安装完成'); closeModal(); await loadList(true); }
       catch(err){ b.disabled=false; b.textContent='安装'; toast('安装失败：'+err.message, true); }
     }
   });
@@ -3289,6 +3591,24 @@ $('#btnBackup').addEventListener('click', async ()=>{
     });
   }catch(e){ toast('读取备份失败：'+e.message, true); }
 });
+
+$('#jobCancel')?.addEventListener('click', cancelCurrentJob);
+// 首次运行自动自检一次：环境有问题当场提示，别等用户点详情才发现连不上。
+(function(){
+  try{
+    if(localStorage.getItem('zzz-env-checked')==='1') return;
+    setTimeout(async()=>{
+      try{
+        const r = await api('envCheck');
+        if(r && r.fail>0){
+          const bad=(r.items||[]).filter(x=>x.status==='fail').map(x=>x.label).join('、');
+          toast('环境自检发现 '+r.fail+' 个问题：'+bad+'（详见「更多 → 环境自检」）', true);
+        }
+        localStorage.setItem('zzz-env-checked','1');
+      }catch(e){}
+    }, 6000);
+  }catch(e){}
+})();
 
 window.onbeforeunload = null;
 window.addEventListener('error', e=>{ try{ post({cmd:'jsError', msg:e.message+' @'+e.lineno+':'+e.colno}); }catch(_){} });

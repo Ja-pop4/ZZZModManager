@@ -12,7 +12,7 @@ $Build = Join-Path $Root 'build'
 $Stage = Join-Path $Build 'stage'
 $Dist = Join-Path $Root 'dist'
 $Payload = Join-Path $Build 'payload.zip'
-$Setup = Join-Path $Dist '绝区零MOD管理器-安装程序-v1.3.exe'
+$Setup = Join-Path $Dist '绝区零MOD管理器-安装程序-v1.4.exe'
 $Csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 
 function Invoke-Csc([string[]]$Arguments) {
@@ -152,6 +152,16 @@ if (Test-Path -LiteralPath $ToolsDir) {
     if (-not (Test-Path -LiteralPath $depot)) { throw "缺少创意工坊直连组件：$depot" }
 }
 
+# 随包 RGC 扩展：打开 GameBanana 时用独立 Edge 配置通过命令行加载（不依赖扩展页的开发者模式开关）
+$RgcDir = Join-Path $Src 'extensions\rgc'
+if (-not (Test-Path -LiteralPath (Join-Path $RgcDir 'manifest.json'))) { throw "缺少随包 RGC 扩展：$RgcDir" }
+$StageExt = Join-Path $Stage 'extensions'
+New-Item -ItemType Directory -Path $StageExt -Force | Out-Null
+Copy-Item -LiteralPath $RgcDir -Destination $StageExt -Recurse -Force
+$rgcCount = @(Get-ChildItem -LiteralPath (Join-Path $StageExt 'rgc') -Recurse -File).Count
+if ($rgcCount -lt 20) { throw "随包 RGC 扩展文件不完整：只有 $rgcCount 个文件。" }
+Write-Host ("随包 RGC 扩展：{0} 个文件" -f $rgcCount)
+
 Invoke-Csc (@('/nologo', '/target:winexe', '/optimize+', '/platform:anycpu',
     "/out:$(Join-Path $Stage '卸载绝区零MOD管理器.exe')", "/win32icon:$icon", "/win32manifest:$manifest",
     '/r:System.Management.dll') + $commonRefs + (Join-Path $Src 'uninstall.cs'))
@@ -196,8 +206,8 @@ $installerArgs += Join-Path $Src 'installer.cs'
 Invoke-Csc $installerArgs
 
 $stageCount = @(Get-ChildItem -LiteralPath $Stage -Recurse -File).Count
-$expectCount = 32
-if ($stageCount -ne $expectCount) { throw "安装载荷应为 $expectCount 个文件（含网页壳与离线资源），实际为 $stageCount 个。" }
+$expectCount = 32 + $rgcCount
+if ($stageCount -ne $expectCount) { throw "安装载荷应为 $expectCount 个文件（含网页壳、RGC 扩展与离线资源），实际为 $stageCount 个。" }
 $setupSize = (Get-Item -LiteralPath $Setup).Length
 if ($setupSize -lt 150MB) { throw "安装包只有 $([math]::Round($setupSize/1MB,1)) MB，离线资源没打进去。" }
 $hash = Get-FileHash -Algorithm MD5 -LiteralPath $Setup

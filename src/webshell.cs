@@ -607,13 +607,8 @@ namespace ZzzWebShell
                                 }
                                 return;
                             }
-                            if (cmd == "openUrl")
-                            {
-                                object u; jo.TryGetValue("url", out u);
-                                string us = u as string;
-                                if (!string.IsNullOrEmpty(us)) Process.Start(new ProcessStartInfo(us) { UseShellExecute = true });
-                                return;
-                            }
+                            // openUrl 统一交给 PowerShell 后端：GameBanana 链接要用随包 RGC 的独立 Edge 配置打开。
+                            // 如果在这里直接 ShellExecute，会绕过扩展注入，RGC 就永远装不上。
                             if (cmd == "openFolder")
                             {
                                 object p; jo.TryGetValue("path", out p);

@@ -18,6 +18,7 @@ param(
     [switch]$TestLayout,      # 自动化测试：多种窗口尺寸下的布局审计
     [string]$DumpJson = '',   # WebView2 外壳用：把已安装 mod / 壁纸库导出成 JSON，无界面
     [switch]$Bridge,          # WebView2 后端：常驻进程，按行 JSON 收发（list/toggle/refresh）
+    [string]$JobDir = '',     # 1.4.0：下载/安装作业子进程，传入作业目录后跑完即退
     [switch]$PerfTest,        # 性能测试：构建界面并重复刷新，输出耗时
     [switch]$FlickerTest,     # 闪烁取证：界面里定时切换勾选状态，配合外部连拍帧
     [switch]$CleanupBackup,   # 只做备份清理：无界面清掉过期备份并打印结果
@@ -42,6 +43,7 @@ $ErrorActionPreference = 'Stop'
 $script:IntroWanted = (-not $NoIntro) -and ($env:ZZZ_NOINTRO -ne '1') -and
     (-not ($SelfTest -or $TestLayout -or $PerfTest -or $FlickerTest -or $SmokeTest -or
             $TestSettings -or $TestBg -or $TestCat -or $TestXxmi -or $TestWe -or $CleanupBackup -or $CleanupAll)) -and
+    (-not $JobDir) -and
     ($TestBrowse -eq '') -and ($TestRank -eq '') -and ($TestOpenFolder -eq '') -and
     ($TestRename -eq '') -and ($TestInstall -le 0) -and ($TestIntro -lt 0) -and ($AutoExit -le 0)
 
@@ -49,6 +51,7 @@ $script:IntroWanted = (-not $NoIntro) -and ($env:ZZZ_NOINTRO -ne '1') -and
 # 全局状态
 # ----------------------------------------------------------------------------
 $script:AppDir        = Split-Path -Parent $MyInvocation.MyCommand.Path
+$script:ScriptPath    = $PSCommandPath
 $script:SettingsFile  = Join-Path $script:AppDir 'settings.json'
 $script:CatalogFile   = Join-Path $script:AppDir 'mods-catalog.json'
 $script:SelfTestMode  = [bool]$SelfTest
@@ -56,6 +59,8 @@ $script:FlickerTestMode = [bool]$FlickerTest
 $script:SuppressDialogs = [bool]$SmokeTest
 $script:UA            = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
 $script:GBGameId      = 19567   # GameBanana 上《绝区零》的 game id
+$script:GBSiteDefault = 'https://gamebanana.com/games/19567'
+$script:GBBaseUrl     = 'https://gamebanana.com'
 $script:ReallyExit    = $false
 $script:Populating    = $false
 $script:PaintCount    = 0       # 自绘列表累计重画行数，用来量化“闪”的程度
@@ -403,6 +408,10 @@ $script:DefaultSettings = @{
         scrim = 15
         motion = $true
     }
+    # GameBanana 站点：默认自动追踪官方绝区零分区；用户手填后改为 manual，不再自动追踪。
+    gbSiteUrl       = 'https://gamebanana.com/games/19567'
+    gbSiteMode      = 'auto'
+    gbSiteCheckedAt = ''
 }
 
 $script:SettingsFileMissing = -not (Test-Path -LiteralPath $script:SettingsFile)
@@ -417,6 +426,18 @@ $script:Settings = Merge-Defaults $defHash $actHash
 # 老版本 settings.json 里没有 bgVer 标记（合并默认值会补上，所以必须看原始文件）
 $script:SettingsBgLegacy = -not ($actHash -and $actHash.ContainsKey('bgVer'))
 if ([string]::IsNullOrWhiteSpace([string]$script:Settings.modsPath)) { $script:Settings.modsPath = $defHash.modsPath }
+
+# 启动时按已保存的站点校正全局 BaseUrl / GameId；格式不合法就回到默认官方分区。
+try {
+    $site0 = [string]$script:Settings.gbSiteUrl
+    if ($site0 -match '^https?://(?:www\.)?gamebanana\.com/(?:mods/)?games/(\d+)/?$') {
+        $script:GBGameId = [int]$Matches[1]
+        $script:GBBaseUrl = 'https://gamebanana.com'
+    } else {
+        $script:Settings.gbSiteUrl = $script:GBSiteDefault
+        $script:Settings.gbSiteMode = 'auto'
+    }
+} catch {}
 
 function Save-Settings {
     Write-Utf8NoBom $script:SettingsFile (($script:Settings | ConvertTo-Json -Depth 8))
@@ -1080,18 +1101,254 @@ function Save-GBFile([string]$url, [string]$outFile, [int]$timeoutSec = 15) {
     return $false
 }
 
+function Get-ZzzCacheDir {
+    $dir = Join-Path $env:LOCALAPPDATA 'ZZZModManager\cache'
+    try { if (-not (Test-Path -LiteralPath $dir)) { $null = New-Item -ItemType Directory -Path $dir -Force } } catch {}
+    return $dir
+}
+
+function Get-ZzzUrlCacheName([string]$Url) {
+    try {
+        $md5 = [Security.Cryptography.MD5]::Create()
+        $h = $md5.ComputeHash([Text.Encoding]::UTF8.GetBytes($Url))
+        return ('url-' + ([BitConverter]::ToString($h) -replace '-', '').ToLower() + '.json')
+    } catch { return '' }
+}
+
+function Save-ZzzUrlCache([string]$Url, [string]$Text) {
+    try {
+        $n = Get-ZzzUrlCacheName $Url
+        if (-not $n) { return }
+        $f = Join-Path (Get-ZzzCacheDir) $n
+        $obj = [pscustomobject]@{ url = $Url; at = (Get-Date).ToString('s'); text = $Text }
+        [IO.File]::WriteAllText($f, ($obj | ConvertTo-Json -Depth 3 -Compress), (New-Object System.Text.UTF8Encoding($false)))
+    } catch {}
+}
+
+function Read-ZzzUrlCache([string]$Url, [int]$MaxAgeSec = 86400) {
+    try {
+        $n = Get-ZzzUrlCacheName $Url
+        if (-not $n) { return $null }
+        $f = Join-Path (Get-ZzzCacheDir) $n
+        if (-not (Test-Path -LiteralPath $f)) { return $null }
+        $o = Get-Content -LiteralPath $f -Raw -Encoding UTF8 | ConvertFrom-Json
+        $at = [datetime]::Parse([string]$o.at)
+        if (((Get-Date) - $at).TotalSeconds -gt $MaxAgeSec) { return $null }
+        return [string]$o.text
+    } catch { return $null }
+}
+
 function Get-GBProfilePrimary([int]$id) {
-    $u = ('https://gamebanana.com/apiv11/Mod/{0}/ProfilePage' -f $id)
-    return Invoke-RestMethod -Uri $u -UserAgent $script:UA -TimeoutSec 10 -ErrorAction Stop
+    $u = ('{0}/apiv11/Mod/{1}/ProfilePage' -f $script:GBBaseUrl, $id)
+    # 1.4.0：单步最多 5 秒，三路合计有上限，详情页不会卡到前端超时。
+    return Invoke-RestMethod -Uri $u -UserAgent $script:UA -TimeoutSec 5 -ErrorAction Stop
 }
 
 function Invoke-GBCoreData([string]$Url) {
     Set-ZzzPreferredNetwork
-    try { return Invoke-RestMethod -Uri $Url -UserAgent $script:UA -TimeoutSec 10 -ErrorAction Stop } catch {}
+    try { return Invoke-RestMethod -Uri $Url -UserAgent $script:UA -TimeoutSec 5 -ErrorAction Stop } catch {}
     try {
         Set-ZzzDirectNetwork
-        return Invoke-RestMethod -Uri $Url -UserAgent $script:UA -TimeoutSec 10 -ErrorAction Stop
+        return Invoke-RestMethod -Uri $Url -UserAgent $script:UA -TimeoutSec 5 -ErrorAction Stop
     } finally { Set-ZzzPreferredNetwork }
+}
+
+# ---------------------------- 打开 GameBanana（随包 RGC 扩展） ----------------------------
+function Normalize-GBUrl([string]$Url) {
+    if (-not $Url) { return $Url }
+    # 旧链接 /mods/games/19567 在 2026-12 后会被站点重定向或 404，统一成 /games/19567。
+    return ($Url -replace '(?i)^https?://(www\.)?gamebanana\.com/mods/games/', 'https://gamebanana.com/games/')
+}
+
+# ----------------------------------------------------------------------------
+# GameBanana 站点地址：默认自动追踪，允许用户手填；手填后不再自动切换
+# ----------------------------------------------------------------------------
+function Normalize-GbSiteUrl([string]$Url) {
+    if ([string]::IsNullOrWhiteSpace($Url)) { return '' }
+    $s = $Url.Trim()
+    if ($s -notmatch '^[a-zA-Z][a-zA-Z0-9+.-]*://') { $s = 'https://' + $s }
+    try { $u = [uri]$s } catch { return '' }
+    $hostName = $u.Host.ToLowerInvariant()
+    if ($hostName -ne 'gamebanana.com' -and $hostName -ne 'www.gamebanana.com') { return '' }
+    $path = $u.AbsolutePath -replace '(?i)/mods/games/(\d+)', '/games/$1'
+    $m = [regex]::Match($path, '^/games/(\d+)/?$')
+    if (-not $m.Success) { return '' }
+    $gid = 0
+    if (-not [int]::TryParse($m.Groups[1].Value, [ref]$gid) -or $gid -le 0) { return '' }
+    return ('https://gamebanana.com/games/' + $gid)
+}
+
+function Set-GbActiveSite([string]$Url) {
+    $site = Normalize-GbSiteUrl $Url
+    if (-not $site) { return $false }
+    $m = [regex]::Match($site, '/games/(\d+)$')
+    if (-not $m.Success) { return $false }
+    $script:GBBaseUrl = 'https://gamebanana.com'
+    $script:GBGameId = [int]$m.Groups[1].Value
+    $script:LastGBRoute = ''
+    return $true
+}
+
+function Clear-GbSiteCache {
+    foreach ($rel in @('cache\gb-feed-cache.json', 'cache\gb-categories.json')) {
+        try {
+            $p = Join-Path $script:AppDir $rel
+            if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }
+        } catch {}
+    }
+}
+
+function Get-GbSiteTutorial {
+    return '打开 https://gamebanana.com/ ，点进《绝区零》MOD 分区，复制浏览器地址栏里的网址（例如 https://gamebanana.com/games/19567 ），粘贴到上面的输入框，再点「检测并刷新」。'
+}
+
+function Test-GbSiteUrl([string]$Url) {
+    $site = Normalize-GbSiteUrl $Url
+    if (-not $site) {
+        return [pscustomobject]@{ ok = $false; url = ''; gameId = 0; error = '链接格式不对，需要是 GameBanana 的绝区零 MOD 分区网址。'; tutorial = (Get-GbSiteTutorial) }
+    }
+    $m = [regex]::Match($site, '/games/(\d+)$')
+    $gid = [int]$m.Groups[1].Value
+    $apiUrl = ('https://gamebanana.com/apiv11/Game/{0}/ProfilePage' -f $gid)
+    $t0 = Get-Date
+    $r = $null
+    $err = ''
+    try {
+        $r = Invoke-GBWithPump {
+            param($pageUrl, $apiUrl, $ua)
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls11
+            function Invoke-Fetch([string]$u, [bool]$useProxy) {
+                $route = $(if ($useProxy) { 'proxy' } else { 'direct' })
+                try {
+                    $req = [Net.HttpWebRequest]::Create($u)
+                    $req.UserAgent = $ua
+                    $req.Timeout = 6000
+                    $req.ReadWriteTimeout = 6000
+                    $req.AllowAutoRedirect = $true
+                    if ($useProxy) {
+                        $px = [Net.WebRequest]::GetSystemWebProxy()
+                        if (-not $px) { return [pscustomobject]@{ ok = $false; error = '没有系统代理'; route = $route; text = ''; final = '' } }
+                        $req.Proxy = $px
+                        $req.Credentials = [Net.CredentialCache]::DefaultCredentials
+                    } else {
+                        $req.Proxy = $null
+                    }
+                    $resp = $req.GetResponse()
+                    try {
+                        $final = $resp.ResponseUri.AbsoluteUri
+                        $sr = New-Object IO.StreamReader($resp.GetResponseStream(), [Text.Encoding]::UTF8)
+                        $txt = $sr.ReadToEnd()
+                        $sr.Dispose()
+                    } finally { $resp.Close() }
+                    return [pscustomobject]@{ ok = $true; error = ''; route = $route; text = $txt; final = $final }
+                } catch {
+                    return [pscustomobject]@{ ok = $false; error = $_.Exception.Message; route = $route; text = ''; final = '' }
+                }
+            }
+            $api = Invoke-Fetch $apiUrl $false
+            $apiOk = $false
+            if ($api.ok) {
+                try { $j = $api.text | ConvertFrom-Json; if ($j -and [string]$j._sName) { $apiOk = $true } } catch {}
+            }
+            if (-not $apiOk) {
+                $apiP = Invoke-Fetch $apiUrl $true
+                if ($apiP.ok) {
+                    try { $j = $apiP.text | ConvertFrom-Json; if ($j -and [string]$j._sName) { $apiOk = $true; $api = $apiP } } catch {}
+                }
+                if (-not $apiOk) { $api = $apiP }
+            }
+            $page = Invoke-Fetch $pageUrl $false
+            $pageOk = $false
+            if ($page.ok -and $page.text.Length -gt 2000 -and $page.text -match '(?i)zenless|绝区零') { $pageOk = $true }
+            if (-not $pageOk -and -not $apiOk) {
+                $pageP = Invoke-Fetch $pageUrl $true
+                if ($pageP.ok -and $pageP.text.Length -gt 2000 -and $pageP.text -match '(?i)zenless|绝区零') { $page = $pageP; $pageOk = $true }
+                elseif (-not $page.ok) { $page = $pageP }
+            }
+            return [pscustomobject]@{
+                apiOk = $apiOk; pageOk = $pageOk
+                route = $api.route
+                finalUrl = $page.final
+                apiError = $api.error; pageError = $page.error
+            }
+        } @{ pageUrl = $site; apiUrl = $apiUrl; ua = $script:UA } 32
+    } catch { $err = $_.Exception.Message }
+    $ms = [int](((Get-Date) - $t0).TotalMilliseconds)
+    if (-not $r) {
+        return [pscustomobject]@{ ok = $false; url = $site; gameId = $gid; ms = $ms; error = ('检测请求失败：' + $err); tutorial = (Get-GbSiteTutorial) }
+    }
+    $finalUrl = $site
+    if ($r.finalUrl) {
+        $n = Normalize-GbSiteUrl ([string]$r.finalUrl)
+        if ($n) { $finalUrl = $n }
+    }
+    if ([bool]$r.apiOk) {
+        return [pscustomobject]@{ ok = $true; url = $finalUrl; gameId = $gid; ms = $ms; route = [string]$r.route; pageOk = [bool]$r.pageOk; error = ''; tutorial = '' }
+    }
+    $detail = @()
+    if ($r.apiError) { $detail += ('接口 ' + [string]$r.apiError) }
+    if ($r.pageError) { $detail += ('页面 ' + [string]$r.pageError) }
+    $msg = '这个地址现在打不开'
+    if ($detail.Count -gt 0) { $msg += '（' + ($detail -join '；') + '）' }
+    return [pscustomobject]@{ ok = $false; url = $site; gameId = $gid; ms = $ms; route = [string]$r.route; pageOk = [bool]$r.pageOk; error = $msg; tutorial = (Get-GbSiteTutorial) }
+}
+
+function Get-BundledRgcDir {
+    $p = Join-Path $script:AppDir 'extensions\rgc'
+    if (Test-Path -LiteralPath (Join-Path $p 'manifest.json')) { return $p }
+    return ''
+}
+
+function Install-BundledRgc {
+    $src = Get-BundledRgcDir
+    if (-not $src) { return '' }
+    $ver = '0.10.23'
+    try { $ver = [string]((Get-Content -LiteralPath (Join-Path $src 'manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json).version) } catch {}
+    if (-not $ver) { $ver = '0' }
+    $root = Join-Path $env:LOCALAPPDATA 'ZZZModManager\extensions'
+    $dst = Join-Path $root ('rgc-' + ($ver -replace '[^0-9A-Za-z\._-]', '_'))
+    try {
+        if (Test-Path -LiteralPath (Join-Path $dst 'manifest.json')) { return $dst }
+        if (-not (Test-Path -LiteralPath $root)) { $null = New-Item -ItemType Directory -Path $root -Force }
+        $tmp = $dst + '.tmp'
+        if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+        Copy-Item -LiteralPath $src -Destination $tmp -Recurse -Force
+        if (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Recurse -Force -ErrorAction SilentlyContinue }
+        Move-Item -LiteralPath $tmp -Destination $dst -Force
+        return $dst
+    } catch { return '' }
+}
+
+function Get-EdgeExe {
+    $c = @(
+        (Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'),
+        (Join-Path $env:ProgramFiles 'Microsoft\Edge\Application\msedge.exe'),
+        (Join-Path $env:LOCALAPPDATA 'Microsoft\Edge\Application\msedge.exe')
+    )
+    foreach ($p in $c) { if ($p -and (Test-Path -LiteralPath $p)) { return $p } }
+    return ''
+}
+
+function Open-GBPage([string]$Url) {
+    $u = Normalize-GBUrl $Url
+    if (-not $u) { return }
+    if ($u -match '(?i)^https?://(www\.)?gamebanana\.com/') {
+        $edge = Get-EdgeExe
+        $ext = Install-BundledRgc
+        if ($edge -and $ext) {
+            $profile = Join-Path $env:LOCALAPPDATA 'ZZZModManager\edge-profile'
+            try { if (-not (Test-Path -LiteralPath $profile)) { $null = New-Item -ItemType Directory -Path $profile -Force } } catch {}
+            $argList = @(
+                ('--user-data-dir=' + $profile),
+                ('--load-extension=' + $ext),
+                '--no-first-run',
+                '--no-default-browser-check',
+                $u
+            )
+            try { Start-Process -FilePath $edge -ArgumentList $argList; return } catch {}
+        }
+    }
+    Start-Process $u
 }
 
 $script:GBCoreFields = 'name,description,text,creator,Owner().name,Category().name,RootCategory().name,catid,Game().name,Files().aFiles(),Preview().sSubFeedImageUrl(),Preview().sStructuredDataFullsizeUrl(),Url().sProfileUrl(),Nsfw().bIsNsfw(),likes,downloads,date,mdate,udate,is_obsolete,RootCategory().id'
@@ -1115,7 +1372,7 @@ function Convert-GBCoreProfile([int]$Id, [object[]]$Record) {
     return [pscustomobject]@{
         _idRow = $Id; _sName = [string]$r[0]; _sDescription = [string]$r[1]; _sText = [string]$r[2]
         _aSubmitter = [pscustomobject]@{ _sName = [string]$r[4] }
-        _aCategory = [pscustomobject]@{ _sName = [string]$r[5] }
+        _aCategory = [pscustomobject]@{ _sName = [string]$r[5]; _idRow = $(if ($r.Count -gt 7 -and $r[7]) { [int]$r[7] } else { 0 }) }
         _aRootCategory = [pscustomobject]@{ _sName = [string]$r[6]; _idRow = $(if ($r.Count -gt 20 -and $r[20]) { [int]$r[20] } else { [int]$r[7] }) }
         _aGame = [pscustomobject]@{ _sName = [string]$r[8]; _idRow = $(if ($isZzz) { 19567 } else { 0 }) }
         _aFiles = $files; _aPreviewMedia = [pscustomobject]@{ _aImages = $imgs }; _sImageUrl = $img
@@ -1231,7 +1488,7 @@ function Save-GBIcon($profile, [int]$id) {
 function Get-GBFeed([int]$page, [string]$sort, [string]$search) {
     $qs = '_nPage={0}&_sSort={1}' -f $page, $sort
     if ($search) { $qs += '&_sName=' + [uri]::EscapeDataString($search) }
-    return Invoke-RestMethod -Uri ('https://gamebanana.com/apiv11/Game/{0}/Subfeed?{1}' -f $script:GBGameId, $qs) -UserAgent $script:UA -TimeoutSec 40 -ErrorAction Stop
+    return Invoke-RestMethod -Uri ('{0}/apiv11/Game/{1}/Subfeed?{2}' -f $script:GBBaseUrl, $script:GBGameId, $qs) -UserAgent $script:UA -TimeoutSec 40 -ErrorAction Stop
 }
 
 function Join-GBImageUrl([string]$base, [string]$file) {
@@ -1574,7 +1831,7 @@ function Load-RootCategories {
         $cats = Invoke-GBWithPump {
             param($ua)
             [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls11
-            $u = 'https://gamebanana.com/apiv11/Game/19567/ProfilePage'
+            $u = ('{0}/apiv11/Game/{1}/ProfilePage' -f $script:GBBaseUrl, $script:GBGameId)
             try { return Invoke-RestMethod -Uri $u -UserAgent $ua -TimeoutSec 12 -ErrorAction Stop } catch {}
             try {
                 $wc = (New-Object System.Net.WebClient -Property @{ Proxy = [System.Net.WebRequest]::DefaultWebProxy })
@@ -1620,6 +1877,22 @@ function Test-RecordIsR18($r) {
     $v = [string]$r._sInitialVisibility
     if ($v -eq 'hide' -or $v -eq 'warn') { return $true }
     return $false
+}
+
+function Get-GBModelId($obj) {
+    # GameBanana 的 Mod/Index 记录里，_aSubCategory / _aRootCategory 经常只有
+    # _sProfileUrl，没有 _idRow；分类 id 只能从 URL 末尾解析。
+    if (-not $obj) { return 0 }
+    try { if ($null -ne $obj._idRow -and [int]$obj._idRow -gt 0) { return [int]$obj._idRow } } catch {}
+    $u = [string]$obj._sProfileUrl
+    if ($u) {
+        $m = [regex]::Match($u, '/(\d+)/?(?:[?#].*)?$')
+        if ($m.Success) {
+            $id = 0
+            if ([int]::TryParse($m.Groups[1].Value, [ref]$id) -and $id -gt 0) { return $id }
+        }
+    }
+    return 0
 }
 
 function Apply-BrowseFilters($records) {
@@ -1988,7 +2261,7 @@ function Add-BrowseCard($r) {
     $script:BrowseFlow.Controls.Add($card)
     $script:BrowseCards += $card
 
-    $openPage = { $t = $this.Tag; if ($t -and $t.Url) { Start-Process ([string]$t.Url) } }
+    $openPage = { $t = $this.Tag; if ($t -and $t.Url) { Open-GBPage ([string]$t.Url) } }
     $pic.Add_DoubleClick($openPage)
     $card.Add_DoubleClick($openPage)
     if ($lblName) { $lblName.Add_DoubleClick($openPage) }
@@ -2025,9 +2298,44 @@ function Test-ZhTextIsChinese([string]$Text) {
     return ($cjk -gt [Math]::Max(3, [int]($Text.Length * 0.3)))
 }
 
+function Invoke-YoudaoTranslate([string]$Text) {
+    if ([string]::IsNullOrWhiteSpace($Text)) { return '' }
+    if ($Text.Length -gt 2000) { throw 'too long' }
+    $req = [Net.HttpWebRequest]::Create('https://m.youdao.com/translate')
+    $req.Method = 'POST'
+    $req.Proxy = $null
+    $req.UserAgent = $script:UA
+    $req.ContentType = 'application/x-www-form-urlencoded'
+    $req.Timeout = 6000
+    $req.ReadWriteTimeout = 6000
+    $body = 'inputtext=' + [uri]::EscapeDataString($Text) + '&type=AUTO'
+    $bytes = [Text.Encoding]::UTF8.GetBytes($body)
+    $req.ContentLength = $bytes.Length
+    $rs = $req.GetRequestStream()
+    try { $rs.Write($bytes, 0, $bytes.Length) } finally { $rs.Close() }
+    $resp = $req.GetResponse()
+    try {
+        $sr = New-Object IO.StreamReader($resp.GetResponseStream(), [Text.Encoding]::UTF8)
+        $html = $sr.ReadToEnd()
+        $sr.Dispose()
+    } finally { $resp.Close() }
+    if ($html -match '(?s)<ul[^>]*translateResult[^>]*>(.*?)</ul>') {
+        $sb = New-Object System.Text.StringBuilder
+        foreach ($li in [regex]::Matches($matches[1], '(?s)<li[^>]*>(.*?)</li>')) {
+            $x = [regex]::Replace($li.Groups[1].Value, '(?s)<[^>]+>', '')
+            $x = [Net.WebUtility]::HtmlDecode($x).Trim()
+            if ($x) { [void]$sb.Append($x) }
+        }
+        $s = $sb.ToString()
+        if ($s) { return $s }
+    }
+    throw 'empty'
+}
+
 function ConvertTo-ZhChunk([string]$Text) {
+    try { return (Invoke-YoudaoTranslate $Text) } catch {}
     $u = 'https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-CN&dt=t&q=' + [uri]::EscapeDataString($Text)
-    $r = Invoke-RestMethod -Uri $u -UserAgent $script:UA -TimeoutSec 15 -ErrorAction Stop
+    $r = Invoke-RestMethod -Uri $u -UserAgent $script:UA -TimeoutSec 10 -ErrorAction Stop
     $sb = New-Object System.Text.StringBuilder
     foreach ($seg in @($r[0])) {
         if ($seg -and $seg.Count -ge 1 -and $seg[0]) { [void]$sb.Append([string]$seg[0]) }
@@ -2079,6 +2387,31 @@ function Translate-GBTextBatch([string[]]$Texts, [int]$MaxSeconds = 30) {
             }
             function One([string]$t) {
                 if ([string]::IsNullOrWhiteSpace($t) -or (Test-Cn $t)) { return $t }
+                try {
+                    $req = [Net.HttpWebRequest]::Create('https://m.youdao.com/translate')
+                    $req.Method = 'POST'; $req.Proxy = $null; $req.UserAgent = $ua
+                    $req.ContentType = 'application/x-www-form-urlencoded'
+                    $req.Timeout = 5000; $req.ReadWriteTimeout = 5000
+                    $body = 'inputtext=' + [uri]::EscapeDataString($t) + '&type=AUTO'
+                    $bytes = [Text.Encoding]::UTF8.GetBytes($body)
+                    $req.ContentLength = $bytes.Length
+                    $rs = $req.GetRequestStream()
+                    try { $rs.Write($bytes, 0, $bytes.Length) } finally { $rs.Close() }
+                    $resp = $req.GetResponse()
+                    try {
+                        $sr = New-Object IO.StreamReader($resp.GetResponseStream(), [Text.Encoding]::UTF8)
+                        $html = $sr.ReadToEnd(); $sr.Dispose()
+                    } finally { $resp.Close() }
+                    if ($html -match '(?s)<ul[^>]*translateResult[^>]*>(.*?)</ul>') {
+                        $sb = New-Object System.Text.StringBuilder
+                        foreach ($li in [regex]::Matches($matches[1], '(?s)<li[^>]*>(.*?)</li>')) {
+                            $x = [regex]::Replace($li.Groups[1].Value, '(?s)<[^>]+>', '')
+                            $x = [Net.WebUtility]::HtmlDecode($x).Trim()
+                            if ($x) { [void]$sb.Append($x) }
+                        }
+                        if ($sb.Length -gt 0) { return $sb.ToString() }
+                    }
+                } catch {}
                 $u = 'https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-CN&dt=t&q=' + [uri]::EscapeDataString($t)
                 $r = Invoke-RestMethod -Uri $u -UserAgent $ua -TimeoutSec 15 -ErrorAction Stop
                 $sb = New-Object System.Text.StringBuilder
@@ -2133,17 +2466,17 @@ function Get-GBStatsBatch([string[]]$ids, [int]$maxSeconds = 30) {
     foreach ($k in @($chunks.Keys)) {
         $ps = [powershell]::Create()
         $null = $ps.AddScript({
-            param($ids, $ua)
+            param($ids, $ua, $baseUrl)
             [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls11
             $res = @{}
             foreach ($id in $ids) {
                 try {
-                    $p = Invoke-RestMethod -Uri ('https://gamebanana.com/apiv11/Mod/{0}/ProfilePage' -f $id) -UserAgent $ua -TimeoutSec 12 -ErrorAction Stop
+                    $p = Invoke-RestMethod -Uri ('{0}/apiv11/Mod/{1}/ProfilePage' -f $baseUrl, $id) -UserAgent $ua -TimeoutSec 12 -ErrorAction Stop
                     $res[[string]$id] = @{ dl = [int]$p._nDownloadCount; like = [int]$p._nLikeCount }
                 } catch { $res[[string]$id] = $null }
             }
             return $res
-        }).AddParameters(@{ ids = @($chunks[$k]); ua = $script:UA })
+        }).AddParameters(@{ ids = @($chunks[$k]); ua = $script:UA; baseUrl = $script:GBBaseUrl })
         $jobs += @{ ps = $ps; h = $ps.BeginInvoke() }
     }
     $t0 = Get-Date
@@ -2192,13 +2525,13 @@ function Get-GBFeedBatch([int[]]$pages, [string]$sortKey, [string]$searchText, [
     foreach ($k in @($chunks.Keys)) {
         $ps = [powershell]::Create()
         $null = $ps.AddScript({
-            param($pgList, $sortKey, $searchText, $ua)
+            param($pgList, $sortKey, $searchText, $ua, $baseUrl, $gameId)
             [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls11
             $out = @{}
             foreach ($pg in $pgList) {
                 $qs = '_nPage={0}&_sSort={1}' -f [int]$pg, $sortKey
                 if ($searchText) { $qs += '&_sName=' + [uri]::EscapeDataString($searchText) }
-                $u = 'https://gamebanana.com/apiv11/Game/19567/Subfeed?' + $qs
+                $u = ('{0}/apiv11/Game/{1}/Subfeed?' -f $baseUrl, $gameId) + $qs
                 $out[[int]$pg] = $null
                 try { $out[[int]$pg] = Invoke-RestMethod -Uri $u -UserAgent $ua -TimeoutSec 14 -ErrorAction Stop }
                 catch {
@@ -2210,7 +2543,7 @@ function Get-GBFeedBatch([int[]]$pages, [string]$sortKey, [string]$searchText, [
                 }
             }
             return $out
-        }).AddParameters(@{ pgList = @($chunks[$k]); sortKey = $sortKey; searchText = $searchText; ua = $script:UA })
+        }).AddParameters(@{ pgList = @($chunks[$k]); sortKey = $sortKey; searchText = $searchText; ua = $script:UA; baseUrl = $script:GBBaseUrl; gameId = $script:GBGameId })
         $jobs += @{ ps = $ps; h = $ps.BeginInvoke() }
     }
     $t0 = Get-Date
@@ -2236,64 +2569,109 @@ function Get-GBFeedBatch([int[]]$pages, [string]$sortKey, [string]$searchText, [
 }
 
 # 抓一页 Subfeed（后台线程 + 消息泵，界面不假死）
+# 注意：runspace 里没有父会话的函数（Save-ZzzUrlCache / Read-ZzzUrlCache / Get-WorkTempDir），
+# 所以只做纯网络请求，缓存读写和临时目录全部留在父会话。
 function Get-GBFeedPumped([int]$page, [string]$sortKey, [string]$searchText, [int]$timeoutSec = 40) {
-    return Invoke-GBWithPump {
-        param($page, $sortKey, $searchText, $ua)
-        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls11
-        $qs = '_nPage={0}&_sSort={1}' -f $page, $sortKey
-        if ($searchText) { $qs += '&_sName=' + [uri]::EscapeDataString($searchText) }
-        $u = 'https://gamebanana.com/apiv11/Game/19567/Subfeed?' + $qs
-        try { return Invoke-RestMethod -Uri $u -UserAgent $ua -TimeoutSec 15 -ErrorAction Stop } catch {}
-        try {
-            $wc = (New-Object System.Net.WebClient -Property @{ Proxy = [System.Net.WebRequest]::DefaultWebProxy })
-            $wc.Headers.Add('User-Agent', $ua)
-            return ($wc.DownloadString($u) | ConvertFrom-Json)
-        } catch {}
-        $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
-        if (-not (Test-Path -LiteralPath $curl)) { $curl = 'curl.exe' }
-        $tmp = Join-Path (Get-WorkTempDir) ('gbcurl_' + [guid]::NewGuid().ToString('N') + '.json')
-        try {
-            $null = Start-Process -FilePath $curl -ArgumentList '-s', '-L', '--noproxy', '*', '--max-time', '15', '-A', $ua, '-o', ('"{0}"' -f $tmp), ('"{0}"' -f $u) -Wait -WindowStyle Hidden -ErrorAction Stop
-            if ((Test-Path -LiteralPath $tmp) -and (Get-Item -LiteralPath $tmp).Length -gt 0) {
-                $j = [IO.File]::ReadAllText($tmp)
-                Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
-                if ($j) { return ($j | ConvertFrom-Json) }
-            }
-        } catch {}
-        throw '网络请求全部失败'
-    } @{ page = $page; sortKey = $sortKey; searchText = $searchText; ua = $script:UA } $timeoutSec
+    $qs = '_nPage={0}&_sSort={1}' -f $page, $sortKey
+    if ($searchText) { $qs += '&_sName=' + [uri]::EscapeDataString($searchText) }
+    $u = ('{0}/apiv11/Game/{1}/Subfeed?' -f $script:GBBaseUrl, $script:GBGameId) + $qs
+    $tmpDir = Get-WorkTempDir
+    try {
+        $out = Invoke-GBWithPump {
+            param($u, $ua, $tmpDir)
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls11
+            # 1.4.0：每条线路单独 6 秒，全失败就回旧缓存；绝不让某一层无限挂住。
+            try {
+                $r = Invoke-RestMethod -Uri $u -UserAgent $ua -TimeoutSec 6 -ErrorAction Stop
+                if ($r) { return [pscustomobject]@{ value = $r; text = ($r | ConvertTo-Json -Depth 8 -Compress) } }
+            } catch {}
+            try {
+                $req = [Net.HttpWebRequest]::Create($u)
+                $req.UserAgent = $ua
+                $req.Timeout = 6000
+                $req.ReadWriteTimeout = 6000
+                $resp = $req.GetResponse()
+                try {
+                    $sr = New-Object IO.StreamReader($resp.GetResponseStream())
+                    $txt = $sr.ReadToEnd()
+                    $sr.Dispose()
+                } finally { $resp.Close() }
+                if ($txt) { return [pscustomobject]@{ value = ($txt | ConvertFrom-Json); text = $txt } }
+            } catch {}
+            $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+            if (-not (Test-Path -LiteralPath $curl)) { $curl = 'curl.exe' }
+            $tmp = Join-Path $tmpDir ('gbcurl_' + [guid]::NewGuid().ToString('N') + '.json')
+            try {
+                $null = Start-Process -FilePath $curl -ArgumentList '-s', '-L', '--noproxy', '*', '--max-time', '6', '-A', $ua, '-o', ('"{0}"' -f $tmp), ('"{0}"' -f $u) -Wait -WindowStyle Hidden -ErrorAction Stop
+                if ((Test-Path -LiteralPath $tmp) -and (Get-Item -LiteralPath $tmp).Length -gt 0) {
+                    $j = [IO.File]::ReadAllText($tmp)
+                    Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+                    if ($j) { return [pscustomobject]@{ value = ($j | ConvertFrom-Json); text = $j } }
+                }
+            } catch {}
+            return $null
+        } @{ u = $u; ua = $script:UA; tmpDir = $tmpDir } 25
+        if ($out -and $null -ne $out.value) {
+            if ($out.text) { Save-ZzzUrlCache $u $out.text }
+            return $out.value
+        }
+    } catch {}
+    $cached = Read-ZzzUrlCache $u 604800
+    if ($cached) { return ($cached | ConvertFrom-Json) }
+    throw '网络请求全部失败'
 }
 
 # 按"根分区（Category）"或整个游戏取列表：Mod/Index 支持分区、官方 Generic 排序
 function Get-GBIndexPumped([int]$page, [int]$catId, [int]$perPage = 50, [string]$sortAlias = '', [int]$gameId = 0, [string]$contentRating = '') {
-    return Invoke-GBWithPump {
-        param($page, $catId, $perPage, $sortAlias, $gameId, $contentRating, $ua)
-        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls11
-        $qs = '_nPage={0}&_nPerpage={1}' -f $page, $perPage
-        if ($sortAlias) { $qs += '&_sSort=' + $sortAlias }
-        if ($catId -gt 0) { $qs += '&_aFilters%5BGeneric_Category%5D=' + $catId }
-        if ($gameId -gt 0) { $qs += '&_aFilters%5BGeneric_Game%5D=' + $gameId }
-        if ($contentRating) { $qs += '&_aFilters%5BGeneric_ContentRatings%5D=' + [uri]::EscapeDataString($contentRating) }
-        $u = 'https://gamebanana.com/apiv11/Mod/Index?' + $qs
-        try { return Invoke-RestMethod -Uri $u -UserAgent $ua -TimeoutSec 15 -ErrorAction Stop } catch {}
-        try {
-            $wc = (New-Object System.Net.WebClient -Property @{ Proxy = [System.Net.WebRequest]::DefaultWebProxy })
-            $wc.Headers.Add('User-Agent', $ua)
-            return ($wc.DownloadString($u) | ConvertFrom-Json)
-        } catch {}
-        $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
-        if (-not (Test-Path -LiteralPath $curl)) { $curl = 'curl.exe' }
-        $tmp = Join-Path (Get-WorkTempDir) ('gbcurl_' + [guid]::NewGuid().ToString('N') + '.json')
-        try {
-            $null = Start-Process -FilePath $curl -ArgumentList '-s', '-L', '--noproxy', '*', '--max-time', '15', '-A', $ua, '-o', ('"{0}"' -f $tmp), ('"{0}"' -f $u) -Wait -WindowStyle Hidden -ErrorAction Stop
-            if ((Test-Path -LiteralPath $tmp) -and (Get-Item -LiteralPath $tmp).Length -gt 0) {
-                $j = [IO.File]::ReadAllText($tmp)
-                Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
-                if ($j) { return ($j | ConvertFrom-Json) }
-            }
-        } catch {}
-        throw '网络请求全部失败'
-    } @{ page = $page; catId = $catId; perPage = $perPage; sortAlias = $sortAlias; gameId = $gameId; contentRating = $contentRating; ua = $script:UA } 40
+    $qs = '_nPage={0}&_nPerpage={1}' -f $page, $perPage
+    if ($sortAlias) { $qs += '&_sSort=' + $sortAlias }
+    if ($catId -gt 0) { $qs += '&_aFilters%5BGeneric_Category%5D=' + $catId }
+    if ($gameId -gt 0) { $qs += '&_aFilters%5BGeneric_Game%5D=' + $gameId }
+    if ($contentRating) { $qs += '&_aFilters%5BGeneric_ContentRatings%5D=' + [uri]::EscapeDataString($contentRating) }
+    $u = ('{0}/apiv11/Mod/Index?' -f $script:GBBaseUrl) + $qs
+    $tmpDir = Get-WorkTempDir
+    try {
+        $out = Invoke-GBWithPump {
+            param($u, $ua, $tmpDir)
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls11
+            try {
+                $r = Invoke-RestMethod -Uri $u -UserAgent $ua -TimeoutSec 6 -ErrorAction Stop
+                if ($r) { return [pscustomobject]@{ value = $r; text = ($r | ConvertTo-Json -Depth 8 -Compress) } }
+            } catch {}
+            try {
+                $req = [Net.HttpWebRequest]::Create($u)
+                $req.UserAgent = $ua
+                $req.Timeout = 6000
+                $req.ReadWriteTimeout = 6000
+                $resp = $req.GetResponse()
+                try {
+                    $sr = New-Object IO.StreamReader($resp.GetResponseStream())
+                    $txt = $sr.ReadToEnd()
+                    $sr.Dispose()
+                } finally { $resp.Close() }
+                if ($txt) { return [pscustomobject]@{ value = ($txt | ConvertFrom-Json); text = $txt } }
+            } catch {}
+            $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+            if (-not (Test-Path -LiteralPath $curl)) { $curl = 'curl.exe' }
+            $tmp = Join-Path $tmpDir ('gbcurl_' + [guid]::NewGuid().ToString('N') + '.json')
+            try {
+                $null = Start-Process -FilePath $curl -ArgumentList '-s', '-L', '--noproxy', '*', '--max-time', '6', '-A', $ua, '-o', ('"{0}"' -f $tmp), ('"{0}"' -f $u) -Wait -WindowStyle Hidden -ErrorAction Stop
+                if ((Test-Path -LiteralPath $tmp) -and (Get-Item -LiteralPath $tmp).Length -gt 0) {
+                    $j = [IO.File]::ReadAllText($tmp)
+                    Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+                    if ($j) { return [pscustomobject]@{ value = ($j | ConvertFrom-Json); text = $j } }
+                }
+            } catch {}
+            return $null
+        } @{ u = $u; ua = $script:UA; tmpDir = $tmpDir } 25
+        if ($out -and $null -ne $out.value) {
+            if ($out.text) { Save-ZzzUrlCache $u $out.text }
+            return $out.value
+        }
+    } catch {}
+    $cached = Read-ZzzUrlCache $u 604800
+    if ($cached) { return ($cached | ConvertFrom-Json) }
+    throw '网络请求全部失败'
 }
 
 function Load-RankBrowse([string]$sort, [string]$search, [bool]$reset) {    if (-not $script:StatCache) { $script:StatCache = @{} }
@@ -2431,7 +2809,7 @@ function Load-BrowsePage([bool]$reset) {
                 $batch = @($script:BrowseIndexPage)
                 $script:BrowseIndexPage++
                 $feeds = @{}
-                $feeds[$batch[0]] = Get-GBIndexPumped $batch[0] $catId 50
+                $feeds[$batch[0]] = Get-GBIndexPumped $batch[0] $catId 50 '' $script:GBGameId
             } else {
                 # 全部模式：Subfeed 固定 15 条/页，直接并发抓 8 页（约 120 条）再筛
                 for ($b = 0; $b -lt 8; $b++) { $batch += ($script:BrowseFeedPage + $b) }
@@ -2938,6 +3316,8 @@ function Download-GBFileSingle([string]$url, [string]$outFile, [string]$referer,
     }).AddParameters(@{ u = $url; o = $outFile; ua = $script:UA; ref = $referer })
     $h = $ps.BeginInvoke()
     $t0 = Get-Date
+    $lastAt = Get-Date
+    $lastBytes = 0L
     while (-not $h.IsCompleted) {
         [System.Windows.Forms.Application]::DoEvents()
         Start-Sleep -Milliseconds 120
@@ -2947,11 +3327,36 @@ function Download-GBFileSingle([string]$url, [string]$outFile, [string]$referer,
             $ps.Dispose()
             throw '已取消下载'
         }
+        if ($script:JobCancelFile -and (Test-Path -LiteralPath $script:JobCancelFile)) {
+            try { $ps.Stop() } catch {}
+            $ps.Dispose()
+            throw '已取消下载'
+        }
+        if (((Get-Date) - $t0).TotalSeconds -gt 1800) {
+            try { $ps.Stop() } catch {}
+            $ps.Dispose()
+            throw '下载超时（30 分钟没有完成）'
+        }
         try {
             if ($dlForm -and $dlForm.Tag) {
                 $dlForm.Tag.Text = ('正在下载 … 已用 {0:0} 秒（请勿关闭）' -f ((Get-Date) - $t0).TotalSeconds)
             }
         } catch {}
+        # 1.4.0：作业模式下把已下载字节数/速度写进进度文件，前端能画进度条。
+        if ($script:JobProgressFile) {
+            try {
+                if (((Get-Date) - $lastAt).TotalMilliseconds -ge 500) {
+                    $sz = 0L
+                    try { if (Test-Path -LiteralPath $outFile) { $sz = (Get-Item -LiteralPath $outFile).Length } } catch {}
+                    $dt = ((Get-Date) - $lastAt).TotalSeconds
+                    $spd = 0L
+                    if ($dt -gt 0 -and $sz -ge $lastBytes) { $spd = [long](($sz - $lastBytes) / $dt) }
+                    Write-JobProgress (-1) '下载中' $sz 0 $spd
+                    $lastAt = Get-Date
+                    $lastBytes = $sz
+                }
+            } catch {}
+        }
     }
     try { $ps.EndInvoke($h) } catch { $ps.Dispose(); throw }
     $ps.Dispose()
@@ -6417,8 +6822,39 @@ function Uninstall-XxmiPlugin {
     }
 }
 
+function Read-GbProfileCache([int]$Id) {
+    try {
+        $f = Join-Path (Get-ZzzCacheDir) ('gb-' + $Id + '.json')
+        if (-not (Test-Path -LiteralPath $f)) { return $null }
+        $o = Get-Content -LiteralPath $f -Raw -Encoding UTF8 | ConvertFrom-Json
+        if (-not $o -or -not $o.data -or -not $o.data._sName) { return $null }
+        return [pscustomobject]@{ at = [long]$o.at; data = $o.data }
+    } catch { return $null }
+}
+function Save-GbProfileCache([int]$Id, $Profile) {
+    try {
+        if (-not $Profile -or -not $Profile._sName) { return }
+        $dir = Get-ZzzCacheDir
+        if (-not (Test-Path -LiteralPath $dir)) { $null = New-Item -ItemType Directory -Path $dir -Force }
+        $o = [pscustomobject]@{ at = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); data = $Profile }
+        Write-Utf8NoBom (Join-Path $dir ('gb-' + $Id + '.json')) ($o | ConvertTo-Json -Depth 24 -Compress)
+    } catch {}
+}
 function Get-GbDetail([int]$Id) {
-    $p = Get-GBProfile $Id
+    # 1.4.0：详情先吃本地缓存（3 天内直接返回），弱网/断网也能打开；失败再走网络并回写。
+    $cached = Read-GbProfileCache $Id
+    $p = $null
+    if ($cached -and ((Get-Date) - [DateTimeOffset]::FromUnixTimeSeconds($cached.at).LocalDateTime).TotalDays -lt 3) {
+        $p = $cached.data
+    }
+    if (-not $p) {
+        try {
+            $p = Get-GBProfile $Id
+            if ($p -and $p._sName) { Save-GbProfileCache $Id $p }
+        } catch {
+            if ($cached) { $p = $cached.data } else { throw }
+        }
+    }
     if (-not $p -or -not $p._sName) { throw ('没读到 MOD 信息（#' + $Id + '）') }
     $desc = [string]$p._sText
     if ($desc) {
@@ -6459,14 +6895,14 @@ function Get-GbDetail([int]$Id) {
 }
 
 function Get-GbCategoriesPrimary {
-    return Invoke-RestMethod -Uri 'https://gamebanana.com/apiv11/Game/19567/ProfilePage' -UserAgent $script:UA -TimeoutSec 10 -ErrorAction Stop
+    return Invoke-RestMethod -Uri ('{0}/apiv11/Game/{1}/ProfilePage' -f $script:GBBaseUrl, $script:GBGameId) -UserAgent $script:UA -TimeoutSec 5 -ErrorAction Stop
 }
 function Convert-GbCategories($j) {
     $out = @([pscustomobject]@{ id = 0; label = '全部 mod'; count = 0 })
     if ($j -and $j._aModRootCategories) {
         foreach ($c in @($j._aModRootCategories)) {
             $u = [string]$c._sIconUrl
-            if ($u -and $u.StartsWith('/')) { $u = 'https://gamebanana.com' + $u }
+            if ($u -and $u.StartsWith('/')) { $u = $script:GBBaseUrl + $u }
             $out += [pscustomobject]@{
                 id = [int]$c._idRow
                 label = (Get-RootCatLabel ([string]$c._sName))
@@ -6760,7 +7196,7 @@ function Get-GbCharacters {
         if (-not $script:CatSubIds.ContainsKey($key)) { continue }
         $icon = ''
         if ($script:CharIconUrls.ContainsKey($key)) { $icon = [string]$script:CharIconUrls[$key] }
-        if ($icon -and $icon.StartsWith('/')) { $icon = 'https://gamebanana.com' + $icon }
+        if ($icon -and $icon.StartsWith('/')) { $icon = $script:GBBaseUrl + $icon }
         $items += [pscustomobject]@{
             key = $key
             cn = $(if ($cn.ContainsKey($key)) { $cn[$key] } else { $key })
@@ -6789,15 +7225,15 @@ function Get-GbFeedItemsPrimary([int]$Page, [string]$Sort, [string]$Search, [int
     } elseif ($rankMode) {
         $sfwApi = ''
         if ($R18 -eq 'sfw') { $sfwApi = '-' }
-        if ($CatId -gt 0) { $f = Get-GBIndexPumped $Page $CatId 30 $rankAlias 19567 $sfwApi }
-        else { $f = Get-GBIndexPumped $Page 0 30 $rankAlias 19567 $sfwApi }
+        if ($CatId -gt 0) { $f = Get-GBIndexPumped $Page $CatId 30 $rankAlias $script:GBGameId $sfwApi }
+        else { $f = Get-GBIndexPumped $Page 0 30 $rankAlias $script:GBGameId $sfwApi }
     } elseif ($CatId -gt 0) {
         $catSort = ''
         if ($Sort -eq 'new') { $catSort = 'Generic_Newest' }
         $sfwApi = ''
         if ($R18 -eq 'sfw') { $sfwApi = '-' }
         # 分区也必须同时带 Game 过滤；只按 Category 会混进其他游戏的同 ID/同根分区内容。
-        $f = Get-GBIndexPumped $Page $CatId 30 $catSort 19567 $sfwApi
+        $f = Get-GBIndexPumped $Page $CatId 30 $catSort $script:GBGameId $sfwApi
     } elseif ($Search) {
         # 搜索走绝区零 Subfeed（接口本身按 Game 19567 限定）。
         $subSort = 'default'
@@ -6810,25 +7246,33 @@ function Get-GbFeedItemsPrimary([int]$Page, [string]$Sort, [string]$Search, [int
         if ($Sort -eq 'new') { $catSort = 'Generic_Newest' }
         $sfwApi = ''
         if ($R18 -eq 'sfw') { $sfwApi = '-' }
-        $f = Get-GBIndexPumped $Page 0 30 $catSort 19567 $sfwApi
+        $f = Get-GBIndexPumped $Page 0 30 $catSort $script:GBGameId $sfwApi
     }
 
     $recs = @($f._aRecords)
     $out = @()
     foreach ($r in $recs) {
         if (-not $r -or -not $r._idRow) { continue }
-        # 硬校验：Mod/Index 返回 _aGame。只要不是 19567（绝区零），无论哪个分区/排序都丢弃。
-        if ($r._aGame -and $r._aGame._idRow -and ([int]$r._aGame._idRow -ne 19567)) { continue }
+        # 硬校验：Mod/Index 返回 _aGame。只要不是当前配置的绝区零 GameId，无论哪个分区/排序都丢弃。
+        if ($r._aGame -and $r._aGame._idRow -and ([int]$r._aGame._idRow -ne [int]$script:GBGameId)) { continue }
+        if ($CatId -gt 0) {
+            # 新版接口返回 _aSubCategory（角色小类）+ _aRootCategory，且子分类常常没有 _idRow。
+            $leaf = Get-GBModelId $r._aSubCategory
+            if ($leaf -le 0) { $leaf = Get-GBModelId $r._aCategory }
+            $root = Get-GBModelId $r._aRootCategory
+            if ($leaf -ne $CatId -and $root -ne $CatId) { continue }
+        }
         $isR18 = (Test-RecordIsR18 $r)
         if ($R18 -eq 'sfw' -and $isR18) { continue }
         if ($R18 -eq 'r18' -and (-not $isR18)) { continue }
         $author = ''
         if ($r._aSubmitter -and $r._aSubmitter._sName) { $author = [string]$r._aSubmitter._sName }
         $cat = ''
-        if ($r._aCategory -and $r._aCategory._sName) { $cat = [string]$r._aCategory._sName }
+        if ($r._aSubCategory -and $r._aSubCategory._sName) { $cat = [string]$r._aSubCategory._sName }
+        elseif ($r._aCategory -and $r._aCategory._sName) { $cat = [string]$r._aCategory._sName }
         elseif ($r._aRootCategory -and $r._aRootCategory._sName) { $cat = [string]$r._aRootCategory._sName }
         $icon = ''
-        foreach ($obj in @($r._aRootCategory, $r._aCategory, $r._aGame)) {
+        foreach ($obj in @($r._aSubCategory, $r._aRootCategory, $r._aCategory, $r._aGame)) {
             if ($obj -and $obj._sIconUrl) { $icon = [string]$obj._sIconUrl; break }
         }
         $date = [string]$r._sDateAdded
@@ -6846,7 +7290,7 @@ function Get-GbFeedItemsPrimary([int]$Page, [string]$Sort, [string]$Search, [int
             url = [string]$r._sProfileUrl
             date = $date
             r18 = [bool]$isR18
-            gameId = 19567
+            gameId = [int]$script:GBGameId
         }
     }
 
@@ -6890,7 +7334,7 @@ function Get-GbFeedItemsPrimary([int]$Page, [string]$Sort, [string]$Search, [int
 
 function Get-GBCoreFeed([int]$Page, [string]$Sort, [string]$Search, [int]$CatId = 0, [string]$R18 = 'all') {
     if ($Page -lt 1) { $Page = 1 }
-    $listUrl = 'https://api.gamebanana.com/Core/List/New?itemtype=Mod&gameid=19567&page=' + $Page + '&include_updated=1'
+    $listUrl = 'https://api.gamebanana.com/Core/List/New?itemtype=Mod&gameid=' + [string]$script:GBGameId + '&page=' + $Page + '&include_updated=1'
     $listRaw = @(Invoke-GBCoreData $listUrl)
     $rows = $(if ($listRaw.Count -eq 1 -and $listRaw[0] -is [Array]) { @($listRaw[0]) } else { $listRaw })
     $ids = @()
@@ -6902,7 +7346,9 @@ function Get-GBCoreFeed([int]$Page, [string]$Sort, [string]$Search, [int]$CatId 
     $pool = [runspacefactory]::CreateRunspacePool(1, [Math]::Min(8, $ids.Count))
     $pool.Open()
     $jobs = @()
-    $proxy = [Net.WebRequest]::DefaultWebProxy
+    # api.gamebanana.com 直连稳定；系统代理经常是关掉的本地端口（127.0.0.1:7897），
+    # 走它只会让备用线路也超时。这里强制直连，主线路仍按需走代理。
+    $proxy = $null
     foreach ($modId in $ids) {
         $ps = [powershell]::Create(); $ps.RunspacePool = $pool
         $null = $ps.AddScript({
@@ -6931,20 +7377,21 @@ function Get-GBCoreFeed([int]$Page, [string]$Sort, [string]$Search, [int]$CatId 
                 $raw = @($x.json | ConvertFrom-Json)
                 if ($raw.Count -eq 1 -and $raw[0] -is [Array]) { $raw = @($raw[0]) }
                 $p = Convert-GBCoreProfile ([int]$x.id) $raw
-                if (-not $p._aGame -or [int]$p._aGame._idRow -ne 19567) { continue }
-                $r18 = [bool]$p._bIsNsfw
-                if ($R18 -eq 'sfw' -and $r18) { continue }
-                if ($R18 -eq 'r18' -and -not $r18) { continue }
-                if ($CatId -gt 0 -and [int]$p._aRootCategory._idRow -ne $CatId) { continue }
+                if (-not $p._aGame -or [int]$p._aGame._idRow -ne [int]$script:GBGameId) { continue }
+                $isNsfw = [bool]$p._bIsNsfw
+                if ($R18 -eq 'sfw' -and $isNsfw) { continue }
+                if ($R18 -eq 'r18' -and -not $isNsfw) { continue }
+                # 角色分类通常是子分类（Category 的 id），只比 RootCategory 会永远是空列表。
+                if ($CatId -gt 0 -and [int]$p._aRootCategory._idRow -ne $CatId -and [int]$p._aCategory._idRow -ne $CatId) { continue }
                 if ($Search) {
                     $hay = ([string]$p._sName + "`n" + [string]$p._aSubmitter._sName + "`n" + [string]$p._sDescription)
                     if ($hay -notmatch [regex]::Escape($Search)) { continue }
                 }
                 $out += [pscustomobject]@{
                     id = [int]$p._idRow; name = [string]$p._sName; author = [string]$p._aSubmitter._sName
-                    category = [string]$p._aRootCategory._sName; thumb = [string](Get-GBImageUrl $p); icon = ''
+                    category = $(if ($p._aCategory._sName) { [string]$p._aCategory._sName } else { [string]$p._aRootCategory._sName }); thumb = [string](Get-GBImageUrl $p); icon = ''
                     images = @(Get-GBImageList $p 4); likes = [int]$p._nLikeCount; downloads = [int]$p._nDownloadCount
-                    url = [string]$p._sProfileUrl; date = [string]$p._sDateAdded; r18 = $r18; gameId = 19567
+                    url = [string]$p._sProfileUrl; date = [string]$p._sDateAdded; r18 = $isNsfw; gameId = [int]$script:GBGameId; catId = [int]$p._aCategory._idRow
                 }
             }
         } catch {} finally { $j.ps.Dispose() }
@@ -6965,7 +7412,8 @@ function Save-GBFeedCache([string]$Key, [object[]]$Items) {
         $f = Get-GBFeedCacheFile
         if (Test-Path -LiteralPath $f) {
             $old = Get-Content -LiteralPath $f -Raw -Encoding UTF8 | ConvertFrom-Json
-            foreach ($p in $old.PSObject.Properties) { $all[$p.Name] = $p.Value }
+            # 只保留 v2 键：1.4.0 之前 SFW 缓存可能混入 18+ 条目，不能继续复用。
+            foreach ($p in $old.PSObject.Properties) { if ($p.Name -like 'v2|*') { $all[$p.Name] = $p.Value } }
         }
         $all[$Key] = @{ saved = (Get-Date).ToString('s'); items = $Items }
         $dir = Split-Path -Parent $f
@@ -6973,18 +7421,23 @@ function Save-GBFeedCache([string]$Key, [object[]]$Items) {
         Write-Utf8NoBom $f ($all | ConvertTo-Json -Depth 8 -Compress)
     } catch {}
 }
-function Read-GBFeedCache([string]$Key) {
+function Read-GBFeedCache([string]$Key, [string]$R18 = 'all') {
     try {
         $f = Get-GBFeedCacheFile
         if (-not (Test-Path -LiteralPath $f)) { return @() }
         $all = Get-Content -LiteralPath $f -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($all.PSObject.Properties[$Key]) { return @($all.$Key.items) }
+        if ($all.PSObject.Properties[$Key]) {
+            $items = @($all.$Key.items)
+            if ($R18 -eq 'sfw') { $items = @($items | Where-Object { -not $_.r18 }) }
+            elseif ($R18 -eq 'r18') { $items = @($items | Where-Object { $_.r18 }) }
+            return $items
+        }
     } catch {}
     return @()
 }
 
 function Get-GbFeedItems([int]$Page, [string]$Sort, [string]$Search, [int]$CatId = 0, [string]$R18 = 'all') {
-    $key = ($Page.ToString() + '|' + $Sort + '|' + $Search + '|' + $CatId + '|' + $R18)
+    $key = ('v2|' + $script:GBBaseUrl + '|' + $script:GBGameId + '|' + $Page.ToString() + '|' + $Sort + '|' + $Search + '|' + $CatId + '|' + $R18)
     Set-ZzzPreferredNetwork
     try {
         $items = @(Get-GbFeedItemsPrimary $Page $Sort $Search $CatId $R18)
@@ -7016,7 +7469,7 @@ function Get-GbFeedItems([int]$Page, [string]$Sort, [string]$Search, [int]$CatId
             return $items
         } catch {} finally { Set-ZzzPreferredNetwork }
     }
-    $cached = @(Read-GBFeedCache $key)
+    $cached = @(Read-GBFeedCache $key $R18)
     if ($cached.Count -gt 0) { $script:LastGBRoute = 'cache'; return $cached }
     $script:LastGBRoute = 'failed'
     throw 'GameBanana 暂时无法连接，且没有该页的本地缓存'
@@ -7030,6 +7483,7 @@ function Install-GBModHeadless([int]$Id) {
     if ($p._aGame -and $p._aGame._idRow -and ([int]$p._aGame._idRow -ne [int]$script:GBGameId)) {
         throw ('该 MOD 不属于绝区零专区（GameBanana GameID ' + $script:GBGameId + '），已拒绝安装')
     }
+    Write-JobProgress 3 '读取信息' 0 0 0
     $files = @($p._aFiles)
     if ($files.Count -eq 0) { throw '该 MOD 没有可下载文件' }
     $file = $files[0]
@@ -7038,8 +7492,10 @@ function Install-GBModHeadless([int]$Id) {
     $tmp = Join-Path (Get-WorkTempDir) ('zzzgb_' + $Id + '_' + [guid]::NewGuid().ToString('N') + $ext)
     try {
         # 代理 -> 直连 -> 官方 CDN；下载后核对官方 MD5。
+        Write-JobProgress 5 '准备下载' 0 0 0
         Download-GBFile ([string]$file._sDownloadUrl) $tmp ([string]$p._sProfileUrl) $null ([string]$file._sFile)
         if (-not (Test-Path -LiteralPath $tmp) -or (Get-Item -LiteralPath $tmp).Length -lt 1) { throw '下载失败或文件为空' }
+        Write-JobProgress 55 '下载完成，校验中' ([long](Get-Item -LiteralPath $tmp).Length) ([long](Get-Item -LiteralPath $tmp).Length) 0
         if (Test-IsHtmlFile $tmp) { throw 'GameBanana 返回了网页而非压缩包（可能需要登录/验证）' }
         if ($file._sMd5Checksum) {
             $actualMd5 = (Get-FileHash -LiteralPath $tmp -Algorithm MD5).Hash.ToLowerInvariant()
@@ -7050,9 +7506,11 @@ function Install-GBModHeadless([int]$Id) {
         try {
             Expand-ArchiveFile $tmp $extract
             $root = Get-ModRoot $extract
+            Write-JobProgress 75 '解压完成' 0 0 0
             $name = Sanitize-Name ([string]$p._sName)
             $dest = Ensure-DestFolder $name
             Copy-ModTree $root $dest
+            Write-JobProgress 92 '写入 MOD 目录' 0 0 0
         } finally {
             Remove-Item -LiteralPath $extract -Recurse -Force -ErrorAction SilentlyContinue
         }
@@ -11242,6 +11700,586 @@ function Send-UiReply($obj) {
     }
 }
 
+# ============================================================================
+# 1.4.0 异步作业 / 翻译 worker / 自检诊断
+# ============================================================================
+
+function Get-ZzzJobRoot {
+    $root = Join-Path $env:TEMP 'zzz-jobs'
+    try { if (-not (Test-Path -LiteralPath $root)) { $null = New-Item -ItemType Directory -Path $root -Force } } catch {}
+    try {
+        foreach ($d in @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue)) {
+            if (((Get-Date) - $d.LastWriteTime).TotalHours -gt 24) { Remove-Item -LiteralPath $d.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+        }
+    } catch {}
+    return $root
+}
+
+function Send-UiEvent($evt) { Send-UiReply $evt }
+
+function Start-UiJob([string]$cmd, $args) {
+    $root = Get-ZzzJobRoot
+    $jobId = 'job-' + (Get-Date -Format 'yyyyMMddHHmmss') + '-' + (Get-Random -Minimum 1000 -Maximum 9999)
+    $dir = Join-Path $root $jobId
+    $null = New-Item -ItemType Directory -Path $dir -Force
+    $req = [pscustomobject]@{ cmd = $cmd; args = $args; appDir = [string]$script:AppDir; createdAt = (Get-Date).ToString('s') }
+    [IO.File]::WriteAllText((Join-Path $dir 'request.json'), ($req | ConvertTo-Json -Depth 6 -Compress), (New-Object System.Text.UTF8Encoding($false)))
+    $scriptPath = [string]$script:ScriptPath
+    if (-not $scriptPath) { $scriptPath = [string]$PSCommandPath }
+    $argLine = '-NoProfile -ExecutionPolicy Bypass -File "' + $scriptPath + '" -JobDir "' + $dir + '"'
+    $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $argLine -WindowStyle Hidden -PassThru
+    $job = [pscustomobject]@{
+        id = $jobId; cmd = $cmd; dir = $dir; proc = $p; started = (Get-Date)
+        timeoutSec = 1500; offset = 0L; done = $false
+    }
+    $script:UiJobs[$jobId] = $job
+    Send-UiEvent ([pscustomobject]@{ event = 'job'; jobId = $jobId; cmd = $cmd; phase = 'accepted'; pct = 0; stage = '准备中'; message = '已开始' })
+    Write-BridgeLog ('job start ' + $jobId + ' ' + $cmd)
+    return $jobId
+}
+
+function Read-UiJobProgress($job) {
+    $pf = Join-Path $job.dir 'progress.jsonl'
+    if (-not (Test-Path -LiteralPath $pf)) { return }
+    try {
+        $fs = [IO.File]::Open($pf, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+        try {
+            if ($fs.Length -le $job.offset) { return }
+            [void]$fs.Seek($job.offset, [IO.SeekOrigin]::Begin)
+            $sr = New-Object System.IO.StreamReader($fs, [Text.Encoding]::UTF8)
+            $text = $sr.ReadToEnd()
+            $job.offset = $fs.Position
+        } finally { $fs.Dispose() }
+        foreach ($ln in ($text -split [string][char]10)) {
+            $ln = $ln.Trim()
+            if (-not $ln) { continue }
+            try {
+                $o = $ln | ConvertFrom-Json
+                Send-UiEvent ([pscustomobject]@{
+                    event = 'job'; jobId = $job.id; cmd = $job.cmd; phase = 'progress'
+                    pct = [int]$o.pct; stage = [string]$o.stage; message = [string]$o.message
+                    bytes = [long]$o.bytes; total = [long]$o.total; speed = [long]$o.speed
+                })
+            } catch {}
+        }
+    } catch {}
+}
+
+function Update-UiJobs {
+    if (-not $script:UiJobs) { return }
+    foreach ($job in @($script:UiJobs.Values)) {
+        if ($job.done) { continue }
+        Read-UiJobProgress $job
+        $rf = Join-Path $job.dir 'result.json'
+        if (Test-Path -LiteralPath $rf) {
+            $res = $null
+            try { $res = Get-Content -LiteralPath $rf -Raw -Encoding UTF8 | ConvertFrom-Json } catch {}
+            if ($res) {
+                if ($res.ok) {
+                    Send-UiEvent ([pscustomobject]@{ event = 'job'; jobId = $job.id; cmd = $job.cmd; phase = 'done'; pct = 100; stage = '完成'; message = ''; data = $res.data })
+                } else {
+                    Send-UiEvent ([pscustomobject]@{ event = 'job'; jobId = $job.id; cmd = $job.cmd; phase = 'error'; pct = [int]$res.pct; stage = [string]$res.stage; message = [string]$res.error })
+                }
+                $job.done = $true
+                continue
+            }
+        }
+        if ($job.proc -and $job.proc.HasExited) {
+            Start-Sleep -Milliseconds 300
+            if (-not (Test-Path -LiteralPath $rf)) {
+                Send-UiEvent ([pscustomobject]@{ event = 'job'; jobId = $job.id; cmd = $job.cmd; phase = 'error'; pct = 0; stage = '退出'; message = '下载进程提前退出（可能被杀毒软件拦截）' })
+                $job.done = $true
+            }
+            continue
+        }
+        if (((Get-Date) - $job.started).TotalSeconds -gt $job.timeoutSec) {
+            $null = Stop-UiJob $job.id '下载超时（20 分钟），已停止'
+        }
+    }
+}
+
+function Stop-UiJob([string]$jobId, [string]$reason = '已取消') {
+    $job = $script:UiJobs[$jobId]
+    if (-not $job) { return $false }
+    if ($job.done) { return $true }
+    try { [IO.File]::WriteAllText((Join-Path $job.dir 'cancel.flag'), '1') } catch {}
+    try {
+        if ($job.proc -and -not $job.proc.HasExited) {
+            $tk = Join-Path (Join-Path $env:SystemRoot 'System32') 'taskkill.exe'
+            $null = Start-Process -FilePath $tk -ArgumentList @('/PID', [string]$job.proc.Id, '/T', '/F') -WindowStyle Hidden -Wait
+        }
+    } catch {}
+    $job.done = $true
+    Send-UiEvent ([pscustomobject]@{ event = 'job'; jobId = $job.id; cmd = $job.cmd; phase = 'error'; pct = 0; stage = '已取消'; message = $reason; cancelled = $true })
+    return $true
+}
+
+function Stop-AllUiJobs {
+    if (-not $script:UiJobs) { return }
+    foreach ($job in @($script:UiJobs.Values)) {
+        if (-not $job.done) {
+            try {
+                if ($job.proc -and -not $job.proc.HasExited) {
+                    $tk = Join-Path (Join-Path $env:SystemRoot 'System32') 'taskkill.exe'
+                    $null = Start-Process -FilePath $tk -ArgumentList @('/PID', [string]$job.proc.Id, '/T', '/F') -WindowStyle Hidden -Wait
+                }
+            } catch {}
+        }
+    }
+    $script:UiJobs = @{}
+}
+
+function Write-JobProgress([int]$pct, [string]$stage, [long]$bytes = 0, [long]$total = 0, [long]$speed = 0) {
+    $script:JobStage = $stage
+    $script:JobPct = $pct
+    $f = [string]$script:JobProgressFile
+    if (-not $f) { return }
+    if ($script:JobLastProgressAt -and ((Get-Date) - $script:JobLastProgressAt).TotalMilliseconds -lt 400 -and $pct -lt 100) { return }
+    $script:JobLastProgressAt = Get-Date
+    try {
+        $obj = [pscustomobject]@{ pct = $pct; stage = $stage; bytes = $bytes; total = $total; speed = $speed; at = (Get-Date).ToString('HH:mm:ss') }
+        [IO.File]::AppendAllText($f, ($obj | ConvertTo-Json -Compress) + [string][char]10, (New-Object System.Text.UTF8Encoding($false)))
+    } catch {}
+}
+
+function Test-JobCancelled {
+    if ($script:JobCancelFile -and (Test-Path -LiteralPath $script:JobCancelFile)) { throw '已取消下载' }
+}
+
+function Invoke-JobChild([string]$dir) {
+    $script:SuppressDialogs = $true
+    $script:JobProgressFile = Join-Path $dir 'progress.jsonl'
+    $script:JobCancelFile = Join-Path $dir 'cancel.flag'
+    $req = $null
+    $result = $null
+    try {
+        $req = Get-Content -LiteralPath (Join-Path $dir 'request.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        $cmd = [string]$req.cmd
+        switch ($cmd) {
+            'gbInstall' {
+                Write-JobProgress 1 '准备' 0 0 0
+                $folder = Install-GBModHeadless ([int]$req.args.modId)
+                $result = [pscustomobject]@{ ok = $true; data = ([pscustomobject]@{ folder = $folder }) }
+            }
+            'testDownload' {
+                $url = [string]$req.args.url
+                $out = Join-Path $dir 'test.bin'
+                Download-GBFile $url $out '' $null ''
+                $result = [pscustomobject]@{ ok = $true; data = ([pscustomobject]@{ bytes = [long](Get-Item -LiteralPath $out).Length }) }
+            }
+            default { throw ('未知作业: ' + $cmd) }
+        }
+    } catch {
+        $result = [pscustomobject]@{ ok = $false; error = $_.Exception.Message; stage = [string]$script:JobStage; pct = [int]$script:JobPct }
+    }
+    try {
+        $tmp = Join-Path $dir 'result.tmp'
+        [IO.File]::WriteAllText($tmp, ($result | ConvertTo-Json -Depth 6 -Compress), (New-Object System.Text.UTF8Encoding($false)))
+        Move-Item -LiteralPath $tmp -Destination (Join-Path $dir 'result.json') -Force
+    } catch {}
+}
+
+$script:TranslateWorkerCode = @'
+param($inbox, $outbox, $ua, $cacheFile)
+
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$cache = @{}
+try {
+    if (Test-Path -LiteralPath $cacheFile) {
+        $raw = Get-Content -LiteralPath $cacheFile -Raw -Encoding UTF8
+        if ($raw) {
+            $obj = $raw | ConvertFrom-Json
+            foreach ($p in $obj.PSObject.Properties) { $cache[[string]$p.Name] = [string]$p.Value }
+        }
+    }
+} catch {}
+
+function Test-Cn([string]$t) {
+    if ([string]::IsNullOrWhiteSpace($t)) { return $true }
+    $c = [regex]::Matches($t, '[一-鿿]').Count
+    return ($c -gt [Math]::Max(3, [int]($t.Length * 0.3)))
+}
+
+function One-Google([string]$t) {
+    $u = 'https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-CN&dt=t&q=' + [uri]::EscapeDataString($t)
+    $r = Invoke-RestMethod -Uri $u -UserAgent $ua -TimeoutSec 2 -ErrorAction Stop
+    $sb = New-Object System.Text.StringBuilder
+    foreach ($seg in @($r[0])) {
+        if ($seg -and $seg.Count -ge 1 -and $seg[0]) { [void]$sb.Append([string]$seg[0]) }
+    }
+    $s = $sb.ToString()
+    if ($s) { return $s }
+    throw 'empty'
+}
+
+function One-Youdao([string]$t) {
+    # 有道移动端网页接口：国内直连、无需 Key，返回 HTML 里的 <ul id="translateResult">。
+    if ($t.Length -gt 2000) { throw 'too long' }
+    $req = [Net.HttpWebRequest]::Create('https://m.youdao.com/translate')
+    $req.Method = 'POST'
+    $req.Proxy = $null
+    $req.UserAgent = $ua
+    $req.ContentType = 'application/x-www-form-urlencoded'
+    $req.Timeout = 4000
+    $req.ReadWriteTimeout = 4000
+    $body = 'inputtext=' + [uri]::EscapeDataString($t) + '&type=AUTO'
+    $bytes = [Text.Encoding]::UTF8.GetBytes($body)
+    $req.ContentLength = $bytes.Length
+    $rs = $req.GetRequestStream()
+    try { $rs.Write($bytes, 0, $bytes.Length) } finally { $rs.Close() }
+    $resp = $req.GetResponse()
+    try {
+        $sr = New-Object IO.StreamReader($resp.GetResponseStream(), [Text.Encoding]::UTF8)
+        $html = $sr.ReadToEnd()
+        $sr.Dispose()
+    } finally { $resp.Close() }
+    if ($html -match '(?s)<ul[^>]*translateResult[^>]*>(.*?)</ul>') {
+        $sb = New-Object System.Text.StringBuilder
+        foreach ($li in [regex]::Matches($matches[1], '(?s)<li[^>]*>(.*?)</li>')) {
+            $x = [regex]::Replace($li.Groups[1].Value, '(?s)<[^>]+>', '')
+            $x = [Net.WebUtility]::HtmlDecode($x).Trim()
+            if ($x) { [void]$sb.Append($x) }
+        }
+        $s = $sb.ToString()
+        if ($s) { return $s }
+    }
+    throw 'empty'
+}
+
+function One-MM([string]$t) {
+    if ($t.Length -gt 480) { throw 'too long' }
+    # MyMemory 不接受 auto 源语言（会回一段英文报错），按文字猜测源语言。
+    $src = 'en'
+    if ($t -match '[ぁ-ゟ゠-ヿ]') { $src = 'ja' }
+    $u = 'https://api.mymemory.translated.net/get?q=' + [uri]::EscapeDataString($t) + '&langpair=' + [uri]::EscapeDataString($src + '|zh-CN')
+    $r = Invoke-RestMethod -Uri $u -UserAgent $ua -TimeoutSec 2 -ErrorAction Stop
+    $s = [string]$r.responseData.translatedText
+    if ([int]$r.responseStatus -ne 200) { throw 'status' }
+    if ($s -and $s -notmatch '(?i)MYMEMORY WARNING|INVALID SOURCE LANGUAGE|QUERY LENGTH LIMIT|PLEASE SELECT TWO DISTINCT') { return $s }
+    throw 'empty'
+}
+
+$youdaoFail = [DateTime]::MinValue
+$googleFail = [DateTime]::MinValue
+$mmFail = [DateTime]::MinValue
+$hardFail = [DateTime]::MinValue
+
+try { [Net.WebRequest]::DefaultWebProxy = $null } catch {}
+
+while ($true) {
+    $item = $null
+    if (-not $inbox.TryDequeue([ref]$item)) { Start-Sleep -Milliseconds 40; continue }
+    if ($null -eq $item) { break }
+    $texts = @($item.texts)
+    $provider = [string]$item.provider
+    if (-not $provider) { $provider = 'auto' }
+    for ($i = 0; $i -lt $texts.Count; $i++) {
+        $orig = [string]$texts[$i]
+        $tr = $orig
+        $ok = $true
+        $used = ''
+        if (-not [string]::IsNullOrWhiteSpace($orig) -and -not (Test-Cn $orig)) {
+            if ($cache.ContainsKey($orig)) { $tr = [string]$cache[$orig]; $used = 'cache' }
+            elseif ((Get-Date) -lt $hardFail) { $ok = $false; $used = 'cooldown' }
+            elseif ($provider -eq 'off') { $ok = $false; $used = 'off' }
+            else {
+                $got = $null
+                if ($provider -ne 'mymemory' -and $provider -ne 'google' -and (Get-Date) -ge $youdaoFail) {
+                    try { $got = One-Youdao $orig; $used = 'youdao' } catch { $youdaoFail = (Get-Date).AddMinutes(10) }
+                }
+                if (-not $got -and $provider -ne 'youdao' -and $provider -ne 'google' -and (Get-Date) -ge $mmFail) {
+                    try { $got = One-MM $orig; $used = 'mymemory' } catch { $mmFail = (Get-Date).AddMinutes(10) }
+                }
+                if (-not $got -and $provider -ne 'youdao' -and $provider -ne 'mymemory' -and (Get-Date) -ge $googleFail) {
+                    try { $got = One-Google $orig; $used = 'google' } catch { $googleFail = (Get-Date).AddMinutes(10) }
+                }
+                if ($got) {
+                    $tr = [string]$got
+                    $cache[$orig] = $tr
+                } else {
+                    $ok = $false
+                    $used = 'failed'
+                    if ((Get-Date) -ge $youdaoFail -and (Get-Date) -ge $mmFail -and (Get-Date) -ge $googleFail) { $hardFail = (Get-Date).AddMinutes(10) }
+                }
+            }
+        }
+        $outbox.Enqueue([pscustomobject]@{ event = 'translate'; jobId = [string]$item.jobId; index = $i; text = $orig; translated = $tr; ok = $ok; provider = $used })
+    }
+    $outbox.Enqueue([pscustomobject]@{ event = 'translate'; jobId = [string]$item.jobId; done = $true; count = $texts.Count })
+    try {
+        $dir = Split-Path -Parent $cacheFile
+        if (-not (Test-Path -LiteralPath $dir)) { $null = New-Item -ItemType Directory -Path $dir -Force }
+        $keep = @{}
+        $n = 0
+        foreach ($k in @($cache.Keys)) {
+            if ($n -ge 4000) { break }
+            $keep[$k] = $cache[$k]
+            $n++
+        }
+        [IO.File]::WriteAllText($cacheFile, ($keep | ConvertTo-Json -Compress), (New-Object System.Text.UTF8Encoding($false)))
+    } catch {}
+}
+'@
+
+function Get-TranslateCacheFile {
+    $dir = Join-Path $env:LOCALAPPDATA 'ZZZModManager\cache'
+    try { if (-not (Test-Path -LiteralPath $dir)) { $null = New-Item -ItemType Directory -Path $dir -Force } } catch {}
+    return (Join-Path $dir 'translate.json')
+}
+
+function Start-UiTranslateWorker {
+    if ($script:TranslateState) {
+        $st = $script:TranslateState
+        if (-not $st.Handle.IsCompleted) { return }
+        try { $st.Ps.Dispose() } catch {}
+        $script:TranslateState = $null
+    }
+    $inbox = [System.Collections.Concurrent.ConcurrentQueue[object]]::new()
+    $outbox = [System.Collections.Concurrent.ConcurrentQueue[object]]::new()
+    $ps = [powershell]::Create()
+    $null = $ps.AddScript($script:TranslateWorkerCode).AddParameter('inbox', $inbox).AddParameter('outbox', $outbox).AddParameter('ua', [string]$script:UA).AddParameter('cacheFile', (Get-TranslateCacheFile))
+    $h = $ps.BeginInvoke()
+    $script:TranslateState = [pscustomobject]@{ Ps = $ps; Handle = $h; Inbox = $inbox; Outbox = $outbox }
+}
+
+function Start-UiTranslate([string[]]$texts) {
+    $clean = @($texts | ForEach-Object { [string]$_ } | Select-Object -First 30)
+    if ($clean.Count -eq 0) { return $null }
+    Start-UiTranslateWorker
+    $jobId = 'tr-' + (Get-Date -Format 'HHmmssfff') + '-' + (Get-Random -Minimum 100 -Maximum 999)
+    $provider = 'auto'
+    try {
+        if ($script:Settings.translation -and $script:Settings.translation.provider) { $provider = [string]$script:Settings.translation.provider }
+    } catch {}
+    $script:TranslateState.Inbox.Enqueue([pscustomobject]@{ jobId = $jobId; texts = $clean; provider = $provider })
+    return $jobId
+}
+
+function Update-UiTranslate {
+    $st = $script:TranslateState
+    if (-not $st) { return }
+    while ($true) {
+        $msg = $null
+        if (-not $st.Outbox.TryDequeue([ref]$msg)) { break }
+        if ($msg) { Send-UiReply $msg }
+    }
+    if ($st.Handle.IsCompleted) {
+        try { $st.Ps.Dispose() } catch {}
+        $script:TranslateState = $null
+        Write-BridgeLog 'translate worker exited'
+    }
+}
+
+function Stop-UiTranslate {
+    $st = $script:TranslateState
+    if (-not $st) { return }
+    try { $st.Inbox.Enqueue($null) } catch {}
+    try { $st.Ps.Stop() } catch {}
+    try { $st.Ps.Dispose() } catch {}
+    $script:TranslateState = $null
+}
+
+function Get-ZzzWebView2Version {
+    $keys = @(
+        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
+        'HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
+        'HKCU:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+    )
+    foreach ($k in $keys) {
+        try {
+            $v = (Get-ItemProperty -Path $k -ErrorAction Stop).pv
+            if ($v) { return [string]$v }
+        } catch {}
+    }
+    return ''
+}
+
+function Get-ZzzNetRelease {
+    try { return [int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full' -ErrorAction Stop).Release } catch { return 0 }
+}
+
+function Test-ZzzUrl([string]$Url, [int]$TimeoutSec = 4, [switch]$Direct) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $old = $null
+    try {
+        $old = [Net.WebRequest]::DefaultWebProxy
+        if ($Direct) { Set-ZzzDirectNetwork } else { Set-ZzzPreferredNetwork }
+        $r = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec $TimeoutSec -ErrorAction Stop
+        return [pscustomobject]@{ ok = $true; ms = [int]$sw.ElapsedMilliseconds; code = [int]$r.StatusCode }
+    } catch {
+        return [pscustomobject]@{ ok = $false; ms = [int]$sw.ElapsedMilliseconds; code = 0; error = $_.Exception.Message }
+    } finally {
+        try { if ($old) { [Net.WebRequest]::DefaultWebProxy = $old } } catch {}
+    }
+}
+
+function Get-ZzzDiskFreeMB([string]$Path) {
+    try {
+        $root = [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($Path))
+        $d = New-Object System.IO.DriveInfo($root)
+        return [long]($d.AvailableFreeSpace / 1MB)
+    } catch { return -1 }
+}
+
+function Get-EnvCheck {
+    # 1.4.0 运行环境自检：用户点「环境诊断」时跑一遍，给每条一个 ok/warn/fail 和修法。
+    $rows = New-Object System.Collections.ArrayList
+    $add = { param($k, $l, $s, $d, $h) $null = $rows.Add([pscustomobject]@{ key = $k; label = $l; status = $s; detail = $d; hint = $h }) }
+
+    $ver = $PSVersionTable.PSVersion
+    if ($ver.Major -gt 5 -or ($ver.Major -eq 5 -and $ver.Minor -ge 1)) {
+        & $add 'ps' 'PowerShell' 'ok' ([string]$ver) ''
+    } else {
+        & $add 'ps' 'PowerShell' 'fail' ([string]$ver) '需要 PowerShell 5.1 或更高。打开 Windows 设置 → 应用 → 可选功能，安装 PowerShell 5.1，或升级到 Windows 10 1903 以上。'
+    }
+
+    $os = [Environment]::OSVersion.Version
+    if ($os.Build -ge 17763) { & $add 'os' 'Windows 版本' 'ok' ([string]$os) '' }
+    else { & $add 'os' 'Windows 版本' 'fail' ([string]$os) '需要 Windows 10 1809（17763）或更高。' }
+
+    $wv = Get-ZzzWebView2Version
+    if ($wv) { & $add 'webview2' 'WebView2 运行时' 'ok' $wv '' }
+    else { & $add 'webview2' 'WebView2 运行时' 'fail' '未检测到' '安装 Microsoft WebView2 Runtime（常青版）后重启管理器：https://developer.microsoft.com/microsoft-edge/webview2/' }
+
+    $net = Get-ZzzNetRelease
+    if ($net -ge 528040) { & $add 'dotnet' '.NET Framework' 'ok' ('4.8 / ' + $net) '' }
+    elseif ($net -gt 0) { & $add 'dotnet' '.NET Framework' 'warn' ([string]$net) '建议升级到 .NET Framework 4.8；网页壳依赖它，太低会启动失败。' }
+    else { & $add 'dotnet' '.NET Framework' 'warn' '未读到注册表' '如果程序能打开可忽略；打不开时装 .NET Framework 4.8。' }
+
+    $tls12 = $false
+    try { $tls12 = (([Net.ServicePointManager]::SecurityProtocol -band [Net.SecurityProtocolType]::Tls12) -ne 0) } catch {}
+    if ($tls12) { & $add 'tls' 'TLS 1.2' 'ok' ([string][Net.ServicePointManager]::SecurityProtocol) '' }
+    else { & $add 'tls' 'TLS 1.2' 'fail' ([string][Net.ServicePointManager]::SecurityProtocol) '系统禁用了 TLS 1.2，GameBanana / GitHub 都会连不上。用「游戏修复」或 InetCpl.cpl 里重新勾选 TLS 1.2。' }
+
+    $proxyOn = $true
+    try { $proxyOn = Test-ZzzSystemProxy } catch {}
+    $proxyEnv = [Environment]::GetEnvironmentVariable('HTTPS_PROXY')
+    if ($proxyOn) { & $add 'proxy' '系统代理' 'warn' ('已开启' + $(if ($proxyEnv) { '（含环境变量）' } else { '' })) '开着梯子时，如果 GameBanana 连不上，试试关掉代理或把代理软件切到「规则模式」。管理器会自动在代理/直连之间切换。' }
+    else { & $add 'proxy' '系统代理' 'ok' '未开启（直连）' '' }
+
+    $gb = Test-ZzzUrl 'https://gamebanana.com/apiv11/Game/19567/ProfilePage' 4
+    if ($gb.ok) { & $add 'gb' 'GameBanana 连接' 'ok' ('直连 ' + $gb.ms + ' ms') '' }
+    else {
+        $gb2 = Test-ZzzUrl 'https://gamebanana.com/apiv11/Game/19567/ProfilePage' 4 -Direct
+        if ($gb2.ok) { & $add 'gb' 'GameBanana 连接' 'warn' ('走代理失败，直连 ' + $gb2.ms + ' ms 可用') '代理软件可能拦了 GameBanana。把「gamebanana.com」加进代理白名单，或关闭代理。' }
+        else { & $add 'gb' 'GameBanana 连接' 'fail' ('失败：' + $gb.error) 'GameBanana 被墙/被运营商拦截。开梯子（全局或给 gamebanana.com 加规则）后重试；不开梯子只能看本地缓存。' }
+    }
+
+    $tr = Test-ZzzUrl 'https://m.youdao.com/' 4
+    if ($tr.ok) { & $add 'translate' '翻译服务（有道）' 'ok' ('可用 ' + $tr.ms + ' ms') '' }
+    else {
+        $tr2 = Test-ZzzUrl 'https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-CN&dt=t&q=hello' 4
+        if ($tr2.ok) { & $add 'translate' '翻译服务（Google 备用）' 'ok' ('有道不可达，Google 可用 ' + $tr2.ms + ' ms') '有道走国内直连，通常不需要梯子；现在会退回 Google / MyMemory。' }
+        else { & $add 'translate' '翻译服务' 'warn' '有道和 Google 都不可达（会退回 MyMemory / 显示原文）' '不影响刷列表和下载；只是详情慢一点、可能显示英文原文。' }
+    }
+
+    $appWritable = $false
+    try {
+        $probe = Join-Path $script:AppDir ('.diag-' + [Guid]::NewGuid().ToString('N') + '.tmp')
+        [IO.File]::WriteAllText($probe, 'ok')
+        Remove-Item -LiteralPath $probe -Force
+        $appWritable = $true
+    } catch {}
+    if ($appWritable) { & $add 'appdir' '安装目录可写' 'ok' ([string]$script:AppDir) '' }
+    else { & $add 'appdir' '安装目录可写' 'fail' ([string]$script:AppDir) '程序装在 C:\Program Files 等受保护目录，普通权限写不进去（壁纸、缓存、备份都会失败）。把整个文件夹移到 D 盘或用户目录。' }
+
+    $tempWritable = $false
+    try {
+        $tf = Join-Path $env:TEMP ('.zzz-diag-' + [Guid]::NewGuid().ToString('N') + '.tmp')
+        [IO.File]::WriteAllText($tf, 'ok')
+        Remove-Item -LiteralPath $tf -Force
+        $tempWritable = $true
+    } catch {}
+    if ($tempWritable) { & $add 'temp' '临时目录可写' 'ok' ([string]$env:TEMP) '' }
+    else { & $add 'temp' '临时目录可写' 'fail' ([string]$env:TEMP) '清理 %TEMP% 或改环境变量 TEMP 到可写目录。' }
+
+    $freeMB = Get-ZzzDiskFreeMB $script:AppDir
+    if ($freeMB -lt 0) { & $add 'disk' '磁盘空间' 'warn' '读不到' '' }
+    elseif ($freeMB -lt 512) { & $add 'disk' '磁盘空间' 'fail' ($freeMB.ToString() + ' MB') '至少留 2 GB；MOD 解压要占空间。' }
+    elseif ($freeMB -lt 2048) { & $add 'disk' '磁盘空间' 'warn' ($freeMB.ToString() + ' MB') '建议留 2 GB 以上。' }
+    else { & $add 'disk' '磁盘空间' 'ok' ($freeMB.ToString() + ' MB') '' }
+
+    $sevenZip = ''
+    try { $sevenZip = Join-Path $script:AppDir 'tools\7z.exe'; if (-not (Test-Path -LiteralPath $sevenZip)) { $sevenZip = '' } } catch {}
+    if (-not $sevenZip) {
+        try { $c = Get-Command 7z.exe -ErrorAction SilentlyContinue; if ($c) { $sevenZip = $c.Source } } catch {}
+    }
+    if ($sevenZip) { & $add '7z' '7-Zip（.7z/.rar 解压）' 'ok' $sevenZip '' }
+    else { & $add '7z' '7-Zip（.7z/.rar 解压）' 'warn' '未找到' 'zip 包不受影响；遇到 .7z/.rar 的 MOD 时装个 7-Zip（https://www.7-zip.org/）。' }
+
+    $longPaths = 0
+    try { $longPaths = [int](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -ErrorAction Stop).LongPathsEnabled } catch {}
+    if ($longPaths -eq 1) { & $add 'longpath' '长路径支持' 'ok' '已启用' '' }
+    else { & $add 'longpath' '长路径支持' 'warn' '未启用' '个别名字很长的 MOD 会解压失败。管理员运行：reg add "HKLM\SYSTEM\CurrentControlSet\Control\FileSystem" /v LongPathsEnabled /t REG_DWORD /d 1 /f 然后重启。' }
+
+    $fail = @($rows | Where-Object { $_.status -eq 'fail' }).Count
+    $warn = @($rows | Where-Object { $_.status -eq 'warn' }).Count
+    $okCount = @($rows | Where-Object { $_.status -eq 'ok' }).Count
+    $verdict = if ($fail -gt 0) { '有 ' + $fail + ' 项会直接影响使用，先按提示修' } elseif ($warn -gt 0) { '能用，但有 ' + $warn + ' 项建议优化' } else { '环境正常' }
+    return [pscustomobject]@{
+        items = @($rows)
+        ok = $okCount
+        warn = $warn
+        fail = $fail
+        verdict = $verdict
+        checkedAt = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
+    }
+}
+
+function Export-ZzzDiag {
+    # 1.4.0 一键诊断包：环境、设置（脱敏）、桥日志尾巴、最近作业结果、屏幕/DPI。
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $stage = Join-Path $env:TEMP ('zzz-diag-' + $stamp)
+    try { $null = New-Item -ItemType Directory -Path $stage -Force } catch { throw '建不了临时目录' }
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    try {
+        $envInfo = Get-EnvCheck
+        [IO.File]::WriteAllText((Join-Path $stage 'env.json'), ($envInfo | ConvertTo-Json -Depth 6), $utf8)
+    } catch {}
+    try {
+        $cfgJson = $script:Settings | ConvertTo-Json -Depth 8
+        $cfgJson = [regex]::Replace($cfgJson, '(?i)("(?:password|passwd|token|secret|cookie|apiKey)"\s*:\s*")[^"]*"', '$1***"')
+        [IO.File]::WriteAllText((Join-Path $stage 'settings.json'), $cfgJson, $utf8)
+    } catch {}
+    try {
+        $log = Join-Path $script:AppDir 'webui-bridge.log'
+        if (Test-Path -LiteralPath $log) {
+            $lines = @(Get-Content -LiteralPath $log -Encoding UTF8 -Tail 400)
+            [IO.File]::WriteAllText((Join-Path $stage 'bridge.log'), ($lines -join [string][char]13 + [string][char]10), $utf8)
+        }
+    } catch {}
+    try {
+        $jobs = @()
+        foreach ($d in @(Get-ChildItem -LiteralPath (Get-ZzzJobRoot) -Directory -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 10)) {
+            $req = $null; $res = $null
+            try { $req = Get-Content -LiteralPath (Join-Path $d.FullName 'request.json') -Raw -Encoding UTF8 | ConvertFrom-Json } catch {}
+            try { $res = Get-Content -LiteralPath (Join-Path $d.FullName 'result.json') -Raw -Encoding UTF8 | ConvertFrom-Json } catch {}
+            $jobs += [pscustomobject]@{ dir = $d.Name; at = $d.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss'); cmd = $(if ($req) { [string]$req.cmd } else { '' }); result = $res }
+        }
+        [IO.File]::WriteAllText((Join-Path $stage 'jobs.json'), ($jobs | ConvertTo-Json -Depth 6), $utf8)
+    } catch {}
+    try {
+        $info = [pscustomobject]@{
+            version = '1.4.0'
+            appDir = [string]$script:AppDir
+            ps = [string]$PSVersionTable.PSVersion
+            os = [string][Environment]::OSVersion.Version
+            arch = [string]$env:PROCESSOR_ARCHITECTURE
+            screen = $(try { (@([System.Windows.Forms.Screen]::AllScreens) | ForEach-Object { $_.Bounds.Width.ToString() + 'x' + $_.Bounds.Height.ToString() }) -join ', ' } catch { '' })
+            temp = [string]$env:TEMP
+            generatedAt = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
+        }
+        [IO.File]::WriteAllText((Join-Path $stage 'info.json'), ($info | ConvertTo-Json -Depth 4), $utf8)
+    } catch {}
+    $zip = Join-Path $script:AppDir ('zzz-diag-' + $stamp + '.zip')
+    try {
+        if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
+        Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -Force
+    } catch { throw ('打包失败：' + $_.Exception.Message) }
+    try { Remove-Item -LiteralPath $stage -Recurse -Force } catch {}
+    return [pscustomobject]@{ path = $zip; name = (Split-Path -Leaf $zip); dir = (Split-Path -Parent $zip) }
+}
+
 function Start-UiBridge {
     # 常驻后端：一行一个 JSON 请求，一行一个 JSON 回复
     try { [Console]::InputEncoding = New-Object System.Text.UTF8Encoding($false) } catch {}
@@ -11252,10 +12290,22 @@ function Start-UiBridge {
     Repair-XxmiEnvironment
     Write-BridgeLog 'bridge repair done'
     Send-UiReply ([pscustomobject]@{ id = 0; ok = $true; ready = $true })
+    $script:UiJobs = @{}
+    # 1.4.0：同步 ReadLine 会让下载/翻译把整条桥堵死（前端 45s 后报“后端没有响应”）。
+    # 改成异步读 + 120ms 心跳，心跳里推进作业进度和翻译队列。
+    $reader = [Console]::In
+    $pending = $null
     while ($true) {
+        try { if (-not $pending) { $pending = $reader.ReadLineAsync() } } catch { break }
         $line = $null
-        try { $line = [Console]::In.ReadLine() } catch { break }
-        if ($null -eq $line) { break }
+        if ($pending -and $pending.Wait(120)) {
+            try { $line = $pending.Result } catch { break }
+            $pending = $null
+            if ($null -eq $line) { break }
+        }
+        try { Update-UiJobs } catch { Write-BridgeLog ('jobs pump: ' + $_.Exception.Message) }
+        try { Update-UiTranslate } catch { Write-BridgeLog ('translate pump: ' + $_.Exception.Message) }
+        if ($null -eq $line) { continue }
         if ($line.Trim() -eq '') { continue }
         if ([int][char]$line[0] -eq 0xFEFF) { $line = $line.Substring(1) }
         $id = 0
@@ -11400,11 +12450,76 @@ function Start-UiBridge {
                 }
                 'gbFeed' {
                     $items = @(Get-GbFeedItems ([int]($req.page -as [int])) ([string]$req.sort) ([string]$req.search) ([int]($req.catId -as [int])) ([string]$req.r18))
-                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ items = $items; count = $items.Count; route = [string]$script:LastGBRoute }) })
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{
+                        items = $items; count = $items.Count; route = [string]$script:LastGBRoute
+                        gameId = [int]$script:GBGameId; siteUrl = [string]$script:Settings.gbSiteUrl
+                    }) })
                 }
                 'gbCategories' {
                     $cats = @(Get-GbCategories)
                     Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ items = $cats }) })
+                }
+                'gbSiteCheck' {
+                    $wantUrl = [string]$req.url
+                    $force = [bool]$req.force
+                    $mode = [string]$script:Settings.gbSiteMode
+                    if (-not $mode) { $mode = 'auto' }
+                    $checkedAt = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
+                    if (-not $wantUrl -and -not $force -and $script:Settings.gbSiteCheckedAt) {
+                        $due = $true
+                        try { $due = (((Get-Date) - [datetime]::Parse([string]$script:Settings.gbSiteCheckedAt)).TotalHours -ge 6) } catch {}
+                        if (-not $due) {
+                            Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{
+                                ok = $true; skipped = $true; reason = 'notDue'; mode = $mode
+                                gameId = [int]$script:GBGameId
+                                url = [string]$script:Settings.gbSiteUrl; checkedAt = [string]$script:Settings.gbSiteCheckedAt
+                            }) })
+                            break
+                        }
+                    }
+                    if (-not $wantUrl -and $mode -eq 'manual' -and -not $force) {
+                        # 用户手填过地址后，不再自动实时追踪；只有手动检测或地址失效时才校验。
+                        Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{
+                            ok = $true; skipped = $true; reason = 'manual'; mode = 'manual'
+                            gameId = [int]$script:GBGameId
+                            url = [string]$script:Settings.gbSiteUrl; checkedAt = [string]$script:Settings.gbSiteCheckedAt
+                        }) })
+                        break
+                    }
+                    $oldUrl = [string]$script:Settings.gbSiteUrl
+                    $targets = @()
+                    if ($wantUrl) { $targets = @($wantUrl) }
+                    elseif ($mode -eq 'manual') { $targets = @($oldUrl) }
+                    else { $targets = @(@($oldUrl, $script:GBSiteDefault) | Where-Object { $_ } | Select-Object -Unique) }
+                    $last = $null; $good = $null
+                    foreach ($t in $targets) {
+                        $last = Test-GbSiteUrl $t
+                        if ($last -and $last.ok) { $good = $last; break }
+                    }
+                    if ($good) {
+                        $newUrl = [string]$good.url
+                        $changed = ($newUrl -ne $oldUrl)
+                        if ($changed) { Clear-GbSiteCache }
+                        $script:Settings.gbSiteUrl = $newUrl
+                        $script:Settings.gbSiteMode = $(if ($wantUrl) { 'manual' } else { $mode })
+                        $script:Settings.gbSiteCheckedAt = $checkedAt
+                        $null = Set-GbActiveSite $newUrl
+                        Save-Settings
+                        Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{
+                            ok = $true; skipped = $false; changed = $changed; mode = [string]$script:Settings.gbSiteMode
+                            gameId = [int]$good.gameId; url = $newUrl; checkedAt = $checkedAt; route = [string]$good.route; ms = [int]$good.ms; pageOk = [bool]$good.pageOk
+                        }) })
+                    } else {
+                        $script:Settings.gbSiteCheckedAt = $checkedAt
+                        Save-Settings
+                        $msg = 'GameBanana 站点暂时连不上，请重新复制链接输入。'
+                        if ($last -and $last.error) { $msg = [string]$last.error }
+                        $tut = $(if ($last -and $last.tutorial) { [string]$last.tutorial } else { (Get-GbSiteTutorial) })
+                        Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{
+                            ok = $false; skipped = $false; mode = $mode; url = $oldUrl; checkedAt = $checkedAt
+                            gameId = [int]$script:GBGameId; error = $msg; tutorial = $tut
+                        }) })
+                    }
                 }
                 'gbCharacters' {
                     $chars = Get-GbCharacters
@@ -11484,13 +12599,32 @@ function Start-UiBridge {
                     Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = $d })
                 }
                 'gbTranslate' {
+                    # 1.4.0：翻译丢给常驻 worker，逐条事件回前端；这里立刻返回，绝不阻塞桥。
                     $texts = @($req.texts | ForEach-Object { [string]$_ })
-                    $tr = @(Translate-GBTextBatch $texts)
-                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ texts = $tr; count = $tr.Count }) })
+                    $trJob = Start-UiTranslate $texts
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ jobId = $trJob; count = $texts.Count; async = $true }) })
                 }
                 'gbInstall' {
-                    $folder = Install-GBModHeadless ([int]$req.modId)
-                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ folder = $folder }) })
+                    $jobId = Start-UiJob 'gbInstall' ([pscustomobject]@{ modId = [int]$req.modId; name = [string]$req.name })
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ jobId = $jobId; async = $true }) })
+                }
+                'jobCancel' {
+                    $okCancel = Stop-UiJob ([string]$req.jobId) ([string]$req.reason)
+                    if (-not $okCancel) { throw '找不到这个任务' }
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ cancelled = $true }) })
+                }
+                'jobList' {
+                    $list = @()
+                    foreach ($j in @($script:UiJobs.Values)) {
+                        $list += [pscustomobject]@{ id = $j.id; cmd = $j.cmd; done = [bool]$j.done; started = $j.started.ToString('HH:mm:ss') }
+                    }
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ jobs = $list; count = $list.Count }) })
+                }
+                'envCheck' {
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = (Get-EnvCheck) })
+                }
+                'diagExport' {
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = (Export-ZzzDiag) })
                 }
                 'workshopFeed' {
                     $items = @(Get-SteamWorkshopFeed ([string]$req.sort) ([int]($req.days -as [int])) ([string]$req.q) ([int]($req.page -as [int])))
@@ -11612,6 +12746,9 @@ function Start-UiBridge {
                                     zzmiModsPath = $zm
                                     zzmiConfigPath = $(if ($zi) { [string]$zi.ConfigPath } else { '' })
                                     modsPathSynced = $zsync
+                                    gbSiteUrl = [string]$script:Settings.gbSiteUrl
+                                    gbSiteMode = [string]$script:Settings.gbSiteMode
+                                    gbSiteCheckedAt = [string]$script:Settings.gbSiteCheckedAt
                                 }) })
                 }
                 'settingsSave' {
@@ -11628,6 +12765,23 @@ function Start-UiBridge {
                         $k = 0
                         if ([int]::TryParse([string]$req.backupKeepDays, [ref]$k) -and $k -ge 0 -and $k -le 3650) { $script:Settings.backupKeepDays = $k }
                     }
+                    if ([string]$req.gbSiteMode -eq 'auto') {
+                        # 恢复自动追踪：回到官方默认分区，下一次自动检测会重新确认。
+                        $script:Settings.gbSiteUrl = $script:GBSiteDefault
+                        $script:Settings.gbSiteMode = 'auto'
+                        $null = Set-GbActiveSite $script:GBSiteDefault
+                        Clear-GbSiteCache
+                    } elseif ($null -ne $req.gbSiteUrl) {
+                        $rawSite = [string]$req.gbSiteUrl
+                        if ($rawSite) {
+                            $site = Normalize-GbSiteUrl $rawSite
+                            if (-not $site) { throw ('GameBanana 站点地址格式不对。' + (Get-GbSiteTutorial)) }
+                            if ($site -ne [string]$script:Settings.gbSiteUrl) { Clear-GbSiteCache }
+                            $script:Settings.gbSiteUrl = $site
+                            $script:Settings.gbSiteMode = 'manual'
+                            $null = Set-GbActiveSite $site
+                        }
+                    }
                     Save-Settings
                     Update-List
                     Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{
@@ -11636,6 +12790,8 @@ function Start-UiBridge {
                         zzmiSynced = $(if ($syncResult) { [bool]$syncResult.Synced } else { $false })
                         zzmiRestartRequired = $(if ($syncResult) { [bool]$syncResult.RestartRequired } else { $false })
                         zzmiMessage = $(if ($syncResult) { [string]$syncResult.Message } else { '' })
+                        gbSiteUrl = [string]$script:Settings.gbSiteUrl
+                        gbSiteMode = [string]$script:Settings.gbSiteMode
                     }) })
                 }
                 'installFolder' {
@@ -11681,7 +12837,7 @@ function Start-UiBridge {
                 'openUrl' {
                     $u = [string]$req.url
                     if ($u -notmatch '^https?://') { throw '不支持的链接' }
-                    Start-Process $u
+                    Open-GBPage $u
                     Send-UiReply ([pscustomobject]@{ id = $id; ok = $true })
                 }
                 'wallpaper' {
@@ -11738,7 +12894,7 @@ function Start-UiBridge {
                     [IO.File]::WriteAllText($f, ($obj | ConvertTo-Json -Compress), (New-Object System.Text.UTF8Encoding($false)))
                     Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = $obj })
                 }
-                'quit' { Send-UiReply ([pscustomobject]@{ id = $id; ok = $true }); break }
+                'quit' { Send-UiReply ([pscustomobject]@{ id = $id; ok = $true }); return }
                 default { throw ('未知命令: ' + $cmd) }
             }
             Write-BridgeLog ('cmd=' + $cmd + ' id=' + $id + ' ms=' + [int]$swCmd.Elapsed.TotalMilliseconds)
@@ -11749,6 +12905,9 @@ function Start-UiBridge {
             Send-UiReply ([pscustomobject]@{ id = $id; ok = $false; error = $_.Exception.Message })
         }
     }
+    # 网页正常关闭时别把子进程留在后台。
+    Stop-AllUiJobs
+    Stop-UiTranslate
 }
 
 try {
@@ -11824,6 +12983,11 @@ try {
         $json = $obj | ConvertTo-Json -Depth 8
         [IO.File]::WriteAllText($DumpJson, $json, (New-Object System.Text.UTF8Encoding($false)))
         Write-Output ('DUMP mods=' + @($obj.mods).Count + ' wallpapers=' + @($obj.wallpapers).Count + ' -> ' + $DumpJson)
+        exit
+    }
+    elseif ($JobDir) {
+        # 1.4.0：下载/安装作业子进程。跑完把结果写到 result.json，父进程轮询转发给前端。
+        Invoke-JobChild $JobDir
         exit
     }
     elseif ($Bridge) {
