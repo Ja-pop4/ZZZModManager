@@ -1540,9 +1540,18 @@ function applyBg(){
   const v = $('#bgv'), im = $('#bgi');
   v.pause(); v.style.display='none'; im.style.display='none'; v.removeAttribute('src'); im.removeAttribute('src');
   const bg = Object.assign({blur:0,brightness:100,contrast:100,saturation:100,fit:'cover',flip:false,posX:0,posY:0,zoom:100,opacity:100,sound:false,volume:80,scrim:20}, state.bg||{});
+  // 场景 / 网页壁纸管理器只能拿到预览图：按 1:1 原像素放，不拉伸、不放大，
+  // 否则一张 512～1024 的方图铺到 2K/4K 屏幕上就成了"糊"的 bug。
+  const previewOnly = (bg.wpType==='scene' || bg.wpType==='web');
   const filt = `blur(${bg.blur}px) brightness(${bg.brightness}%) contrast(${bg.contrast}%) saturate(${bg.saturation}%)`;
   const tf = `translate(${bg.posX}%, ${bg.posY}%) scale(${bg.zoom/100}) scaleX(${bg.flip?-1:1})`;
-  [v,im].forEach(el=>{ el.style.filter=filt; el.style.opacity=(bg.opacity==null?100:bg.opacity)/100; el.style.objectFit=bg.fit||'cover'; el.style.transform=tf; });
+  [v,im].forEach(el=>{
+    el.style.filter=previewOnly?`brightness(${bg.brightness}%) contrast(${bg.contrast}%) saturate(${bg.saturation}%)`:filt;
+    el.style.opacity=(bg.opacity==null?100:bg.opacity)/100;
+    el.style.objectFit=previewOnly?'none':(bg.fit||'cover');
+    el.style.transform=previewOnly?'none':tf;
+    el.style.imageRendering='auto';
+  });
   if(bg.kind==='video' && bg.path){
     v.src=fileUrl(bg.path); v.style.display='block';
     v.muted = !bg.sound;
@@ -1555,7 +1564,7 @@ function applyBg(){
   $('#bgName').textContent = bg.title || (bg.path? bg.path.split(/[\\/]/).pop() : '跟随设置（渐变）');
   const cw=currentWp();
   const ck=bg.wpType || (cw?wpTypeOf(cw):'');
-  $('#bgKind').textContent = ck==='gif'?'GIF 壁纸 · 动图':bg.kind==='video'?'视频壁纸 · GPU 合成':bg.kind==='image'?'图片壁纸':'渐变色';
+  $('#bgKind').textContent = previewOnly?'场景壁纸 · 管理器内仅预览（原生画面由 Wallpaper Engine 渲染）':ck==='gif'?'GIF 壁纸 · 动图':bg.kind==='video'?'视频壁纸 · GPU 合成':bg.kind==='image'?'图片壁纸':'渐变色';
   const s = (bg.scrim==null?20:bg.scrim)/100;
   setScrim(s);
   syncLook();
@@ -2140,7 +2149,7 @@ function renderWallpapers(){
         <span class="selmark">✓</span>
       </div>
       <div class="t">${esc(w.title||'未命名壁纸')}</div>
-      <div class="s">${miss?(w.size?`${Math.round(w.size/1048576)} MB · 点此下载`:'点此下载'):(w.width&&w.height?`${w.width}x${w.height}`:(w.source==='custom'?'本地导入':''))}${(!miss&&w.source==='workshop')?' · 创意工坊':''}</div>
+      <div class="s">${miss?(w.size?`${Math.round(w.size/1048576)} MB · 点此下载`:'点此下载'):(w.realW?`${w.realW}×${w.realH} · 原生`:(w.width&&w.height?`预览 ${w.width}×${w.height}`:(w.source==='custom'?'本地导入':'')))}${(!miss&&w.source==='workshop')?' · 创意工坊':''}</div>
     </div>`;
   }).join('');
   box._items = view;
@@ -2159,7 +2168,7 @@ function renderProps(){
   if($('#propSource')) $('#propSource').textContent = !w?'系统':({custom:'本地导入',workshop:'创意工坊',we:'Wallpaper Engine',steam:'Steam 创意工坊'}[w.source]||'Wallpaper Engine');
   const ex=$('#propExtra'); if(!ex) return;
   const lines = w ? [
-    w.width&&w.height ? `分辨率 <b style="color:#bbb5a6">${w.width} × ${w.height}</b>（${w.orientation==='portrait'?'竖屏':'横屏'}）` : '',
+    w.realW ? `分辨率 <b style="color:#bbb5a6">${w.realW} × ${w.realH}</b>（原生，直接播放）` : (w.width&&w.height ? `预览图 <b style="color:#bbb5a6">${w.width} × ${w.height}</b>（场景壁纸由 Wallpaper Engine 渲染，管理器内不放大以免发糊）` : ''),
     `内容分级 <b style="color:#bbb5a6">${ratingLabel(w.rating)}</b>`,
     (w.tags&&w.tags.length) ? `标签 ${esc(w.tags.slice(0,6).join(' · '))}` : ''
   ].filter(Boolean) : [];

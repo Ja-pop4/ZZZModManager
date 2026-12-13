@@ -7692,6 +7692,90 @@ function Get-StaticWallpaperThumb([string]$preview) {
     return $preview
 }
 
+function Get-MediaPixelSize([string]$path) {
+    # 壁纸卡片要显示「真实分辨率」而不是预览图那几百像素，
+    # 否则 4K 视频壁纸会被标成 512×512，看着像低清。这里直接读 MP4 的 tkhd 轨道头。
+    # 注意：不能用逐字节 for 循环扫 12MB（PowerShell 里会烧掉整颗 CPU），必须走原生的 IndexOf。
+    try {
+        if (-not (Test-Path -LiteralPath $path)) { return $null }
+        $len = (Get-Item -LiteralPath $path).Length
+        $be32 = { param($b, $o) ([uint32]$b[$o] -shl 24) -bor ([uint32]$b[$o + 1] -shl 16) -bor ([uint32]$b[$o + 2] -shl 8) -bor [uint32]$b[$o + 3] }
+        $scan = {
+            param($buf)
+            $str = [Text.Encoding]::GetEncoding(28591).GetString($buf)
+            $from = 0
+            while ($true) {
+                $hit = $str.IndexOf('tkhd', $from, [StringComparison]::Ordinal)
+                if ($hit -lt 0) { return $null }
+                $from = $hit + 4
+                $box = $hit - 4
+                if ($box -lt 0 -or ($box + 92) -gt $buf.Length) { continue }
+                $size = & $be32 $buf $box
+                $ver = $buf[$box + 8]
+                $off = if ($ver -eq 1) { $box + 96 } else { $box + 84 }
+                if ($size -lt 92 -or ($off + 8) -gt $buf.Length) { continue }
+                $w = (& $be32 $buf $off) / 65536
+                $h = (& $be32 $buf ($off + 4)) / 65536
+                if ($w -ge 320 -and $w -le 8192 -and $h -ge 200 -and $h -le 8192) {
+                    return [pscustomobject]@{ width = [int]$w; height = [int]$h }
+                }
+            }
+        }
+        $fs = [IO.File]::OpenRead($path)
+        try {
+            # 有些 MP4 把 moov（含 tkhd）放在文件末尾，只看文件头会漏；头尾各取一段都扫一遍。
+            $headN = [int][math]::Min($len, 6MB)
+            $head = New-Object byte[] $headN
+            [void]$fs.Read($head, 0, $headN)
+            $r = & $scan $head
+            if ($r) { return $r }
+            if ($len -gt $headN) {
+                $tailN = [int][math]::Min($len, 6MB)
+                $tail = New-Object byte[] $tailN
+                $fs.Position = $len - $tailN
+                [void]$fs.Read($tail, 0, $tailN)
+                $r = & $scan $tail
+                if ($r) { return $r }
+            }
+        } finally { $fs.Dispose() }
+        return $null
+    } catch { return $null }
+}
+
+function Get-MediaPixelSizeCached([string]$path) {
+    # 每次打开壁纸库都重新读几十个视频的轨道头会很慢；按「路径+大小+修改时间」缓存结果。
+    try {
+        if (-not $script:MediaSizeCache) {
+            $script:MediaSizeCache = @{}
+            $cf = Join-Path $script:AppDir 'cache\media-size.json'
+            if (Test-Path -LiteralPath $cf) {
+                try {
+                    $obj = [IO.File]::ReadAllText($cf, [Text.Encoding]::UTF8) | ConvertFrom-Json
+                    foreach ($p in $obj.PSObject.Properties) { $script:MediaSizeCache[[string]$p.Name] = $p.Value }
+                } catch {}
+            }
+        }
+        $it = Get-Item -LiteralPath $path -ErrorAction Stop
+        $key = 'v3|' + ([string]$path).ToLowerInvariant() + '|' + $it.Length + '|' + $it.LastWriteTimeUtc.Ticks
+        if ($script:MediaSizeCache.ContainsKey($key)) {
+            $v = $script:MediaSizeCache[$key]
+            if ($null -eq $v) { return $null }
+            return [pscustomobject]@{ width = [int]$v.w; height = [int]$v.h }
+        }
+        $size = Get-MediaPixelSize $path
+        if ($size) { $script:MediaSizeCache[$key] = [pscustomobject]@{ w = $size.width; h = $size.height } }
+        else { $script:MediaSizeCache[$key] = $null }
+        if ($script:MediaSizeCache.Count -le 4000) {
+            try {
+                $dir = Join-Path $script:AppDir 'cache'
+                if (-not (Test-Path -LiteralPath $dir)) { [void][IO.Directory]::CreateDirectory($dir) }
+                [IO.File]::WriteAllText((Join-Path $dir 'media-size.json'), ($script:MediaSizeCache | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding($false)))
+            } catch {}
+        }
+        return $size
+    } catch { return $null }
+}
+
 function Get-WallpaperEngineProjects {
     $out = New-Object System.Collections.ArrayList
     $seen = @{}
@@ -7795,11 +7879,24 @@ function Get-WallpaperEngineProjects {
                     $orient = if ($pw -gt 0 -and $ph -gt 0) { if ($pw -ge $ph) { 'landscape' } else { 'portrait' } } else { 'unknown' }
                     # GIF 分类要让卡片真正动起来；其他视频预览仍转静态 JPG，避免一次加载几百张动图。
                     $thumb = if ($kind -eq 'gif') { if ($prev) { $prev } else { $file } } else { Get-StaticWallpaperThumb $prev }
+                    # 真实分辨率：视频读 MP4 轨道头，图片/GIF 读文件本身；场景壁纸只有 pkg，拿不到就不瞎标。
+                    $realW = 0; $realH = 0
+                    try {
+                        if ($kind -eq 'video' -and $file -and $file -match '\.(mp4|mov|m4v)$') {
+                            $msz = Get-MediaPixelSizeCached $file
+                            if ($msz) { $realW = [int]$msz.width; $realH = [int]$msz.height }
+                        } elseif ($kind -in @('image', 'gif') -and $file -and (Test-Path -LiteralPath $file)) {
+                            $img2 = [System.Drawing.Image]::FromFile($file)
+                            try { $realW = [int]$img2.Width; $realH = [int]$img2.Height } finally { $img2.Dispose() }
+                        }
+                    } catch {}
+                    $native = ($kind -eq 'video' -or $kind -eq 'image' -or $kind -eq 'gif')
                     $out.Add([pscustomobject]@{
                         Title = $title; Type = $type; Kind = $kind; Gif = ($kind -eq 'gif'); Dir = $dir; File = $file; Preview = $prev
                         Thumb = $thumb
                         Id = $widVal
                         Rating = $rating; Tags = $tags; PreviewW = $pw; PreviewH = $ph; Orientation = $orient
+                        RealW = $realW; RealH = $realH; Native = $native
                         Props = $props; Source = 'we'
                     }) | Out-Null
                 } catch {}
@@ -10754,6 +10851,7 @@ function Get-WallpaperLibrary {
                 [pscustomobject]@{
                     title = $_.Title; kind = $_.Kind; gif = [bool]$_.Gif; type = $_.Type; file = $_.File; preview = $_.Preview; thumb = $_.Thumb
                     id = $_.Id; rating = $_.Rating; orientation = $_.Orientation; width = $_.PreviewW; height = $_.PreviewH
+                    realW = [int]$_.RealW; realH = [int]$_.RealH; native = [bool]$_.Native
                     tags = @($_.Tags); source = $_.Source; props = @($_.Props)
                 }
             })
@@ -10762,6 +10860,7 @@ function Get-WallpaperLibrary {
                     title = $_.Title; kind = $_.Kind; gif = [bool]$_.Gif; type = $_.Type; file = $_.File; preview = $_.Preview
                     thumb = $(if ($_.Gif) { [string]$_.Preview } else { Get-StaticWallpaperThumb $_.Preview })
                     id = $_.Id; rating = $_.Rating; orientation = $_.Orientation; width = $_.PreviewW; height = $_.PreviewH
+                    realW = [int]$_.RealW; realH = [int]$_.RealH; native = [bool]$_.Native
                     tags = @($_.Tags); source = $_.Source; props = @($_.Props)
                 }
             })
