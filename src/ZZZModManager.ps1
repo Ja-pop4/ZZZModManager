@@ -7749,8 +7749,12 @@ function Get-WallpaperEngineProjects {
                     $prev = ''
                     if ($o.preview) { $prev = Join-Path $dir ([string]$o.preview) }
                     $kind = Get-WallpaperKind $type $file $prev
+                    # 创意工坊目录名就是权威编号；project.json 里的 workshopid 有时缺失或写成别的值，
+                    # 用它会跟订阅清单对不上，表现为“文件在、壁纸库却显示待下载”。
+                    $leaf = Split-Path -Leaf $dir
+                    $widVal = if ($leaf -match '^\d{6,}$') { $leaf } elseif ($o.workshopid) { [string]$o.workshopid } else { $leaf }
                     # 同一创意工坊 ID 可能被多个库/软链接目录重复枚举；按 ID 去重。
-                    $idKey = if ($o.workshopid) { 'id:' + ([string]$o.workshopid).ToLowerInvariant() } else { 'dir:' + $dir.ToLowerInvariant() }
+                    $idKey = 'id:' + $widVal.ToLowerInvariant()
                     if ($seenIds.ContainsKey($idKey)) { continue }
                     $seenIds[$idKey] = $true
                     $title = if ($o.title) { [string]$o.title } else { Split-Path -Leaf $dir }
@@ -7794,7 +7798,7 @@ function Get-WallpaperEngineProjects {
                     $out.Add([pscustomobject]@{
                         Title = $title; Type = $type; Kind = $kind; Gif = ($kind -eq 'gif'); Dir = $dir; File = $file; Preview = $prev
                         Thumb = $thumb
-                        Id = $(if ($o.workshopid) { [string]$o.workshopid } else { Split-Path -Leaf $dir })
+                        Id = $widVal
                         Rating = $rating; Tags = $tags; PreviewW = $pw; PreviewH = $ph; Orientation = $orient
                         Props = $props; Source = 'we'
                     }) | Out-Null
