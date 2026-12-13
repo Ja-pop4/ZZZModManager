@@ -27,7 +27,7 @@
 
 ## 校验
 
-- 文件大小：`475219968` 字节
-- MD5：`9DFCFD2654EE0482B0CDE9E06AF44179`
+- 文件大小：`475228672` 字节
+- MD5：`6147B855D3415CE37009FDD683ACDD3C`
 
 源码使用 MIT License；随包附带的 XXMI Launcher / ZZMI 遵循其自身的 GPL-3.0 许可，来源与说明见 `docs/ASSETS.md`。
