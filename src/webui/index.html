@@ -615,7 +615,7 @@ body.glass-on .app:before{background:linear-gradient(180deg,rgba(var(--g-rgb),ca
     </div>
   </div>
   <div class="top">
-    <div class="brand"><button class="mark" id="btnOneDragon" title="绝区零一条龙 · 仅提供安装包 / 自动识别 / 一键打开"><img src="onedragon-icon.png" alt="绝区零一条龙"><span class="markArrow">▾</span></button><b>ZZZ</b><span>MOD MANAGER · V1.4</span></div>
+    <div class="brand"><button class="mark" id="btnOneDragon" title="绝区零一条龙 · 仅提供安装包 / 自动识别 / 一键打开"><img src="onedragon-icon.png" alt="绝区零一条龙"><span class="markArrow">▾</span></button><b>ZZZ</b><span>MOD MANAGER · V1.4.1</span></div>
     <div class="search">
       <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" stroke-width="2"/><path d="M20 20l-3.5-3.5" stroke-width="2"/></svg>
       <input id="q" placeholder="搜索 MOD 名称 / 作者 / 文件夹…">
@@ -1000,7 +1000,9 @@ const ROW_H = 84;
 const $ = s => document.querySelector(s);
 const esc = s => String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const fileUrl = p => { if(!p) return ''; if(/^https?:\/\//i.test(p)) return p; const s=p.replace(/\\/g,'/'); return 'file:///' + s.split('/').map((seg,i)=> i===0?seg:encodeURIComponent(seg)).join('/'); };
-const fmtSize = n => { if(!n) return '—'; if(n>1073741824) return (n/1073741824).toFixed(2)+' GB'; if(n>1048576) return (n/1048576).toFixed(0)+' MB'; return Math.max(1,Math.round(n/1024))+' KB'; };
+const fmtSize = n => { if(!n) return '—'; if(n>=1073741824) return (n/1073741824).toFixed(2)+' GB'; if(n>=1048576) return (n/1048576).toFixed(n>=10485760?0:1)+' MB'; return Math.max(1,Math.round(n/1024))+' KB'; };
+/* 下载速度单独格式化：保留一位小数，避免 4.5 MB/s 被四舍五入成 4 MB/s；不设上限。 */
+const fmtSpeed = n => { if(!(n>0)) return ''; if(n>=1073741824) return (n/1073741824).toFixed(2)+' GB/s'; if(n>=1048576) return (n/1048576).toFixed(n>=10485760?0:1)+' MB/s'; if(n>=1024) return Math.max(1,Math.round(n/1024))+' KB/s'; return Math.round(n)+' B/s'; };
 const hashHue = s => { let h=0; for(let i=0;i<s.length;i++) h=(h*31+s.charCodeAt(i))%360; return h; };
 
 let state = { mods:[], wallpapers:[], wpLoaded:false, wpLoading:false, bg:{kind:'gradient',path:'',scrim:20,title:'跟随设置（渐变）',blur:0,brightness:100,contrast:100,saturation:100,fit:'cover',flip:false,posX:0,posY:0,zoom:100,opacity:100,sound:false,volume:80}, filter:'all', q:'', ready:false, mode:'wall', sub:'lib', lib:{q:'',ratings:new Set(['everyone','pg13','mature','unrated']),types:new Set(['scene','web','video','image','gif']),orient:'all',layout:'card',limit:48}, shop:{items:[],page:1,sort:'trend',days:7,q:'',type:'all',fTypes:new Set(),fAges:new Set(),fCats:new Set(),fSubjects:new Set(),fRes:0}, glass:{enabled:true,preset:'balanced',radius:14,fidelity:80,accent:'#67DCE7',color:'#0D1524',theme:'pure',border:true}, playback:{transition:'fade',transitionMs:1800,rotation:false,rotationMin:10,rate:1,pauseHidden:true,customDir:''} };
@@ -1192,7 +1194,7 @@ function jobDockUpdate(p){
   if(bar) bar.classList.toggle('indet', indet);
   if(fill) fill.style.width = indet ? '36%' : Math.max(0, Math.min(100,pct))+'%';
   let line = p.stage || '进行中';
-  if(p.bytes>0){ line += ' · ' + fmtSize(p.bytes); if(p.speed>0) line += ' · ' + fmtSize(p.speed)+'/s'; }
+  if(p.bytes>0){ line += ' · ' + fmtSize(p.bytes); if(p.total>0) line += ' / ' + fmtSize(p.total); if(p.speed>0) line += ' · ' + fmtSpeed(p.speed); }
   const st=$('#jobStage'); if(st) st.textContent = line;
   const pc=$('#jobPct'); if(pc) pc.textContent = indet ? '' : pct+'%';
 }
@@ -1206,6 +1208,7 @@ function startJob(cmd, args, opt){
     let off=null, timer=null, settled=false;
     const cleanup=()=>{ if(off) off(); clearTimeout(timer); };
     const fail=(e)=>{ if(settled) return; settled=true; cleanup(); jobDockHide(400); rej(e); };
+    const armIdle=()=>{ clearTimeout(timer); timer=setTimeout(()=>fail(new Error('等待后端超时，请稍后重试')), 120000); };
     api(cmd, args).then(r=>{
       const jobId = r && r.jobId;
       if(!jobId){ settled=true; cleanup(); res(r); return; }
@@ -1214,11 +1217,11 @@ function startJob(cmd, args, opt){
       off = apiOn('job:'+jobId, ev=>{
         if(settled) return;
         if(ev.phase==='accepted') return;
-        if(ev.phase==='progress'){ jobDockUpdate(ev); if(o.onProgress){ try{ o.onProgress(ev); }catch(e){} } return; }
+        if(ev.phase==='progress'){ armIdle(); jobDockUpdate(ev); if(o.onProgress){ try{ o.onProgress(ev); }catch(e){} } return; }
         if(ev.phase==='done'){ settled=true; cleanup(); jobDockUpdate({pct:100,stage:'完成'}); jobDockHide(1200); res(ev.data!=null?ev.data:{ok:true}); return; }
         if(ev.phase==='error'){ fail(new Error((ev.stage?ev.stage+'：':'')+(ev.message||'失败'))); }
       });
-      timer = setTimeout(()=>fail(new Error('等待后端超时，请稍后重试')), 95000);
+      armIdle();
     }).catch(e=>{ settled=true; cleanup(); rej(e); });
   });
 }
@@ -1228,7 +1231,11 @@ function cancelCurrentJob(){
   api('jobCancel', {jobId:id}).catch(()=>{ if(b){ b.disabled=false; b.textContent='取消'; } });
 }
 function installModJob(id, name){
-  return startJob('gbInstall', {modId:id}, {title:'安装 MOD · '+(name||('#'+id))});
+  const modId = Number(id);
+  if(!Number.isFinite(modId) || modId <= 0){
+    return Promise.reject(new Error('这个 MOD 缺少有效编号，请刷新列表后重试'));
+  }
+  return startJob('gbInstall', {modId}, {title:'安装 MOD · '+(name||('#'+modId))});
 }
 
 function setLive(ok, txt){

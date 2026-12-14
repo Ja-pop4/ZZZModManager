@@ -249,6 +249,186 @@ if (-not $script:HelpersReady) {
     }
 }
 
+# 1.4.1：GameBanana 大文件并行分段下载器。
+# 单连接实测只有 0.3–0.6 MB/s，且速度抖动很大；8 线程各取 1 MB 分段并行落盘，
+# 实测可到 3–5 MB/s。服务器不支持 Range 时返回 200，调用方会自动回退单连接。
+if (-not ('ZzzRangeDownloader' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Concurrent;
+using System.IO;
+using System.Net;
+using System.Threading;
+
+public sealed class ZzzRangeDownloader : IDisposable
+{
+    private sealed class Chunk
+    {
+        public long Start;
+        public long End;
+        public Chunk(long start, long end) { Start = start; End = end; }
+        public long Length { get { return End - Start + 1; } }
+    }
+
+    private readonly ConcurrentQueue<Chunk> _queue = new ConcurrentQueue<Chunk>();
+    private readonly ConcurrentBag<HttpWebRequest> _requests = new ConcurrentBag<HttpWebRequest>();
+    private readonly object _writeLock = new object();
+    private readonly object _errorLock = new object();
+    private FileStream _file;
+    private long _bytes;
+    private long _total;
+    private volatile bool _cancel;
+    private volatile bool _failed;
+    private volatile bool _done;
+    private string _error = "";
+    private string _url = "";
+    private string _ua = "";
+    private string _referer = "";
+    private int _timeoutMs = 30000;
+
+    public long TotalBytes { get { return _total; } }
+    public long BytesDownloaded { get { return Interlocked.Read(ref _bytes); } }
+    public bool IsDone { get { return _done; } }
+    public bool IsFailed { get { return _failed; } }
+    public string LastError { get { return _error; } }
+
+    public void Cancel()
+    {
+        _cancel = true;
+        foreach (HttpWebRequest req in _requests)
+        {
+            try { req.Abort(); } catch { }
+        }
+    }
+
+    public void Download(string url, string outFile, string ua, string referer, long total, int workers, int chunkSize, int timeoutMs)
+    {
+        if (total <= 0) throw new ArgumentException("total must be > 0");
+        if (workers < 1) workers = 1;
+        if (chunkSize < 65536) chunkSize = 65536;
+        _url = url;
+        _ua = ua;
+        _referer = referer;
+        _total = total;
+        _timeoutMs = timeoutMs;
+        for (long pos = 0; pos < total; pos += chunkSize)
+        {
+            long end = pos + chunkSize - 1;
+            if (end >= total) end = total - 1;
+            _queue.Enqueue(new Chunk(pos, end));
+        }
+        try { ServicePointManager.DefaultConnectionLimit = Math.Max(32, ServicePointManager.DefaultConnectionLimit); } catch { }
+        _file = new FileStream(outFile, FileMode.Create, FileAccess.Write, FileShare.Read);
+        _file.SetLength(total);
+        Thread[] threads = new Thread[workers];
+        for (int i = 0; i < workers; i++)
+        {
+            threads[i] = new Thread(Worker);
+            threads[i].IsBackground = true;
+            threads[i].Start();
+        }
+        for (int i = 0; i < workers; i++) threads[i].Join();
+        try { _file.Flush(); _file.Close(); } catch { }
+        _done = true;
+        if (_cancel) throw new Exception("cancelled");
+        if (_failed) throw new Exception(_error);
+        if (Interlocked.Read(ref _bytes) != total) throw new Exception("incomplete: " + Interlocked.Read(ref _bytes) + "/" + total);
+    }
+
+    private void Worker()
+    {
+        try
+        {
+            Chunk chunk;
+            while (!_cancel && !_failed && _queue.TryDequeue(out chunk))
+            {
+                int attempt = 0;
+                while (true)
+                {
+                    if (_cancel) return;
+                    if (_failed) return;
+                    try { DownloadChunk(chunk); break; }
+                    catch (Exception ex)
+                    {
+                        if (_cancel) return;
+                        attempt++;
+                        if (attempt >= 3) { SetError(ex.Message); return; }
+                        Thread.Sleep(300 * attempt);
+                    }
+                }
+            }
+        }
+        catch (Exception ex) { SetError(ex.Message); }
+    }
+
+    private void DownloadChunk(Chunk chunk)
+    {
+        HttpWebRequest req = (HttpWebRequest)WebRequest.Create(_url);
+        req.Proxy = WebRequest.DefaultWebProxy;
+        if (!String.IsNullOrEmpty(_ua)) req.UserAgent = _ua;
+        if (!String.IsNullOrEmpty(_referer)) req.Referer = _referer;
+        req.AddRange(chunk.Start, chunk.End);
+        req.Timeout = _timeoutMs;
+        req.ReadWriteTimeout = _timeoutMs;
+        req.AllowAutoRedirect = true;
+        req.KeepAlive = true;
+        _requests.Add(req);
+        try
+        {
+            using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+            {
+                if (resp.StatusCode != HttpStatusCode.PartialContent)
+                    throw new Exception("range not supported: HTTP " + (int)resp.StatusCode);
+                using (Stream stream = resp.GetResponseStream())
+                {
+                    byte[] buffer = new byte[65536];
+                    long written = 0;
+                    int read;
+                    while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+                    {
+                        if (_cancel) return;
+                        if (_failed) return;
+                        lock (_writeLock)
+                        {
+                            _file.Position = chunk.Start + written;
+                            _file.Write(buffer, 0, read);
+                        }
+                        written += read;
+                        Interlocked.Add(ref _bytes, read);
+                    }
+                    if (written != chunk.Length)
+                        throw new Exception("chunk incomplete: " + written + "/" + chunk.Length);
+                }
+            }
+        }
+        finally
+        {
+            HttpWebRequest removed;
+            _requests.TryTake(out removed);
+        }
+    }
+
+    private void SetError(string message)
+    {
+        lock (_errorLock)
+        {
+            if (!_failed)
+            {
+                _failed = true;
+                _error = message;
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        _cancel = true;
+        try { if (_file != null) _file.Close(); } catch { }
+    }
+}
+'@ -ErrorAction Stop
+}
+
 # 绝区零观感字体工厂：-Heavy 取超粗展示体（Noto Sans SC Black），否则常规黑体
 function New-ZzzFont([float]$size, [switch]$Heavy) {
     if ('ZzzFont' -as [type]) {
@@ -3290,34 +3470,125 @@ function Get-DownloadMirrors([string]$Url, [string]$Referer = '', [string]$FileN
     return @($list)
 }
 
-function Download-GBFileSingle([string]$url, [string]$outFile, [string]$referer, $dlForm) {
+function Download-GBFileSingle([string]$url, [string]$outFile, [string]$referer, $dlForm, [long]$totalBytes = 0) {
     $script:DownloadCancelled = $false
+
+    # 1.4.1：4 MB 以上优先并行分段。GameBanana 单连接经常只有 0.3–0.6 MB/s，
+    # 8 线程各取 1 MB 分段并行落盘可稳定到 3–5 MB/s；失败自动回退单连接。
+    if ($totalBytes -ge 4MB) {
+        $rangeErr = ''
+        $rangeDownloader = $null
+        $rangePs = $null
+        $rangeHandle = $null
+        try {
+            $rangeDownloader = New-Object ZzzRangeDownloader
+            $rangePs = [powershell]::Create()
+            $null = $rangePs.AddScript({
+                param($dl, $u, $o, $ua, $ref, $total)
+                $dl.Download($u, $o, $ua, $ref, $total, 8, 1048576, 30000)
+            }).AddParameters(@{ dl = $rangeDownloader; u = $url; o = $outFile; ua = $script:UA; ref = $referer; total = $totalBytes })
+            $rangeHandle = $rangePs.BeginInvoke()
+            $rangeT0 = Get-Date
+            $rangeLastAt = Get-Date
+            $rangeLastBytes = 0L
+            $rangeSpd = 0L
+            while (-not $rangeHandle.IsCompleted) {
+                [System.Windows.Forms.Application]::DoEvents()
+                Start-Sleep -Milliseconds 120
+                if ($script:DownloadCancelled) {
+                    $script:DownloadCancelled = $false
+                    try { $rangeDownloader.Cancel() } catch {}
+                    try { $rangePs.Stop() } catch {}
+                    throw '已取消下载'
+                }
+                if ($script:JobCancelFile -and (Test-Path -LiteralPath $script:JobCancelFile)) {
+                    try { $rangeDownloader.Cancel() } catch {}
+                    try { $rangePs.Stop() } catch {}
+                    throw '已取消下载'
+                }
+                if (((Get-Date) - $rangeT0).TotalSeconds -gt 1800) {
+                    try { $rangeDownloader.Cancel() } catch {}
+                    try { $rangePs.Stop() } catch {}
+                    throw '下载超时（30 分钟没有完成）'
+                }
+                if ($dlForm -and $dlForm.Tag) {
+                    try { $dlForm.Tag.Text = ('正在下载 … 已用 {0:0} 秒（请勿关闭）' -f ((Get-Date) - $rangeT0).TotalSeconds) } catch {}
+                }
+                if ($script:JobProgressFile) {
+                    try {
+                        if (((Get-Date) - $rangeLastAt).TotalMilliseconds -ge 500) {
+                            $sz = [long]$rangeDownloader.BytesDownloaded
+                            $dt = ((Get-Date) - $rangeLastAt).TotalSeconds
+                            if ($dt -gt 0.05 -and $sz -ge $rangeLastBytes) {
+                                $inst = [long](($sz - $rangeLastBytes) / $dt)
+                                if ($rangeSpd -le 0) { $rangeSpd = $inst } else { $rangeSpd = [long]($rangeSpd * 0.4 + $inst * 0.6) }
+                            } elseif ($sz -lt $rangeLastBytes) { $rangeSpd = 0L }
+                            $pctNow = [int](5 + 45 * ([Math]::Min(1.0, ($sz / [double]$totalBytes))))
+                            Write-JobProgress $pctNow '下载中' $sz $totalBytes $rangeSpd
+                            $rangeLastAt = Get-Date
+                            $rangeLastBytes = $sz
+                        }
+                    } catch {}
+                }
+            }
+            try { $rangePs.EndInvoke($rangeHandle) } catch { throw }
+            if ($rangePs.Streams.Error.Count -gt 0) { throw [string]$rangePs.Streams.Error[0] }
+            if ($rangeDownloader.IsFailed) { throw [string]$rangeDownloader.LastError }
+            if ($rangeDownloader.BytesDownloaded -ne $totalBytes) { throw ('分段下载字节数不符: ' + $rangeDownloader.BytesDownloaded + '/' + $totalBytes) }
+            $rangeLen = 0L
+            try { $rangeLen = (Get-Item -LiteralPath $outFile -ErrorAction SilentlyContinue).Length } catch {}
+            if ($rangeLen -ne $totalBytes) { throw ('分段下载长度不符: ' + $rangeLen + '/' + $totalBytes) }
+            Write-Log ('下载通道: 并行分段 8 线程 | ' + $url)
+            return
+        } catch {
+            $rangeErr = $_.Exception.Message
+            if ($rangeErr -like '*已取消*' -or $rangeErr -like '*cancelled*') { throw '已取消下载' }
+            Write-Log ('并行分段失败，回退单连接: ' + $rangeErr)
+            try { if ($rangeDownloader) { $rangeDownloader.Cancel() } } catch {}
+            try { if ($rangePs) { $rangePs.Stop() } } catch {}
+            Remove-Item -LiteralPath $outFile -Force -ErrorAction SilentlyContinue
+        } finally {
+            try { if ($rangePs) { $rangePs.Dispose() } } catch {}
+            try { if ($rangeDownloader) { $rangeDownloader.Dispose() } } catch {}
+        }
+    }
+
     $ps = [powershell]::Create()
     $null = $ps.AddScript({
         param($u, $o, $ua, $ref)
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls11
         $e1 = ''; $e2 = ''
+        # 1.4.1：WebClient 走流式落盘，实测比 Invoke-WebRequest -OutFile 快一个数量级。
+        # 原来先跑 IWR，IWR 虽能成功但只有 0.3–0.6 MB/s，导致 WebClient 兜底永远不执行。
+        try {
+            $wc = New-Object System.Net.WebClient
+            $wc.Proxy = [System.Net.WebRequest]::DefaultWebProxy
+            if ($ua) { $wc.Headers.Add('User-Agent', $ua) }
+            if ($ref) { $wc.Headers.Add('Referer', $ref) }
+            $wc.DownloadFile($u, $o)
+            if ((Get-Item -LiteralPath $o -ErrorAction SilentlyContinue).Length -gt 0) { return }
+        } catch {
+            $e1 = $_.Exception.Message
+            Remove-Item -LiteralPath $o -Force -ErrorAction SilentlyContinue
+        }
         try {
             Invoke-WebRequest -Uri $u -OutFile $o -UserAgent $ua -Headers @{ Referer = $ref } -MaximumRedirection 10 -TimeoutSec 1800 -UseBasicParsing -ErrorAction Stop
             if ((Get-Item -LiteralPath $o -ErrorAction SilentlyContinue).Length -gt 0) { return }
-        } catch { $e1 = $_.Exception.Message }
-        try {
-            $wc = (New-Object System.Net.WebClient -Property @{ Proxy = [System.Net.WebRequest]::DefaultWebProxy })
-            $wc.Headers.Add('User-Agent', $ua)
-            $wc.Headers.Add('Referer', $ref)
-            $wc.DownloadFile($u, $o)
-            if ((Get-Item -LiteralPath $o -ErrorAction SilentlyContinue).Length -gt 0) { return }
-        } catch { $e2 = $_.Exception.Message }
+        } catch {
+            $e2 = $_.Exception.Message
+            Remove-Item -LiteralPath $o -Force -ErrorAction SilentlyContinue
+        }
         $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
         if (-not (Test-Path -LiteralPath $curl)) { $curl = 'curl.exe' }
         $null = Start-Process -FilePath $curl -ArgumentList '-s', '-L', '--noproxy', '*', '--max-time', '1800', '-A', $ua, '-e', $ref, '-o', ('"{0}"' -f $o), ('"{0}"' -f $u) -Wait -WindowStyle Hidden -ErrorAction SilentlyContinue
         if ((Get-Item -LiteralPath $o -ErrorAction SilentlyContinue).Length -gt 0) { return }
-        throw ('下载失败 | PowerShell: ' + $e1 + ' | WebClient: ' + $e2 + ' | curl: 无输出')
+        throw ('下载失败 | WebClient: ' + $e1 + ' | PowerShell: ' + $e2 + ' | curl: 无输出')
     }).AddParameters(@{ u = $url; o = $outFile; ua = $script:UA; ref = $referer })
     $h = $ps.BeginInvoke()
     $t0 = Get-Date
     $lastAt = Get-Date
     $lastBytes = 0L
+    $spd = 0L
     while (-not $h.IsCompleted) {
         [System.Windows.Forms.Application]::DoEvents()
         Start-Sleep -Milliseconds 120
@@ -3342,16 +3613,24 @@ function Download-GBFileSingle([string]$url, [string]$outFile, [string]$referer,
                 $dlForm.Tag.Text = ('正在下载 … 已用 {0:0} 秒（请勿关闭）' -f ((Get-Date) - $t0).TotalSeconds)
             }
         } catch {}
-        # 1.4.0：作业模式下把已下载字节数/速度写进进度文件，前端能画进度条。
+        # 1.4.1：带上文件总大小，下载阶段显示百分比；速度用最近 0.5 秒的瞬时值平滑。
         if ($script:JobProgressFile) {
             try {
                 if (((Get-Date) - $lastAt).TotalMilliseconds -ge 500) {
                     $sz = 0L
                     try { if (Test-Path -LiteralPath $outFile) { $sz = (Get-Item -LiteralPath $outFile).Length } } catch {}
                     $dt = ((Get-Date) - $lastAt).TotalSeconds
-                    $spd = 0L
-                    if ($dt -gt 0 -and $sz -ge $lastBytes) { $spd = [long](($sz - $lastBytes) / $dt) }
-                    Write-JobProgress (-1) '下载中' $sz 0 $spd
+                    # 1.4.1：显示“最近 0.5 秒”的实时速度，而不是从 0 开始累计的平均值。
+                    # 不设任何上限；用户宽带/代理跑多快就显示多快。轻微平滑，避免文件系统采样跳动。
+                    if ($dt -gt 0.05 -and $sz -ge $lastBytes) {
+                        $inst = [long](($sz - $lastBytes) / $dt)
+                        if ($spd -le 0) { $spd = $inst } else { $spd = [long]($spd * 0.4 + $inst * 0.6) }
+                    } elseif ($sz -lt $lastBytes) { $spd = 0L }
+                    $pctNow = -1
+                    if ($totalBytes -gt 0) {
+                        $pctNow = [int](5 + 45 * ([Math]::Min(1.0, ($sz / [double]$totalBytes))))
+                    }
+                    Write-JobProgress $pctNow '下载中' $sz $totalBytes $spd
                     $lastAt = Get-Date
                     $lastBytes = $sz
                 }
@@ -3359,17 +3638,22 @@ function Download-GBFileSingle([string]$url, [string]$outFile, [string]$referer,
         }
     }
     try { $ps.EndInvoke($h) } catch { $ps.Dispose(); throw }
+    if ($ps.Streams.Error.Count -gt 0) {
+        $singleErr = [string]$ps.Streams.Error[0]
+        $ps.Dispose()
+        throw $singleErr
+    }
     $ps.Dispose()
 }
 
-function Download-GBFile([string]$url, [string]$outFile, [string]$referer, $dlForm, [string]$fileName = '') {
+function Download-GBFile([string]$url, [string]$outFile, [string]$referer, $dlForm, [string]$fileName = '', [long]$totalBytes = 0) {
     # 代理优先，代理失败再直连；每条线路内部按实际 CDN / dl 跳转顺序尝试。
     $lastError = '未知错误'
     Set-ZzzPreferredNetwork
     $candidates = @(Get-DownloadMirrors $url $referer $fileName)
     foreach ($u in $candidates) {
         try {
-            Download-GBFileSingle $u $outFile $referer $dlForm
+            Download-GBFileSingle $u $outFile $referer $dlForm $totalBytes
             $script:LastGBRoute = $(if (Test-ZzzSystemProxy) { 'proxy' } else { 'direct' })
             return
         } catch {
@@ -3382,7 +3666,7 @@ function Download-GBFile([string]$url, [string]$outFile, [string]$referer, $dlFo
             Set-ZzzDirectNetwork
             foreach ($u in $candidates) {
                 try {
-                    Download-GBFileSingle $u $outFile $referer $dlForm
+                    Download-GBFileSingle $u $outFile $referer $dlForm $totalBytes
                     $script:LastGBRoute = $(if ($u -match '^https://files\.gamebanana\.com/') { 'official-cdn' } else { 'direct' })
                     return
                 } catch {
@@ -3494,7 +3778,7 @@ function Install-FromGameBanana([string]$inputText, [switch]$Auto) {
     [System.Windows.Forms.Application]::DoEvents()
     $dlErr = $null
     try {
-        Download-GBFile ([string]$file._sDownloadUrl) $tmp ([string]$p._sProfileUrl) $dlForm ([string]$file._sFile)
+        Download-GBFile ([string]$file._sDownloadUrl) $tmp ([string]$p._sProfileUrl) $dlForm ([string]$file._sFile) ([long]$file._nFilesize)
     } catch { $dlErr = $_ } finally { $dlForm.Close() }
 
     if ($dlErr) {
@@ -7477,7 +7761,7 @@ function Get-GbFeedItems([int]$Page, [string]$Sort, [string]$Search, [int]$CatId
 
 
 function Install-GBModHeadless([int]$Id) {
-    if ($Id -le 0) { throw '无效的 MOD 编号' }
+    if ($Id -le 0) { throw '这个 MOD 缺少有效编号，请刷新列表后重试' }
     $p = Get-GBProfile $Id
     if (-not $p -or -not $p._sName) { throw ('没读到 MOD 信息（#' + $Id + '），可能不存在或网络异常') }
     if ($p._aGame -and $p._aGame._idRow -and ([int]$p._aGame._idRow -ne [int]$script:GBGameId)) {
@@ -7493,7 +7777,7 @@ function Install-GBModHeadless([int]$Id) {
     try {
         # 代理 -> 直连 -> 官方 CDN；下载后核对官方 MD5。
         Write-JobProgress 5 '准备下载' 0 0 0
-        Download-GBFile ([string]$file._sDownloadUrl) $tmp ([string]$p._sProfileUrl) $null ([string]$file._sFile)
+        Download-GBFile ([string]$file._sDownloadUrl) $tmp ([string]$p._sProfileUrl) $null ([string]$file._sFile) ([long]$file._nFilesize)
         if (-not (Test-Path -LiteralPath $tmp) -or (Get-Item -LiteralPath $tmp).Length -lt 1) { throw '下载失败或文件为空' }
         Write-JobProgress 55 '下载完成，校验中' ([long](Get-Item -LiteralPath $tmp).Length) ([long](Get-Item -LiteralPath $tmp).Length) 0
         if (Test-IsHtmlFile $tmp) { throw 'GameBanana 返回了网页而非压缩包（可能需要登录/验证）' }
@@ -11717,12 +12001,13 @@ function Get-ZzzJobRoot {
 
 function Send-UiEvent($evt) { Send-UiReply $evt }
 
-function Start-UiJob([string]$cmd, $args) {
+# 注意：不要把这个参数命名为 $args；PowerShell 的自动 $args 会吞掉作业负载。
+function Start-UiJob([string]$cmd, $jobArgs) {
     $root = Get-ZzzJobRoot
     $jobId = 'job-' + (Get-Date -Format 'yyyyMMddHHmmss') + '-' + (Get-Random -Minimum 1000 -Maximum 9999)
     $dir = Join-Path $root $jobId
     $null = New-Item -ItemType Directory -Path $dir -Force
-    $req = [pscustomobject]@{ cmd = $cmd; args = $args; appDir = [string]$script:AppDir; createdAt = (Get-Date).ToString('s') }
+    $req = [pscustomobject]@{ cmd = $cmd; args = $jobArgs; appDir = [string]$script:AppDir; createdAt = (Get-Date).ToString('s') }
     [IO.File]::WriteAllText((Join-Path $dir 'request.json'), ($req | ConvertTo-Json -Depth 6 -Compress), (New-Object System.Text.UTF8Encoding($false)))
     $scriptPath = [string]$script:ScriptPath
     if (-not $scriptPath) { $scriptPath = [string]$PSCommandPath }
@@ -12260,7 +12545,7 @@ function Export-ZzzDiag {
     } catch {}
     try {
         $info = [pscustomobject]@{
-            version = '1.4.0'
+            version = '1.4.1'
             appDir = [string]$script:AppDir
             ps = [string]$PSVersionTable.PSVersion
             os = [string][Environment]::OSVersion.Version
@@ -12280,6 +12565,34 @@ function Export-ZzzDiag {
     return [pscustomobject]@{ path = $zip; name = (Split-Path -Leaf $zip); dir = (Split-Path -Parent $zip) }
 }
 
+if (-not ('ZzzStdinPump' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Concurrent;
+using System.IO;
+using System.Text;
+using System.Threading;
+
+public static class ZzzStdinPump {
+    public static BlockingCollection<string> Start() {
+        var q = new BlockingCollection<string>();
+        var t = new Thread(() => {
+            try {
+                var r = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
+                string line;
+                while ((line = r.ReadLine()) != null) q.Add(line);
+            } catch { }
+            finally { try { q.CompleteAdding(); } catch { } }
+        });
+        t.IsBackground = true;
+        t.Name = "zzz-stdin";
+        t.Start();
+        return q;
+    }
+}
+'@
+}
+
 function Start-UiBridge {
     # 常驻后端：一行一个 JSON 请求，一行一个 JSON 回复
     try { [Console]::InputEncoding = New-Object System.Text.UTF8Encoding($false) } catch {}
@@ -12291,21 +12604,22 @@ function Start-UiBridge {
     Write-BridgeLog 'bridge repair done'
     Send-UiReply ([pscustomobject]@{ id = 0; ok = $true; ready = $true })
     $script:UiJobs = @{}
-    # 1.4.0：同步 ReadLine 会让下载/翻译把整条桥堵死（前端 45s 后报“后端没有响应”）。
-    # 改成异步读 + 120ms 心跳，心跳里推进作业进度和翻译队列。
-    $reader = [Console]::In
-    $pending = $null
+    # 1.4.1：Console.In.ReadLineAsync 在 stdin 上会同步阻塞，下载期间进度事件只能等
+    # 下一条命令到达才一起冲出去（看起来像卡在 950 KB/s）。改为独立线程阻塞读 + 队列，
+    # 主循环每 80ms 取一次命令，即使没有输入也持续推送作业进度。
+    $inbox = $null
+    try { $inbox = [ZzzStdinPump]::Start() } catch { Write-BridgeLog ('stdin pump failed: ' + $_.Exception.Message) }
+    if (-not $inbox) { $inbox = New-Object 'System.Collections.Concurrent.BlockingCollection[string]' }
     while ($true) {
-        try { if (-not $pending) { $pending = $reader.ReadLineAsync() } } catch { break }
         $line = $null
-        if ($pending -and $pending.Wait(120)) {
-            try { $line = $pending.Result } catch { break }
-            $pending = $null
-            if ($null -eq $line) { break }
-        }
+        $got = $false
+        try { $got = $inbox.TryTake([ref]$line, 80) } catch { break }
         try { Update-UiJobs } catch { Write-BridgeLog ('jobs pump: ' + $_.Exception.Message) }
         try { Update-UiTranslate } catch { Write-BridgeLog ('translate pump: ' + $_.Exception.Message) }
-        if ($null -eq $line) { continue }
+        if (-not $got) {
+            if ($inbox.IsCompleted) { break }
+            continue
+        }
         if ($line.Trim() -eq '') { continue }
         if ([int][char]$line[0] -eq 0xFEFF) { $line = $line.Substring(1) }
         $id = 0
@@ -12605,7 +12919,11 @@ function Start-UiBridge {
                     Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ jobId = $trJob; count = $texts.Count; async = $true }) })
                 }
                 'gbInstall' {
-                    $jobId = Start-UiJob 'gbInstall' ([pscustomobject]@{ modId = [int]$req.modId; name = [string]$req.name })
+                    $modId = 0
+                    if (-not [int]::TryParse(([string]$req.modId).Trim(), [ref]$modId) -or $modId -le 0) {
+                        throw '这个 MOD 缺少有效编号，请刷新列表后重试'
+                    }
+                    $jobId = Start-UiJob 'gbInstall' ([pscustomobject]@{ modId = $modId; name = [string]$req.name })
                     Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ jobId = $jobId; async = $true }) })
                 }
                 'jobCancel' {

@@ -226,7 +226,7 @@ static class Installer
                 string exe = Path.Combine(dir, "绝区零MOD管理器.exe");
                 string uninstall = Path.Combine(dir, "卸载绝区零MOD管理器.exe");
                 key.SetValue("DisplayName", "绝区零mod管理器");
-                key.SetValue("DisplayVersion", "1.4");
+                key.SetValue("DisplayVersion", "1.4.1");
                 key.SetValue("DisplayIcon", exe);
                 key.SetValue("InstallLocation", dir);
                 key.SetValue("UninstallString", "\"" + uninstall + "\"");
