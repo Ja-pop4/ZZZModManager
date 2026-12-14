@@ -645,13 +645,24 @@ namespace ZzzWebShell
                             }
                             if (cmd == "pickFile")
                             {
+                                object titleObj, filterObj, initialObj, targetObj;
+                                jo.TryGetValue("title", out titleObj);
+                                jo.TryGetValue("filter", out filterObj);
+                                jo.TryGetValue("initial", out initialObj);
+                                jo.TryGetValue("target", out targetObj);
+                                string pickTitle = titleObj as string;
+                                string pickFilter = filterObj as string;
+                                string pickInitial = initialObj as string;
+                                string pickTarget = targetObj as string;
                                 var dlg = new OpenFileDialog();
-                                dlg.Title = "选择 MOD 安装包";
-                                dlg.Filter = "MOD 压缩包|*.zip;*.7z;*.rar|所有文件|*.*";
+                                dlg.Title = string.IsNullOrEmpty(pickTitle) ? "选择 MOD 安装包" : pickTitle;
+                                dlg.Filter = string.IsNullOrEmpty(pickFilter) ? "MOD 压缩包|*.zip;*.7z;*.rar|所有文件|*.*" : pickFilter;
+                                try { if (!string.IsNullOrEmpty(pickInitial) && Directory.Exists(pickInitial)) dlg.InitialDirectory = pickInitial; } catch { }
                                 if (dlg.ShowDialog(Host) == DialogResult.OK)
                                 {
                                     string picked = new JavaScriptSerializer().Serialize(dlg.FileName);
-                                    View.CoreWebView2.ExecuteScriptAsync("window.__zzzPick && window.__zzzPick(" + picked + ")");
+                                    string pickedTarget = string.IsNullOrEmpty(pickTarget) ? "null" : new JavaScriptSerializer().Serialize(pickTarget);
+                                    View.CoreWebView2.ExecuteScriptAsync("window.__zzzPick && window.__zzzPick(" + picked + "," + pickedTarget + ")");
                                 }
                                 return;
                             }

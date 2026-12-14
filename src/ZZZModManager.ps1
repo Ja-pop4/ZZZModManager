@@ -606,6 +606,169 @@ function Write-Utf8NoBom([string]$path, [string]$text) {
 }
 
 # ----------------------------------------------------------------------------
+# 7-Zip 探测：安装版 / 便携版 / PATH / 注册表 / 自定义目录统一走这里
+# ----------------------------------------------------------------------------
+$script:Zzz7zProbeCache = @{}
+
+function Get-Zzz7zInfo([string]$Path) {
+    $p = ([string]$Path).Trim().Trim('"')
+    if (-not $p) { return $null }
+    try { $p = [IO.Path]::GetFullPath($p) } catch { return $null }
+    if ($script:Zzz7zProbeCache.ContainsKey($p)) { return $script:Zzz7zProbeCache[$p] }
+    $info = $null
+    try {
+        if (Test-Path -LiteralPath $p -PathType Leaf) {
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = $p
+            $psi.Arguments = 'i'
+            $psi.UseShellExecute = $false
+            $psi.CreateNoWindow = $true
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $proc = [System.Diagnostics.Process]::Start($psi)
+            try {
+                $outTask = $proc.StandardOutput.ReadToEndAsync()
+                $null = $proc.StandardError.ReadToEndAsync()
+                if ($proc.WaitForExit(3000)) {
+                    $proc.WaitForExit()
+                    $outText = ''
+                    try { $outText = [string]$outTask.Result } catch {}
+                    if ($proc.ExitCode -eq 0 -and $outText -match '(?i)7-Zip') {
+                        $ver = ''
+                        foreach ($line in @($outText -split "`r?`n")) {
+                            $t = $line.Trim()
+                            if ($t) {
+                                if ($t -match '^7-Zip\s+([0-9][0-9A-Za-z\.\-]*)') { $ver = $Matches[1] }
+                                break
+                            }
+                        }
+                        $info = @{ Path = $p; Version = $ver }
+                    }
+                } else {
+                    try { $proc.Kill() } catch {}
+                }
+            } finally {
+                try { if ($proc -and -not $proc.HasExited) { $proc.Kill() } } catch {}
+                try { $proc.Dispose() } catch {}
+            }
+        }
+    } catch {}
+    # 只缓存成功结果：用户装好 7-Zip 后无需重启管理器；失效路径由 -Refresh 重新探测。
+    if ($info) { $script:Zzz7zProbeCache[$p] = $info } else { [void]$script:Zzz7zProbeCache.Remove($p) }
+    return $info
+}
+
+function Test-Zzz7zExe([string]$Path) {
+    return ($null -ne (Get-Zzz7zInfo $Path))
+}
+
+function Get-Zzz7zCandidates([string]$Preferred) {
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $out = New-Object System.Collections.ArrayList
+    $add = {
+        param([string]$p)
+        if (-not $p) { return }
+        $p = $p.Trim().Trim('"')
+        if (-not $p) { return }
+        try { $p = [IO.Path]::GetFullPath($p) } catch {}
+        if ($seen.Add($p)) { [void]$out.Add($p) }
+    }
+    $pref = ([string]$Preferred).Trim().Trim('"')
+    if ($pref) {
+        & $add $pref
+        try { if (Test-Path -LiteralPath $pref -PathType Container) { & $add (Join-Path $pref '7z.exe') } } catch {}
+    }
+    foreach ($rel in @('tools\7z.exe', '7z.exe', '7z\7z.exe')) {
+        try { & $add (Join-Path $script:AppDir $rel) } catch {}
+    }
+    foreach ($base in @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramW6432)) {
+        if ($base) { try { & $add (Join-Path $base '7-Zip\7z.exe') } catch {} }
+    }
+    if ($env:LOCALAPPDATA) {
+        try { & $add (Join-Path $env:LOCALAPPDATA 'Programs\7-Zip\7z.exe') } catch {}
+    }
+    foreach ($k in @('HKLM:\SOFTWARE\7-Zip', 'HKLM:\SOFTWARE\WOW6432Node\7-Zip', 'HKCU:\Software\7-Zip')) {
+        try {
+            $rp = Get-ItemProperty -LiteralPath $k -ErrorAction Stop
+            foreach ($vn in @('Path', 'Path64', 'Path32')) {
+                try {
+                    $dir = [string]$rp.$vn
+                    if ($dir) {
+                        $dir = [Environment]::ExpandEnvironmentVariables($dir.Trim().Trim('"'))
+                        if ($dir) { & $add (Join-Path $dir '7z.exe') }
+                    }
+                } catch {}
+            }
+        } catch {}
+    }
+    foreach ($k in @(
+        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\7zFM.exe',
+        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\7zFM.exe',
+        'HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths\7zFM.exe',
+        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\7z.exe',
+        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\7z.exe',
+        'HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths\7z.exe'
+    )) {
+        try {
+            $ik = Get-Item -LiteralPath $k -ErrorAction Stop
+            $val = [string]$ik.GetValue('')
+            if ($val) {
+                $val = [Environment]::ExpandEnvironmentVariables($val.Trim().Trim('"'))
+                if ($val -match '\.exe$') { & $add (Join-Path (Split-Path -Parent $val) '7z.exe') }
+            }
+        } catch {}
+    }
+    try {
+        $g = Get-Command '7z.exe' -ErrorAction SilentlyContinue
+        if ($g) { & $add ([string]$g.Source) }
+    } catch {}
+    try {
+        foreach ($drv in [IO.DriveInfo]::GetDrives()) {
+            if ($drv.DriveType -ne [IO.DriveType]::Fixed) { continue }
+            $root = $drv.RootDirectory.FullName
+            try { & $add (Join-Path $root '7-Zip\7z.exe') } catch {}
+            try {
+                foreach ($d in @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue)) {
+                    if ($d.Name -match '(?i)^7-?zip') { & $add (Join-Path $d.FullName '7z.exe') }
+                }
+            } catch {}
+        }
+    } catch {}
+    return $out.ToArray()
+}
+
+function Find-ZzzSevenZip([string]$Preferred) {
+    foreach ($c in @(Get-Zzz7zCandidates $Preferred)) {
+        $info = Get-Zzz7zInfo $c
+        if ($info) { return $info }
+    }
+    return $null
+}
+
+function Resolve-ZzzSevenZip([switch]$Persist, [switch]$Refresh) {
+    if ($Refresh) { $script:Zzz7zProbeCache = @{} }
+    $cur = ''
+    try { if ($script:Settings) { $cur = [string]$script:Settings.sevenZip } } catch {}
+    $info = $null
+    if ($cur) { $info = Get-Zzz7zInfo $cur }
+    if (-not $info) {
+        $found = Find-ZzzSevenZip $cur
+        if ($found) {
+            $info = $found
+            if ([string]$found.Path -ne $cur) {
+                try {
+                    $script:Settings.sevenZip = [string]$found.Path
+                    $suffix = if ($cur) { '（原路径失效：' + $cur + '）' } else { '' }
+                    Write-Log ('7-Zip 自动探测：' + $found.Path + $suffix)
+                    if ($Persist) { try { Save-Settings } catch { Write-Log ('保存 7-Zip 路径失败：' + $_.Exception.Message) } }
+                } catch {}
+            }
+        }
+    }
+    return $info
+}
+
+# ----------------------------------------------------------------------------
 # 设置
 # ----------------------------------------------------------------------------
 # ---- 便携默认值：换台电脑也能直接跑。路径全部现场探测，绝不写死某台机器的盘符/用户名 ----
@@ -645,13 +808,10 @@ function Get-ZzzPortableDefaults {
     }
 
     # ② 7-Zip（安装版 / 便携版 / PATH / 本程序目录）
+    # ② 7-Zip（安装版 / 便携版 / PATH / 注册表 / 自定义目录）
     $seven = ''
-    $sc = New-Object System.Collections.ArrayList
-    if ($pf)   { [void]$sc.Add((Join-Path $pf '7-Zip\7z.exe')) }
-    if ($pf86) { [void]$sc.Add((Join-Path $pf86 '7-Zip\7z.exe')) }
-    [void]$sc.Add((Join-Path $script:AppDir '7z.exe'))
-    try { $g = Get-Command '7z.exe' -ErrorAction SilentlyContinue; if ($g) { [void]$sc.Add([string]$g.Source) } } catch {}
-    foreach ($c in @($sc)) { if ($c -and (Test-Path -LiteralPath $c)) { $seven = $c; break } }
+    $zinfo = Find-ZzzSevenZip
+    if ($zinfo) { $seven = [string]$zinfo.Path }
 
     # ③ XXMI Launcher（用于"启动游戏"）
     $xxmi = ''
@@ -760,6 +920,11 @@ try {
 
 function Save-Settings {
     Write-Utf8NoBom $script:SettingsFile (($script:Settings | ConvertTo-Json -Depth 8))
+}
+
+# 旧版 settings.json 里的 sevenZip 可能为空或已失效：启动时自动重新探测一次（有效的自定义路径不会被覆盖）。
+if (-not $script:SettingsFileMissing) {
+    try { $null = Resolve-ZzzSevenZip -Persist } catch { Write-Log ('7-Zip 启动探测失败：' + $_.Exception.Message) }
 }
 
 # ---- 窗口适配：1080p / 2K / 4K 三档，文字与控件一起缩放 ----
@@ -1909,6 +2074,7 @@ function Get-CharCn([string]$en) {
     if (-not $en) { return '' }
     $k = $en.Trim()
     if (-not $k) { return '' }
+    try { if ($script:CharNameCn -and $script:CharNameCn.ContainsKey($k.ToLowerInvariant())) { return [string]$script:CharNameCn[$k.ToLowerInvariant()] } } catch {}
     if (-not $script:CharCnMap) {
         $m = @{}
         try {
@@ -1926,6 +2092,266 @@ function Get-CharCn([string]$en) {
         if ($k -like ('*' + $kk + '*')) { return [string]$script:CharCnMap[$kk] }
     }
     return ''
+}
+
+# ----------------------------------------------------------------------------
+# 已安装 MOD 分组：GameBanana 根分类（角色皮肤 / 邦布皮肤 / 用户界面 / 其他杂项）
+# ----------------------------------------------------------------------------
+$script:KnownGbClassById = @{
+    '619073' = @{ root = 'Character Skins'; cat = 'Belle' }
+    '752531' = @{ root = 'Bangboo Skins'; cat = 'Eous' }
+    '755582' = @{ root = 'Character Skins'; cat = 'Nekomiya Mana' }
+    '564149' = @{ root = 'Character Skins'; cat = 'Nicole Demara' }
+    '586745' = @{ root = 'Character Skins'; cat = 'Qingyi' }
+    '531649' = @{ root = 'Other/Misc'; cat = 'Other/Misc' }
+    '751901' = @{ root = 'Character Skins'; cat = 'Dracaene Sunbringer' }
+    '561629' = @{ root = 'Character Skins'; cat = 'Jane Doe' }
+    '710452' = @{ root = 'UI'; cat = 'UI' }
+    '742422' = @{ root = 'Character Skins'; cat = 'Zhu Yuan' }
+    '703295' = @{ root = 'UI'; cat = 'UI' }
+    '735935' = @{ root = 'UI'; cat = 'UI' }
+    '658778' = @{ root = 'UI'; cat = 'UI' }
+}
+# 角色英文名（GameBanana 分类名）→ 中文。只用于显示；找不到就回退英文，不猜。
+$script:CharNameCn = @{
+    'anby' = '安比'; 'anby demara' = '安比'
+    'nicole' = '妮可'; 'nicole demara' = '妮可'
+    'nekomata' = '猫又'; 'nekomiya mana' = '猫又'
+    'koleda' = '珂蕾妲'; 'koleda belobog' = '珂蕾妲'
+    'corin' = '可琳'; 'corin wickes' = '可琳'
+    'rina' = '丽娜'; 'alexandrina sebastiane' = '丽娜'
+    'ellen' = '艾莲'; 'ellen joe' = '艾莲'
+    'lycaon' = '莱卡恩'; 'von lycaon' = '莱卡恩'
+    'lucy' = '露西'; 'luciana de montefio' = '露西'
+    'piper' = '派派'; 'piper wheel' = '派派'
+    'grace' = '格莉丝'; 'grace howard' = '格莉丝'
+    'jane' = '简·杜'; 'jane doe' = '简·杜'
+    'qingyi' = '青衣'
+    'zhu yuan' = '朱鸢'
+    'caesar' = '凯撒'; 'caesar king' = '凯撒'
+    'burnice' = '柏妮思'; 'burnice white' = '柏妮思'
+    'yanagi' = '月城柳'; 'yanagi tsukishiro' = '月城柳'
+    'harumasa' = '悠真'; 'asaba harumasa' = '悠真'
+    'miyabi' = '星见雅'; 'hoshimi miyabi' = '星见雅'
+    'astra' = '耀嘉音'; 'astra yao' = '耀嘉音'
+    'evelyn' = '伊芙琳'; 'evelyn chevalier' = '伊芙琳'
+    'trigger' = '扳机'
+    'pulchra' = '波可娜'; 'pulchra fellini' = '波可娜'
+    'vivian' = '薇薇安'; 'vivian banshee' = '薇薇安'
+    'yixuan' = '仪玄'
+    'ju fufu' = '橘福福'
+    'lucia' = '卢西娅'; 'lucia elowen' = '卢西娅'
+    'alice' = '爱丽丝·泰姆菲尔德'; 'alice thymefield' = '爱丽丝·泰姆菲尔德'
+    'yuzuha' = '浮波柚叶'; 'yuzuha ukinami' = '浮波柚叶'
+    'sunbringer' = '太阳使者'
+    'dracaene' = '德拉塞恩'; 'dracaene sunbringer' = '德拉塞恩'
+    'eldreda' = '艾尔黛拉'; 'eldreda sunbringer' = '艾尔黛拉'
+    'lindverne' = '林德芙'; 'lindverne sunbringer' = '林德芙'
+    'robin' = '罗宾'
+    'kafka' = '卡芙卡'
+    'sigrid' = '希格莉德'; "sigrid de l'azur" = '希格莉德'
+    'dialyn' = '黛琳'
+    'yidhari' = '伊德海莉'; 'yidhari murphy' = '伊德海莉'
+    'belle' = '铃'
+    'wise' = '哲'
+    'billy' = '比利'; 'billy kid' = '比利'
+    'anton' = '安东'; 'anton ivanov' = '安东'
+    'ben' = '本'; 'ben bigger' = '本'
+    'soukaku' = '苍角'
+    'eous' = '伊埃斯'
+    'zhao' = '照'
+}
+$script:ModClassMapsReady = $false
+$script:CharAliasToLeaf = @{}
+$script:CharAliasKeys = @()
+$script:BangbooAliasToLeaf = @{}
+$script:BangbooAliasKeys = @()
+
+function Get-ModGroupKey([string]$Root) {
+    $r = ([string]$Root).Trim()
+    if (-not $r) { return '' }
+    if ($r -match '(?i)^character') { return 'character' }
+    if ($r -match '(?i)^bangboo') { return 'bangboo' }
+    if ($r -match '(?i)^ui$') { return 'ui' }
+    if ($r -match '(?i)^other') { return 'other' }
+    return ''
+}
+
+function Get-ModGroupLabel([string]$Key) {
+    switch ([string]$Key) {
+        'character' { return '角色皮肤' }
+        'bangboo'   { return '邦布皮肤' }
+        'ui'        { return '用户界面' }
+        'other'     { return '其他杂项' }
+        default     { return '未分类' }
+    }
+}
+
+function Get-CharDisplayName([string]$Leaf) {
+    $s = ([string]$Leaf).Trim()
+    if (-not $s) { return '' }
+    $k = $s.ToLowerInvariant()
+    if ($script:CharNameCn.ContainsKey($k)) { return [string]$script:CharNameCn[$k] }
+    return $s
+}
+
+function Initialize-ModClassMaps {
+    if ($script:ModClassMapsReady) { return }
+    $script:ModClassMapsReady = $true
+    try {
+        foreach ($k in $script:CatSubNames.Keys) {
+            $full = [string]$script:CatSubNames[$k]
+            if (-not $full) { continue }
+            $script:CharAliasToLeaf[([string]$k).ToLowerInvariant()] = $full
+            $script:CharAliasToLeaf[$full.ToLowerInvariant()] = $full
+            $cn = Get-CharDisplayName $full
+            if ($cn -and $cn -ne $full -and $cn.Length -ge 2) { $script:CharAliasToLeaf[$cn.ToLowerInvariant()] = $full }
+        }
+        $extra = @(
+            @('Belle', @('belle', '铃')), @('Wise', @('wise', '哲')),
+            @('Billy', @('billy', 'billy kid', '比利')), @('Anton', @('anton', 'anton ivanov', '安东')),
+            @('Ben', @('ben', 'ben bigger', '本')), @('Soukaku', @('soukaku', '苍角'))
+        )
+        foreach ($e in $extra) {
+            $leaf = [string]$e[0]
+            foreach ($a in @($e[1])) {
+                $lk = ([string]$a).ToLowerInvariant()
+                if (-not $script:CharAliasToLeaf.ContainsKey($lk)) { $script:CharAliasToLeaf[$lk] = $leaf }
+            }
+        }
+        $script:CharAliasKeys = @($script:CharAliasToLeaf.Keys | Sort-Object Length -Descending)
+        foreach ($pair in @(@('eous', 'Eous'), @('伊埃斯', 'Eous'))) {
+            $script:BangbooAliasToLeaf[[string]$pair[0]] = [string]$pair[1]
+        }
+        $script:BangbooAliasKeys = @($script:BangbooAliasToLeaf.Keys | Sort-Object Length -Descending)
+    } catch { Write-Log ('初始化 MOD 分类映射失败: ' + $_.Exception.Message) }
+}
+
+function Find-ModTextAlias([string]$Hay, $AliasTable, $AliasKeys) {
+    if (-not $Hay) { return '' }
+    foreach ($a in @($AliasKeys)) {
+        $key = [string]$a
+        if (-not $key) { continue }
+        # 中文别名只认 2 个字以上，避免单字（如「铃」）在普通标题里误命中。
+        if ($key -match '[^\x00-\x7F]') {
+            if ($key.Length -lt 2) { continue }
+            if ($Hay.IndexOf($key, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { return [string]$AliasTable[$key] }
+        } else {
+            $pat = '(?i)(^|[^a-z0-9])' + [regex]::Escape($key) + '([^a-z0-9]|$)'
+            if ([regex]::IsMatch($Hay, $pat)) { return [string]$AliasTable[$key] }
+        }
+    }
+    return ''
+}
+
+function Get-ModClassInfo($meta, [string]$FolderName) {
+    Initialize-ModClassMaps
+    $root = ''; $leaf = ''; $classified = $false
+    if ($meta) {
+        if ($meta.gbRoot) { $root = [string]$meta.gbRoot }
+        if ($meta.gbCategory) { $leaf = [string]$meta.gbCategory }
+    }
+    $mid = 0
+    try { if ($meta -and [int]::TryParse([string]$meta.modId, [ref]$mid) -and $mid -gt 0) { } } catch { $mid = 0 }
+    if ($mid -gt 0 -and $script:KnownGbClassById.ContainsKey([string]$mid)) {
+        $kc = $script:KnownGbClassById[[string]$mid]
+        if (-not $root) { $root = [string]$kc.root }
+        if (-not $leaf) { $leaf = [string]$kc.cat }
+    }
+    $legacy = ''
+    if ($meta -and $meta.category) { $legacy = ([string]$meta.category).Trim() }
+    if (-not $root -and $legacy) {
+        switch -Regex ($legacy) {
+            '(?i)^(character\s*skins|角色.*皮肤)$' { $root = 'Character Skins' }
+            '(?i)^(bangboo\s*skins|邦布.*皮肤)$' { $root = 'Bangboo Skins' }
+            '(?i)^(ui|user\s*interface|用户界面|界面)$' { $root = 'UI' }
+            '(?i)^(other|other/misc|misc|其他.*|杂项|特效|前置插件|着色器修复)$' { $root = 'Other/Misc' }
+        }
+    }
+    $group = Get-ModGroupKey $root
+    # 没有分类记录时，用名称和文件夹名做一次保守的本地兜底（只认完整角色名/别名）。
+    $hay = ''
+    if ($meta) { $hay = ([string]$meta.name + ' ' + [string]$FolderName).Trim() } else { $hay = [string]$FolderName }
+    if ($group -eq 'bangboo' -and -not $leaf) {
+        $leaf = Find-ModTextAlias $hay $script:BangbooAliasToLeaf $script:BangbooAliasKeys
+    } elseif (-not $group -and $mid -eq 0) {
+        $bb = Find-ModTextAlias $hay $script:BangbooAliasToLeaf $script:BangbooAliasKeys
+        if ($bb) { $root = 'Bangboo Skins'; $leaf = $bb; $group = 'bangboo' }
+    }
+    if (-not $group -and $mid -eq 0 -and $legacy -eq '') {
+        $ch = Find-ModTextAlias $hay $script:CharAliasToLeaf $script:CharAliasKeys
+        if ($ch) { $root = 'Character Skins'; $leaf = $ch; $group = 'character' }
+    } elseif ($group -eq 'character' -and -not $leaf) {
+        $leaf = Find-ModTextAlias $hay $script:CharAliasToLeaf $script:CharAliasKeys
+    }
+    if (-not $group) { $group = 'unclassified' }
+    $charKey = ''; $charName = ''
+    if ($group -eq 'character' -or $group -eq 'bangboo') {
+        $charKey = $leaf
+        $charName = Get-CharDisplayName $leaf
+    }
+    if ($group -ne 'unclassified') { $classified = $true }
+    return @{
+        group = $group; groupLabel = (Get-ModGroupLabel $group)
+        categoryRoot = $root; categoryLeaf = $leaf
+        characterKey = $charKey; character = $charName; classified = $classified
+        category = $legacy
+    }
+}
+
+function Set-ModClassFields($entry, [string]$Root, [string]$Cat) {
+    if (-not $entry) { return }
+    $stamp = (Get-Date).ToString('s')
+    try { $entry | Add-Member -NotePropertyName gbRoot -NotePropertyValue ([string]$Root) -Force } catch {}
+    try { $entry | Add-Member -NotePropertyName gbCategory -NotePropertyValue ([string]$Cat) -Force } catch {}
+    try { $entry | Add-Member -NotePropertyName classifiedAt -NotePropertyValue $stamp -Force } catch {}
+    try { if ($entry -is [System.Collections.IDictionary]) { $entry['gbRoot'] = [string]$Root; $entry['gbCategory'] = [string]$Cat; $entry['classifiedAt'] = $stamp } } catch {}
+}
+
+function Get-GbModCategories([int[]]$Ids) {
+    $out = @{}
+    $ids = @($Ids | Where-Object { $_ -gt 0 } | Sort-Object -Unique)
+    if ($ids.Count -eq 0) { return $out }
+    try {
+        Add-Type -AssemblyName System.Net.Http -ErrorAction SilentlyContinue
+        $pool = [runspacefactory]::CreateRunspacePool(1, [Math]::Min(8, $ids.Count))
+        $pool.Open()
+        $jobs = @()
+        foreach ($modId in $ids) {
+            $ps = [powershell]::Create(); $ps.RunspacePool = $pool
+            $null = $ps.AddScript({
+                param($id, $ua)
+                try {
+                    Add-Type -AssemblyName System.Net.Http
+                    $h = New-Object System.Net.Http.HttpClientHandler
+                    $h.Proxy = $null; $h.UseProxy = $false
+                    $c = New-Object System.Net.Http.HttpClient($h)
+                    $c.Timeout = [TimeSpan]::FromSeconds(9)
+                    $null = $c.DefaultRequestHeaders.TryAddWithoutValidation('User-Agent', $ua)
+                    $u = 'https://api.gamebanana.com/Core/Item/Data?itemtype=Mod&itemid=' + $id + '&fields=RootCategory().name,Category().name'
+                    $body = $c.GetStringAsync($u).GetAwaiter().GetResult()
+                    $c.Dispose(); $h.Dispose()
+                    return [pscustomobject]@{ id = $id; json = $body }
+                } catch { return $null }
+            }).AddParameters(@{ id = $modId; ua = $script:UA })
+            $jobs += @{ ps = $ps; h = $ps.BeginInvoke() }
+        }
+        foreach ($j in $jobs) {
+            try {
+                $res = $j.ps.EndInvoke($j.h)
+                foreach ($x in @($res)) {
+                    if (-not $x -or -not $x.json) { continue }
+                    $raw = @($x.json | ConvertFrom-Json)
+                    if ($raw.Count -eq 1 -and $raw[0] -is [Array]) { $raw = @($raw[0]) }
+                    if ($raw.Count -ge 2 -and $raw[0] -and $raw[1]) {
+                        $out[[int]$x.id] = @{ root = [string]$raw[0]; cat = [string]$raw[1] }
+                    }
+                }
+            } catch {} finally { try { $j.ps.Dispose() } catch {} }
+        }
+        $pool.Close(); $pool.Dispose()
+    } catch { Write-Log ('GameBanana 分类读取失败: ' + $_.Exception.Message) }
+    return $out
 }
 
 function Get-RootCatIconPath([string]$name, [string]$url) {
@@ -3453,8 +3879,9 @@ function Get-AllModNotes($dirs) {
 # ----------------------------------------------------------------------------
 function Expand-ArchiveFile([string]$archive, [string]$dest) {
     $ext = [IO.Path]::GetExtension($archive).ToLower()
-    $seven = [string]$script:Settings.sevenZip
-    if ($seven -and (Test-Path -LiteralPath $seven)) {
+    $zinfo = Resolve-ZzzSevenZip -Persist
+    if ($zinfo) {
+        $seven = [string]$zinfo.Path
         $out = & $seven x $archive ("-o" + $dest) -y 2>&1
         if ($LASTEXITCODE -ne 0) {
             throw ('7z 解压失败：' + (($out | Select-Object -Last 5) -join ' '))
@@ -3465,7 +3892,7 @@ function Expand-ArchiveFile([string]$archive, [string]$dest) {
         [System.IO.Compression.ZipFile]::ExtractToDirectory($archive, $dest)
         return
     }
-    throw ('需要 7-Zip 才能解压 {0} 格式（请检查 settings.json 的 sevenZip 路径）' -f $ext)
+    throw ('需要 7-Zip 才能解压 {0} 格式。已检查程序目录、Program Files、注册表安装信息和 PATH；请安装官方 7-Zip 后重试，或到「更多 → 设置 → 7-Zip 路径」选择 7z.exe（留空会自动检测）。' -f $ext)
 }
 
 function Get-ModRoot([string]$dir) {
@@ -7578,9 +8005,7 @@ function Expand-XxmiZip([string]$zipPath, [string]$target) {
     if (-not (Test-Path -LiteralPath $zipPath)) { throw ('缺少压缩包：' + $zipPath) }
     $null = New-Item -ItemType Directory -Force -Path $target
     $7z = ''
-    foreach ($c in @((Join-Path $env:ProgramFiles '7-Zip\7z.exe'), (Join-Path ${env:ProgramFiles(x86)} '7-Zip\7z.exe'), 'E:\7-Zip\7z.exe')) {
-        if ($c -and (Test-Path -LiteralPath $c)) { $7z = $c; break }
-    }
+    try { $zinfo = Resolve-ZzzSevenZip; if ($zinfo) { $7z = [string]$zinfo.Path } } catch {}
     if ($7z) {
         $p = Start-Process -FilePath $7z -ArgumentList @('x', '-y', '-bso0', '-bsp0', ('-o' + $target), $zipPath) -PassThru -WindowStyle Hidden
         $p.WaitForExit()
@@ -8087,7 +8512,7 @@ function Get-GbCharacters {
         'Grace' = '格莉丝'; 'Jane' = '简·杜'; 'Qingyi' = '青衣'; 'Zhu Yuan' = '朱鸢'; 'Caesar' = '凯撒';
         'Burnice' = '柏妮思'; 'Yanagi' = '月城柳'; 'Harumasa' = '悠真'; 'Miyabi' = '星见雅'; 'Astra' = '耀嘉音';
         'Evelyn' = '伊芙琳'; 'Trigger' = '扳机'; 'Pulchra' = '波可娜'; 'Vivian' = '薇薇安'; 'Yixuan' = '仪玄';
-        'Ju Fufu' = '橘福福'; 'Lucia' = '卢西娅'; 'Alice' = '浮波柚叶'; 'Yuzuha' = '照'; 'Sunbringer' = '太阳使者';
+        'Ju Fufu' = '橘福福'; 'Lucia' = '卢西娅'; 'Alice' = '爱丽丝·泰姆菲尔德'; 'Yuzuha' = '浮波柚叶'; 'Sunbringer' = '太阳使者';
         'Dracaene' = '德拉塞恩'; 'Eldreda' = '艾尔黛拉'; 'Lindverne' = '林德芙'; 'Robin' = '罗宾'; 'Kafka' = '卡芙卡';
         'Sigrid' = '希格莉德'; 'Dialyn' = '黛琳'; 'Yidhari' = '伊德海莉'
     }
@@ -8707,9 +9132,7 @@ $($st0.Launcher)", '无需部署')
                     $r.Phase = 'busy'
                     try { $null = New-Item -ItemType Directory -Force -Path $tgt } catch {}
                     $7z = ''
-                    foreach ($c in @('E:\7-Zip\7z.exe', 'C:\Program Files\7-Zip\7z.exe', 'C:\Program Files (x86)\7-Zip\7z.exe')) {
-                        if (Test-Path -LiteralPath $c) { $7z = $c; break }
-                    }
+                    try { $zinfo = Resolve-ZzzSevenZip; if ($zinfo) { $7z = [string]$zinfo.Path } } catch {}
                     if ($7z) {
                         try {
                             $r.Proc = Start-Process -FilePath $7z -ArgumentList @('x', '-y', ('-o' + $tgt), ('"' + $r.Msi + '"')) -PassThru -WindowStyle Hidden
@@ -10939,8 +11362,8 @@ function Build-UI {
         @('青衣 Qingyi', 'Qingyi'), @('朱鸢 Zhu Yuan', 'Zhu Yuan'), @('凯撒 Caesar', 'Caesar'), @('柏妮思 Burnice', 'Burnice'),
         @('月城柳 Yanagi', 'Yanagi'), @('悠真 Harumasa', 'Harumasa'), @('星见雅 Miyabi', 'Miyabi'), @('耀嘉音 Astra', 'Astra'),
         @('伊芙琳 Evelyn', 'Evelyn'), @('扳机 Trigger', 'Trigger'), @('波可娜 Pulchra', 'Pulchra'), @('薇薇安 Vivian', 'Vivian'),
-        @('仪玄 Yixuan', 'Yixuan'), @('橘福福 Ju Fufu', 'Ju Fufu'), @('卢西娅 Lucia', 'Lucia'), @('浮波柚叶 Alice', 'Alice'),
-        @('照 Yuzuha', 'Yuzuha'), @('Sunbringer', 'Sunbringer'), @('Dracaene', 'Dracaene'), @('Eldreda', 'Eldreda'),
+        @('仪玄 Yixuan', 'Yixuan'), @('橘福福 Ju Fufu', 'Ju Fufu'), @('卢西娅 Lucia', 'Lucia'), @('爱丽丝·泰姆菲尔德 Alice', 'Alice'),
+        @('浮波柚叶 Yuzuha', 'Yuzuha'), @('Sunbringer', 'Sunbringer'), @('Dracaene', 'Dracaene'), @('Eldreda', 'Eldreda'),
         @('Lindverne', 'Lindverne'), @('罗宾 Robin', 'Robin'), @('卡芙卡 Kafka', 'Kafka'), @('Sigrid', 'Sigrid'),
         @('Dialyn', 'Dialyn'), @('Yidhari', 'Yidhari')
     )
@@ -11629,7 +12052,13 @@ function Run-SelfTest {
     Write-Output '=== ZZZ Mod Manager SelfTest ==='
     Write-Output ('AppDir    : ' + $script:AppDir)
     Write-Output ('ModsPath  : ' + $script:Settings.modsPath + '  exists=' + (Test-Path -LiteralPath $script:Settings.modsPath))
-    Write-Output ('7z        : ' + $script:Settings.sevenZip + '  exists=' + (Test-Path -LiteralPath $script:Settings.sevenZip))
+    $self7z = $null
+    try { $self7z = Resolve-ZzzSevenZip } catch {}
+    if ($self7z) {
+        Write-Output ('7z        : ' + $self7z.Path + '  exists=True' + $(if ($self7z.Version) { '  version=' + $self7z.Version } else { '' }))
+    } else {
+        Write-Output ('7z        : ' + $script:Settings.sevenZip + '  exists=' + (Test-Path -LiteralPath $script:Settings.sevenZip))
+    }
     Write-Output ('ModsVol   : ' + (Get-ModsVolumeRoot))
     Write-Output ('TempDir   : ' + (Get-WorkTempDir))
     Write-Output ('BackupDir : ' + (Get-ModBackupRoot))
@@ -11642,8 +12071,10 @@ function Run-SelfTest {
         $meta = Resolve-ModMeta $d.Name
         $thumb = Get-ModThumbnail $d $meta $on
         $note = if ($notes.ContainsKey($d.Name)) { $notes[$d.Name] } else { '' }
+        $clsShow = Get-ModClassInfo $meta $d.Name
         Write-Output (' - [' + $(if ($on) { 'ON ' } else { 'OFF' }) + '] ' + $d.Name)
         Write-Output ('     name=' + $meta.name + '  author=' + $meta.author + '  source=' + $meta.source + '  icon=' + ($null -ne $thumb))
+        Write-Output ('     group=' + $clsShow.group + ' (' + $clsShow.groupLabel + ')  category=' + $clsShow.categoryRoot + '/' + $clsShow.categoryLeaf + '  character=' + $clsShow.character)
         Write-Output ('     note=' + $note)
         if ($thumb) { $thumb.Dispose() }
     }
@@ -12392,15 +12823,43 @@ function Get-GbIconMatchKey([string]$Text) {
 
 function Sync-LocalModIcons {
     param([string[]]$Folders = @())
+    Initialize-ModClassMaps
     $results = @()
     $changed = $false
+    $rows = @()
+    $needIds = @()
     foreach ($d in @(Get-InstalledMods)) {
         $folder = [string]$d.Name
         $base = Get-BaseName $folder
         if ($Folders.Count -gt 0 -and $Folders -notcontains $folder -and $Folders -notcontains $base) { continue }
         $existing = Resolve-ModMeta $folder
-        if ($existing -and $existing.iconUrl -and $existing.modId) {
-            $results += [pscustomobject]@{ folder = $folder; matched = $true; id = [int]$existing.modId; name = [string]$existing.name; author = [string]$existing.author; icon = [string]$existing.iconUrl }
+        $mid = 0
+        try { if ($existing -and [int]::TryParse([string]$existing.modId, [ref]$mid) -and $mid -gt 0) { } } catch { $mid = 0 }
+        $inCatalog = $false
+        foreach ($c in $script:Catalog) { if ($c.folder -eq $existing.folder) { $inCatalog = $true; break } }
+        if ($mid -gt 0 -and $inCatalog -and -not $existing.gbRoot -and -not $script:KnownGbClassById.ContainsKey([string]$mid)) { $needIds += $mid }
+        $rows += @{ d = $d; base = $base; folder = $folder; existing = $existing; mid = $mid; inCatalog = $inCatalog }
+    }
+    $fetched = @{}
+    try { $fetched = Get-GbModCategories @($needIds) } catch { Write-Log ('GameBanana 分类批次失败: ' + $_.Exception.Message) }
+    foreach ($row in $rows) {
+        $d = $row.d; $base = [string]$row.base; $folder = [string]$row.folder
+        $existing = $row.existing; $mid = [int]$row.mid; $inCatalog = [bool]$row.inCatalog
+        $clsData = $null
+        if ($mid -gt 0) {
+            if ($script:KnownGbClassById.ContainsKey([string]$mid)) { $clsData = $script:KnownGbClassById[[string]$mid] }
+            elseif ($existing -and $existing.gbRoot) { $clsData = @{ root = [string]$existing.gbRoot; cat = [string]$existing.gbCategory } }
+            elseif ($fetched.ContainsKey([int]$mid)) { $clsData = $fetched[[int]$mid] }
+        }
+        if ($clsData -and $inCatalog) {
+            if ([string]$existing.gbRoot -ne [string]$clsData.root -or [string]$existing.gbCategory -ne [string]$clsData.cat) {
+                Set-ModClassFields $existing ([string]$clsData.root) ([string]$clsData.cat)
+                $changed = $true
+            }
+        }
+        $info = Get-ModClassInfo $existing $folder
+        if ($existing -and $existing.iconUrl -and $mid -gt 0) {
+            $results += [pscustomobject]@{ folder = $folder; matched = $true; id = $mid; name = [string]$existing.name; author = [string]$existing.author; icon = [string]$existing.iconUrl; group = [string]$info.group; groupLabel = [string]$info.groupLabel; categoryRoot = [string]$info.categoryRoot; categoryLeaf = [string]$info.categoryLeaf; characterKey = [string]$info.characterKey; character = [string]$info.character; classified = [bool]$info.classified }
             continue
         }
         $known = Get-KnownGbIcon $folder
@@ -12417,18 +12876,26 @@ function Sync-LocalModIcons {
             } catch { Write-Log ('GameBanana 图标匹配失败: ' + $base + ' · ' + $_.Exception.Message) }
         }
         if (-not $known -or -not $known.thumb) {
-            $results += [pscustomobject]@{ folder = $folder; matched = $false; id = 0; name = [string]$base; author = ''; icon = '' }
+            $results += [pscustomobject]@{ folder = $folder; matched = $false; id = 0; name = [string]$base; author = ''; icon = ''; group = [string]$info.group; groupLabel = [string]$info.groupLabel; categoryRoot = [string]$info.categoryRoot; categoryLeaf = [string]$info.categoryLeaf; characterKey = [string]$info.characterKey; character = [string]$info.character; classified = [bool]$info.classified }
             continue
+        }
+        $newMid = [int]$known.id
+        $entryClass = $clsData
+        if (-not $entryClass) {
+            if ($script:KnownGbClassById.ContainsKey([string]$newMid)) { $entryClass = $script:KnownGbClassById[[string]$newMid] }
+            elseif ($fetched.ContainsKey($newMid)) { $entryClass = $fetched[$newMid] }
         }
         $entry = [pscustomobject]@{
             folder = $base; name = [string]$known.name; author = [string]$known.author
             source = 'GameBanana'; url = ('https://gamebanana.com/mods/' + [int]$known.id)
-            category = ''; desc = ''; modId = [int]$known.id; icon = ''; iconUrl = [string]$known.thumb
+            category = ''; desc = ''; modId = $newMid; icon = ''; iconUrl = [string]$known.thumb
             iconSyncedAt = (Get-Date).ToString('s')
         }
+        if ($entryClass) { Set-ModClassFields $entry ([string]$entryClass.root) ([string]$entryClass.cat) }
         Set-CatalogEntry $entry $false
         $changed = $true
-        $results += [pscustomobject]@{ folder = $folder; matched = $true; id = [int]$known.id; name = [string]$known.name; author = [string]$known.author; icon = [string]$known.thumb }
+        $info2 = Get-ModClassInfo $entry $folder
+        $results += [pscustomobject]@{ folder = $folder; matched = $true; id = $newMid; name = [string]$known.name; author = [string]$known.author; icon = [string]$known.thumb; group = [string]$info2.group; groupLabel = [string]$info2.groupLabel; categoryRoot = [string]$info2.categoryRoot; categoryLeaf = [string]$info2.categoryLeaf; characterKey = [string]$info2.characterKey; character = [string]$info2.character; classified = [bool]$info2.classified }
     }
     if ($changed) { Save-Catalog }
     return @($results)
@@ -12525,6 +12992,7 @@ function Get-UiSnapshot {
         }
         # 文件大小由 modSizes 命令在首屏显示后再算，避免大 MOD 阻塞列表和图标。
         $size = 0
+        $cls = Get-ModClassInfo $meta $d.Name
         $mods += [pscustomobject]@{
             name = $(if ($meta.name) { [string]$meta.name } else { $d.Name })
             dir = [string]$d.FullName
@@ -12532,6 +13000,13 @@ function Get-UiSnapshot {
             author = [string]$meta.author
             source = [string]$meta.source
             category = [string]$meta.category
+            group = [string]$cls.group
+            groupLabel = [string]$cls.groupLabel
+            categoryRoot = [string]$cls.categoryRoot
+            categoryLeaf = [string]$cls.categoryLeaf
+            characterKey = [string]$cls.characterKey
+            character = [string]$cls.character
+            classified = [bool]$cls.classified
             enabled = $on
             note = $note
             icon = [string]$icon
@@ -13129,13 +13604,21 @@ function Get-EnvCheck {
     elseif ($freeMB -lt 2048) { & $add 'disk' '磁盘空间' 'warn' ($freeMB.ToString() + ' MB') '建议留 2 GB 以上。' }
     else { & $add 'disk' '磁盘空间' 'ok' ($freeMB.ToString() + ' MB') '' }
 
-    $sevenZip = ''
-    try { $sevenZip = Join-Path $script:AppDir 'tools\7z.exe'; if (-not (Test-Path -LiteralPath $sevenZip)) { $sevenZip = '' } } catch {}
-    if (-not $sevenZip) {
-        try { $c = Get-Command 7z.exe -ErrorAction SilentlyContinue; if ($c) { $sevenZip = $c.Source } } catch {}
+    $zinfo = $null
+    try { $zinfo = Resolve-ZzzSevenZip -Refresh } catch {}
+    if ($zinfo) {
+        $zdetail = [string]$zinfo.Path
+        if ($zinfo.Version) { $zdetail = '7-Zip ' + $zinfo.Version + ' · ' + $zdetail }
+        & $add '7z' '7-Zip（.7z/.rar 解压）' 'ok' $zdetail ''
+    } else {
+        $saved7z = ''
+        try { $saved7z = [string]$script:Settings.sevenZip } catch {}
+        if ($saved7z) {
+            & $add '7z' '7-Zip（.7z/.rar 解压）' 'warn' ('未找到（已保存路径不可用：' + $saved7z + '）') 'zip 包不受影响；到「更多 → 设置 → 7-Zip 路径」重新选择 7z.exe，或清空后留空自动检测。也可从 https://www.7-zip.org/ 安装官方 7-Zip。'
+        } else {
+            & $add '7z' '7-Zip（.7z/.rar 解压）' 'warn' '未找到' 'zip 包不受影响；需要解压 .7z/.rar 请从 https://www.7-zip.org/ 安装官方 7-Zip，然后到「更多 → 设置 → 7-Zip 路径」选择 7z.exe 或留空自动检测。'
+        }
     }
-    if ($sevenZip) { & $add '7z' '7-Zip（.7z/.rar 解压）' 'ok' $sevenZip '' }
-    else { & $add '7z' '7-Zip（.7z/.rar 解压）' 'warn' '未找到' 'zip 包不受影响；遇到 .7z/.rar 的 MOD 时装个 7-Zip（https://www.7-zip.org/）。' }
 
     $longPaths = 0
     try { $longPaths = [int](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -ErrorAction Stop).LongPathsEnabled } catch {}
@@ -13190,7 +13673,7 @@ function Export-ZzzDiag {
     } catch {}
     try {
         $info = [pscustomobject]@{
-    version = '1.4.3'
+    version = '1.4.4'
             appDir = [string]$script:AppDir
             ps = [string]$PSVersionTable.PSVersion
             os = [string][Environment]::OSVersion.Version
@@ -13738,12 +14221,20 @@ function Start-UiBridge {
                     if ($zm) {
                         try { $zsync = [IO.Path]::GetFullPath($zm) -ieq [IO.Path]::GetFullPath([string]$script:Settings.modsPath) } catch {}
                     }
+                    $z7info = $null
+                    try { $z7info = Resolve-ZzzSevenZip -Refresh } catch {}
+                    $z7resolved = ''
+                    $z7ver = ''
+                    if ($z7info) { $z7resolved = [string]$z7info.Path; $z7ver = [string]$z7info.Version }
                     Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{
                                     modsPath = [string]$script:Settings.modsPath
                                     tempDir = [string]$script:Settings.tempDir
                                     backupDir = [string]$script:Settings.backupDir
                                     backupKeepDays = [int]$script:Settings.backupKeepDays
                                     downloadLimitMBps = [double]$script:Settings.downloadLimitMBps
+                                    sevenZip = [string]$script:Settings.sevenZip
+                                    sevenZipResolved = $z7resolved
+                                    sevenZipVersion = $z7ver
                                     hotkey = $hk
                                     launchExe = [string]$script:Settings.launchGame.exe
                                     zzmiModsPath = $zm
@@ -13779,6 +14270,16 @@ function Start-UiBridge {
                             $script:Settings.downloadLimitMBps = [Math]::Round($lim, 3)
                         }
                     }
+                    if ($null -ne $req.sevenZip) {
+                        $raw7z = ([string]$req.sevenZip).Trim().Trim('"')
+                        if (-not $raw7z) {
+                            $script:Settings.sevenZip = ''
+                        } else {
+                            $zi7 = Get-Zzz7zInfo $raw7z
+                            if (-not $zi7) { throw ('不是可用的 7-Zip（7z.exe）：' + $raw7z + '。请选择 7-Zip 安装目录里的 7z.exe，或留空自动检测。') }
+                            $script:Settings.sevenZip = [string]$zi7.Path
+                        }
+                    }
                     if ([string]$req.gbSiteMode -eq 'auto') {
                         # 恢复自动追踪：回到官方默认分区，下一次自动检测会重新确认。
                         $script:Settings.gbSiteUrl = $script:GBSiteDefault
@@ -13796,6 +14297,9 @@ function Start-UiBridge {
                             $null = Set-GbActiveSite $site
                         }
                     }
+                    if ($null -ne $req.sevenZip -and -not [string]$script:Settings.sevenZip) {
+                        try { $null = Resolve-ZzzSevenZip -Refresh } catch {}
+                    }
                     Save-Settings
                     Update-List
                     Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{
@@ -13806,6 +14310,7 @@ function Start-UiBridge {
                         zzmiMessage = $(if ($syncResult) { [string]$syncResult.Message } else { '' })
                         gbSiteUrl = [string]$script:Settings.gbSiteUrl
                         gbSiteMode = [string]$script:Settings.gbSiteMode
+                        sevenZip = [string]$script:Settings.sevenZip
                     }) })
                 }
                 'installFolder' {

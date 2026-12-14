@@ -615,7 +615,7 @@ body.glass-on .app:before{background:linear-gradient(180deg,rgba(var(--g-rgb),ca
     </div>
   </div>
   <div class="top">
-<div class="brand"><button class="mark" id="btnOneDragon" title="绝区零一条龙 · 仅提供安装包 / 自动识别 / 一键打开"><img src="onedragon-icon.png" alt="绝区零一条龙"><span class="markArrow">▾</span></button><b>ZZZ</b><span>MOD MANAGER · V1.4.3</span></div>
+<div class="brand"><button class="mark" id="btnOneDragon" title="绝区零一条龙 · 仅提供安装包 / 自动识别 / 一键打开"><img src="onedragon-icon.png" alt="绝区零一条龙"><span class="markArrow">▾</span></button><b>ZZZ</b><span>MOD MANAGER · V1.4.4</span></div>
     <div class="search">
       <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" stroke-width="2"/><path d="M20 20l-3.5-3.5" stroke-width="2"/></svg>
       <input id="q" placeholder="搜索 MOD 名称 / 作者 / 文件夹…">
@@ -682,6 +682,18 @@ body.glass-on .app:before{background:linear-gradient(180deg,rgba(var(--g-rgb),ca
           <div class="filter" data-f="on"><span class="ic"></span>已启用 <em id="nOn">0</em></div>
           <div class="filter" data-f="off"><span class="ic"></span>已停用 <em id="nOff">0</em></div>
           <div class="filter" data-f="note"><span class="ic"></span>有冲突 / 提示 <em id="nNote">0</em></div>
+        </div>
+      </div>
+
+      <div class="sect">分组</div>
+      <div class="card" style="padding:6px">
+        <div class="filters" id="instGroups">
+          <div class="filter on" data-g="all"><span class="ic"></span>全部 <em id="nGAll">0</em></div>
+          <div class="filter" data-g="character"><span class="ic"></span>角色皮肤 <em id="nGCharacter">0</em></div>
+          <div class="filter" data-g="bangboo"><span class="ic"></span>邦布皮肤 <em id="nGBangboo">0</em></div>
+          <div class="filter" data-g="ui"><span class="ic"></span>用户界面 <em id="nGUi">0</em></div>
+          <div class="filter" data-g="other"><span class="ic"></span>其他杂项 <em id="nGOther">0</em></div>
+          <div class="filter" data-g="unclassified"><span class="ic"></span>未分类 <em id="nGUnclassified">0</em></div>
         </div>
       </div>
 
@@ -1118,7 +1130,7 @@ let lastLaunchAnim = '';
 })();
 
 /* ---------------- 后端调用（1.4.0）：按命令设超时 + 事件订阅 ---------------- */
-const API_TIMEOUT = { gbDetail: 30000, gbFeed: 45000, gbCategories: 25000, gbList: 60000, wallpapers: 60000, envCheck: 60000, diagExport: 90000, settingsInfo: 20000, gbTranslate: 20000, gbSiteCheck: 90000, jobList: 15000, jobCancel: 15000, xxmiInstall: 180000, xxmiRepair: 180000 };
+const API_TIMEOUT = { iconSync: 60000, gbDetail: 30000, gbFeed: 45000, gbCategories: 25000, gbList: 60000, wallpapers: 60000, envCheck: 60000, diagExport: 90000, settingsInfo: 20000, gbTranslate: 20000, gbSiteCheck: 90000, jobList: 15000, jobCancel: 15000, xxmiInstall: 180000, xxmiRepair: 180000 };
 const apiSubs = new Map();
 function apiOn(name, fn){
   if(!apiSubs.has(name)) apiSubs.set(name, new Set());
@@ -1568,6 +1580,7 @@ async function loadList(silent){
   try{
     const d = await api(state.ready?'refresh':'list');
     state.mods = d.mods || [];
+    iconSyncSignature = '';
     if(Array.isArray(d.wallpapers)){
       state.wallpapers = dedupeWallpapers(d.wallpapers);
       state.wpLoaded = true;
@@ -1640,6 +1653,8 @@ async function loadModSizes(){
 }
 
 let iconSyncSignature = '', iconSyncRunning = false;
+let instGroup = 'all', instChar = '', instCharCn = '';
+function instGroupOf(m){ return (m && m.group) ? m.group : 'unclassified'; }
 async function syncLocalModIcons(){
   const signature = state.mods.map(m=>m.folder).sort().join('|');
   if(!signature || signature === iconSyncSignature || iconSyncRunning) return;
@@ -1647,19 +1662,25 @@ async function syncLocalModIcons(){
   iconSyncRunning = true;
   try{
     const d = await api('iconSync', {folders:state.mods.map(m=>m.folder)});
-    const matched = Object.create(null);
-    (d.items||[]).filter(x=>x.matched && x.icon).forEach(x=>{ matched[x.folder] = x; });
+    const byFolder = Object.create(null);
+    (d.items||[]).forEach(x=>{ if(x && x.folder) byFolder[x.folder] = x; });
     let changed = 0;
     state.mods.forEach(m=>{
-      const x = matched[m.folder];
+      const x = byFolder[m.folder];
       if(!x) return;
-      if(m.icon !== x.icon){ m.icon = x.icon; changed++; }
-      if(x.name) m.name = x.name;
-      if(x.author) m.author = x.author;
-      m.source = 'GameBanana';
+      ['group','groupLabel','categoryRoot','categoryLeaf','characterKey','character'].forEach(k=>{
+        if(x[k] !== undefined && x[k] !== null && m[k] !== x[k]){ m[k] = x[k]; changed++; }
+      });
+      if(typeof x.classified === 'boolean' && m.classified !== x.classified){ m.classified = x.classified; changed++; }
+      if(x.matched && x.icon){
+        if(m.icon !== x.icon){ m.icon = x.icon; changed++; }
+        if(x.name) m.name = x.name;
+        if(x.author) m.author = x.author;
+        m.source = 'GameBanana';
+      }
     });
     if(changed) applyFilter();
-  }catch(e){ /* 网络不可用时保留本地封面，不影响 MOD 管理 */ }
+  }catch(e){ /* 网络不可用时保留本地封面与已有分组，不影响 MOD 管理 */ }
   finally{ iconSyncRunning = false; }
 }
 
@@ -1692,6 +1713,11 @@ function counts(){
   $('#nAll').textContent = all; $('#nOn').textContent = on; $('#nOff').textContent = all-on; $('#nNote').textContent = note;
   $('#barOn').style.width = (all? Math.round(on*100/all):0)+'%';
   $('#cSize').textContent = fmtSize(state.mods.reduce((a,m)=>a+(m.size||0),0));
+  const gc = { all:all, character:0, bangboo:0, ui:0, other:0, unclassified:0 };
+  state.mods.forEach(m=>{ const g = instGroupOf(m); if(Object.prototype.hasOwnProperty.call(gc,g)) gc[g]++; else gc.unclassified++; });
+  $('#nGAll').textContent = gc.all; $('#nGCharacter').textContent = gc.character;
+  $('#nGBangboo').textContent = gc.bangboo; $('#nGUi').textContent = gc.ui;
+  $('#nGOther').textContent = gc.other; $('#nGUnclassified').textContent = gc.unclassified;
   if(currentView==='browse'){ $('#fCount').textContent='GameBanana · '+homeRouteLabel(); $('#fOn').parentElement.style.display='none'; }
   else { $('#fCount').textContent = all + ' 项 MOD'; $('#fOn').parentElement.style.display=''; }
   $('#fOn').textContent = on;
@@ -1703,11 +1729,14 @@ function applyFilter(){
     if(state.filter==='on' && !m.enabled) return false;
     if(state.filter==='off' && m.enabled) return false;
     if(state.filter==='note' && !m.note) return false;
-    if(q){ const hay=(m.name+' '+m.author+' '+m.folder+' '+(m.source||'')).toLowerCase(); if(!hay.includes(q)) return false; }
+    if(instGroup!=='all' && instGroupOf(m)!==instGroup) return false;
+    if(instGroup==='character' && instChar && (m.characterKey||'')!==instChar) return false;
+    if(q){ const hay=(m.name+' '+m.author+' '+m.folder+' '+(m.source||'')+' '+(m.category||'')+' '+(m.character||'')+' '+(m.groupLabel||'')).toLowerCase(); if(!hay.includes(q)) return false; }
     return true;
   });
   counts();
   render();
+  refreshInstCharDrawer();
 }
 
 let raf = 0;
@@ -1736,7 +1765,7 @@ function render(){
           ${m.source && !/未识别|未知/.test(m.source) ? `<span class="chip ${srcCls}">${esc(m.source)}</span>`:''}
           ${m.note?`<span class="chip note">⚠ ${esc(m.note)}</span>`:''}
         </div>
-        <div class="sub"><b>${esc(m.folder)}</b>${m.author && !/未知/.test(m.author)?' · '+esc(m.author):''}${m.category?' · '+esc(m.category):''}</div>
+        <div class="sub"><b>${esc(m.folder)}</b>${m.author && !/未知/.test(m.author)?' · '+esc(m.author):''}${(m.group==='character'||m.group==='bangboo') ? ([m.character,m.groupLabel].filter(Boolean).length?' · '+esc([m.character,m.groupLabel].filter(Boolean).join(' · ')):'') : ((m.groupLabel||m.category)?' · '+esc(m.groupLabel||m.category):'')}</div>
       </div>
       <div class="size">${fmtSize(m.size)}</div>
       <div class="swcell">
@@ -2846,6 +2875,15 @@ $('#filters').addEventListener('click', e=>{
   [...$('#filters').children].forEach(x=>x.classList.remove('on'));
   f.classList.add('on'); state.filter = f.dataset.f; $('#list').scrollTop=0; applyFilter();
 });
+$('#instGroups').addEventListener('click', e=>{
+  const f = e.target.closest('.filter'); if(!f) return;
+  [...$('#instGroups').children].forEach(x=>x.classList.remove('on'));
+  f.classList.add('on'); instGroup = f.dataset.g || 'all';
+  instChar = ''; instCharCn = '';
+  $('#list').scrollTop = 0;
+  if(instGroup==='character') showInstCharDrawer(); else hideCharDrawer();
+  applyFilter();
+});
 let qTimer=0;
 $('#q').addEventListener('input', e=>{ clearTimeout(qTimer); qTimer=setTimeout(()=>{
   if(currentView==='browse'){ loadHome(true); return; }
@@ -2877,7 +2915,14 @@ $('#mOk').addEventListener('click', async ()=>{
 });
 $('#modal').addEventListener('click', e=>{ if(e.target.id==='modal') closeModal(); });
 
-window.__zzzPick = function(p){
+let filePickTarget = '';
+window.__zzzPick = function(p, target){
+  const tid = target || filePickTarget;
+  filePickTarget = '';
+  if(tid){
+    const ti = document.getElementById(tid);
+    if(ti){ ti.value = p; if(tid === 's7z'){ const st=document.getElementById('s7zState'); if(st){ st.textContent='保存后会验证：'+p; st.style.color='#a39d8c'; } } return; }
+  }
   installPath = p;
   const el=$('#ipath'); if(el) el.value=p;
   const n=$('#iname'); if(n && !n.value) n.value = p.split(/[\\/]/).pop().replace(/\.(zip|7z|rar)$/i,'');
@@ -3089,6 +3134,13 @@ function chooseFolder(target, title){
   const initial = input && input.value && input.value.indexOf('还没选择') !== 0 ? input.value.trim() : '';
   post({cmd:'pickFolder', title:title||'选择目录', initial});
 }
+function chooseFile(target, title, filter){
+  filePickTarget = target || '';
+  const input = filePickTarget ? document.getElementById(filePickTarget) : null;
+  let initial = '';
+  if(input && input.value){ try{ initial = input.value.trim().replace(/[\\/][^\\/]*$/, ''); }catch(_){} if(initial && !/[\\/]/.test(initial)) initial=''; }
+  post({cmd:'pickFile', title:title||'选择文件', filter:filter||'', initial});
+}
 window.__zzzPickDir = function(p){
   const id = folderPickTarget;
   folderPickTarget = '';
@@ -3159,8 +3211,8 @@ function setView(v){
   $('#instMain').style.display = inst?'':'none';
   $('#browseMain').style.display = inst?'none':'block';
   document.querySelectorAll('#navTabs button').forEach(b=>b.classList.toggle('on', b.dataset.view===v));
-  if(inst){ $('#fCount').textContent = state.mods.length+' 项 MOD'; $('#fOn').textContent = '启用 '+state.mods.filter(m=>m.enabled).length; $('#fOn').parentElement.style.display=''; $('#q').placeholder='搜索 MOD 名称 / 作者 / 文件夹…'; hideCharDrawer(); $('#list').scrollTop=0; setTimeout(scheduleRender,0); }
-  else { $('#fCount').textContent = 'GameBanana · 在线浏览'; $('#fOn').parentElement.style.display='none'; $('#q').placeholder='搜索 GameBanana MOD…'; if(homeCat===30305 || homeChar) showCharDrawer(); setTimeout(scheduleHomeFill,150); }
+  if(inst){ $('#fCount').textContent = state.mods.length+' 项 MOD'; $('#fOn').textContent = '启用 '+state.mods.filter(m=>m.enabled).length; $('#fOn').parentElement.style.display=''; $('#q').placeholder='搜索 MOD 名称 / 角色 / 分组 / 作者 / 文件夹…'; if(instGroup==='character') showInstCharDrawer(); else hideCharDrawer(); $('#list').scrollTop=0; setTimeout(scheduleRender,0); }
+  else { $('#fCount').textContent = 'GameBanana · 在线浏览'; $('#fOn').parentElement.style.display='none'; $('#q').placeholder='搜索 GameBanana MOD…'; if(homeCat===30305 || homeChar) showCharDrawer(); else hideCharDrawer(); setTimeout(scheduleHomeFill,150); }
   if(!inst && !homeCatsLoaded) loadHomeCats();
 }
 function gbThumb(it,h,pos){
@@ -3204,8 +3256,20 @@ async function showCharDrawer(){
   const d=$('#charDrawer'); if(!d) return;
   d.style.display='block';
   requestAnimationFrame(()=>d.classList.add('show','open'));
-  if(!homeCharsLoaded) await loadHomeChars();
+  if(!homeCharsLoaded) await loadHomeChars(); else renderHomeCharGrid();
   syncCharDrawer();
+}
+function renderHomeCharGrid(){
+  const all = `<button class="chItem" data-char="*" data-cat="30305" data-cn="全部角色">
+      <span class="allAvatar">全</span><b>全部角色</b><em>ALL CHARACTERS</em></button>`;
+  $('#cdGrid').innerHTML = all + homeChars.map(c=>{
+    const cn = c.cn || c.en || c.key;
+    return `<button class="chItem" data-char="${esc(c.key)}" data-cat="${Number(c.id)||30305}" data-cn="${esc(cn)}" title="${esc(cn)} · ${esc(c.en||c.key)}">
+        <div class="chAvatar"><img src="${esc(c.icon||'')}" alt="${esc(cn)}" onerror="this.parentElement.classList.add('broken')"><i class="ph">${esc((cn||'?').slice(0,1))}</i></div>
+        <b>${esc(cn)}</b><em>${esc(c.en||c.key)}</em>
+      </button>`;
+  }).join('');
+  $('#cdCount').textContent = homeChars.length + ' 位角色';
 }
 async function loadHomeChars(){
   if(homeCharsLoaded) return;
@@ -3214,20 +3278,64 @@ async function loadHomeChars(){
     const r = await api('gbCharacters');
     homeChars = r.items || [];
     homeCharsLoaded = true;
-    $('#cdCount').textContent = homeChars.length + ' 位角色';
-    const all = `<button class="chItem" data-char="*" data-cat="30305" data-cn="全部角色">
-      <span class="allAvatar">全</span><b>全部角色</b><em>ALL CHARACTERS</em></button>`;
-    $('#cdGrid').innerHTML = all + homeChars.map(c=>{
-      const cn = c.cn || c.en || c.key;
-      return `<button class="chItem" data-char="${esc(c.key)}" data-cat="${Number(c.id)||30305}" data-cn="${esc(cn)}" title="${esc(cn)} · ${esc(c.en||c.key)}">
-        <div class="chAvatar"><img src="${esc(c.icon||'')}" alt="${esc(cn)}" onerror="this.parentElement.classList.add('broken')"><i class="ph">${esc((cn||'?').slice(0,1))}</i></div>
-        <b>${esc(cn)}</b><em>${esc(c.en||c.key)}</em>
-      </button>`;
-    }).join('');
-    syncCharDrawer();
+    if(currentView==='installed' && instGroup==='character') renderInstCharDrawer();
+    else { renderHomeCharGrid(); syncCharDrawer(); }
   }catch(e){
     $('#cdGrid').innerHTML = '<div style="grid-column:1/-1;padding:18px;text-align:center;font-size:11px;color:#ff8f80">角色头像加载失败：'+esc(e.message)+'</div>';
   }
+}
+
+function instCharList(){
+  const map = new Map();
+  state.mods.forEach(m=>{
+    if(instGroupOf(m)!=='character') return;
+    const key = m.characterKey || '__unknown__';
+    const name = m.character || (key==='__unknown__' ? '未识别角色' : key);
+    if(!map.has(key)) map.set(key,{key:key,name:name,count:0});
+    map.get(key).count++;
+  });
+  return Array.from(map.values()).sort((a,b)=>a.name.localeCompare(b.name,'zh-Hans-CN'));
+}
+function instCharIcon(item){
+  if(item.key==='__unknown__') return null;
+  const vals = new Set([item.key,item.name].map(x=>String(x||'').toLowerCase()).filter(Boolean));
+  return (homeChars||[]).find(c=>[c.key,c.en,c.sub,c.cn].some(x=>x && vals.has(String(x).toLowerCase()))) || null;
+}
+function renderInstCharDrawer(){
+  if(currentView!=='installed' || instGroup!=='character') return;
+  const chars = instCharList();
+  const total = state.mods.filter(m=>instGroupOf(m)==='character').length;
+  const all = `<button class="chItem${instChar?'':' on'}" data-inst-char="*" data-cn="全部角色"><span class="allAvatar">全</span><b>全部角色</b><em>${total} 项</em></button>`;
+  $('#cdGrid').innerHTML = all + chars.map(c=>{
+    const icon = instCharIcon(c);
+    return `<button class="chItem${instChar===c.key?' on':''}" data-inst-char="${esc(c.key)}" data-cn="${esc(c.name)}" title="${esc(c.name)}">
+      <div class="chAvatar">${icon&&icon.icon?`<img src="${esc(icon.icon)}" alt="${esc(c.name)}" onerror="this.parentElement.classList.add('broken')">`:''}<i class="ph">${esc((c.name||'?').slice(0,1))}</i></div>
+      <b>${esc(c.name)}</b><em>${c.count} 项</em>
+    </button>`;
+  }).join('');
+  syncInstCharDrawer();
+}
+function syncInstCharDrawer(){
+  $('#cdCount').textContent = instCharList().length + ' 位角色';
+  $('#cdCur').textContent = instCharCn || '全部角色';
+  $('#cdGrid').querySelectorAll('.chItem').forEach(x=>{
+    const all = x.dataset.instChar==='*';
+    x.classList.toggle('on', all ? !instChar : x.dataset.instChar===instChar);
+  });
+}
+async function showInstCharDrawer(){
+  if(currentView!=='installed' || instGroup!=='character') return;
+  const d=$('#charDrawer'); if(!d) return;
+  d.style.display='block';
+  requestAnimationFrame(()=>d.classList.add('show','open'));
+  if(!homeCharsLoaded) await loadHomeChars();
+  renderInstCharDrawer();
+}
+function refreshInstCharDrawer(){
+  if(currentView!=='installed' || instGroup!=='character') return;
+  const d=$('#charDrawer');
+  if(!d || d.style.display==='none' || !d.classList.contains('show')) return;
+  renderInstCharDrawer();
 }
 
 async function loadHomeCats(){
@@ -3284,6 +3392,16 @@ $('#cdHead')?.addEventListener('click', ()=>{
 });
 $('#cdGrid')?.addEventListener('click', e=>{
   const b=e.target.closest('.chItem'); if(!b) return;
+  if(currentView==='installed'){
+    if(b.dataset.instChar === undefined) return;
+    const isAllInst = b.dataset.instChar==='*';
+    instChar = isAllInst ? '' : b.dataset.instChar;
+    instCharCn = isAllInst ? '' : (b.dataset.cn||'');
+    syncInstCharDrawer();
+    $('#list').scrollTop = 0;
+    applyFilter();
+    return;
+  }
   const isAll = b.dataset.char==='*';
   homeChar = isAll ? '' : b.dataset.char;
   homeCharCn = isAll ? '' : (b.dataset.cn||'');
@@ -3571,7 +3689,8 @@ $('#btnSettings').addEventListener('click', async ()=>{
     tempDir:($('#stpath').value||'').trim(),
     backupDir:($('#sbpath').value||'').trim(),
     backupKeepDays:($('#sdays').value||'0').trim(),
-    downloadLimitMBps:($('#slimitmb').value||'').trim()
+    downloadLimitMBps:($('#slimitmb').value||'').trim(),
+    sevenZip:($('#s7z').value||'').trim()
   });
   openModal('设置', `
     <div>Mods 目录</div>
@@ -3587,6 +3706,10 @@ $('#btnSettings').addEventListener('click', async ()=>{
     <div style="margin-top:10px">下载限速（MB/s）</div>
     <input id="slimitmb" type="number" min="0" max="1024" step="0.1" value="${s.downloadLimitMBps>0?esc(String(s.downloadLimitMBps)):''}" placeholder="留空 = 不限速" style="width:110px">
     <div style="margin-top:5px;font-size:11px;color:#a39d8c">1 = 1 MB/s，10 = 10 MB/s；有代理/加速插件时建议留空。只限制 MOD 包下载，保存后对新的下载生效。</div>
+    <div style="margin-top:10px">7-Zip（.7z/.rar 解压）</div>
+    <div style="display:flex;gap:8px"><input id="s7z" value="${esc(s.sevenZip||'')}" placeholder="留空 = 自动检测" style="flex:1"><button class="btn" data-pickfile="s7z">浏览</button></div>
+    <div id="s7zState" style="margin-top:5px;font-size:11px;color:${s.sevenZipResolved?'#78c9a2':'#f5e600'};word-break:break-all">${s.sevenZipResolved ? '当前可用：'+esc(s.sevenZipResolved)+(s.sevenZipVersion?' · '+esc(s.sevenZipVersion):'') : '未检测到 7-Zip：.7z/.rar 压缩包暂时无法解压'}</div>
+    <div style="margin-top:5px;font-size:11px;color:#a39d8c">留空会自动检测程序目录、Program Files、系统已安装的 7-Zip（注册表）和 PATH；装在自定义位置时点「浏览」选择 7z.exe。保存后会立即验证。</div>
     <div style="margin-top:14px;padding-top:12px;border-top:1px solid rgba(255,255,255,.12)">
       <div>GameBanana 站点</div>
       <div style="display:flex;gap:8px;margin-top:6px"><input id="ssite" value="${esc(s.gbSiteUrl||'')}" placeholder="https://gamebanana.com/games/19567" style="flex:1"><button class="btn" id="ssiteCheck" style="white-space:nowrap">检测并刷新</button></div>
@@ -3634,6 +3757,7 @@ $('#btnSettings').addEventListener('click', async ()=>{
   });
   const pickTitles={spath:'选择 Mods 目录',stpath:'选择下载临时目录',sbpath:'选择备份目录'};
   document.querySelectorAll('[data-pick]').forEach(b=>b.onclick=()=>chooseFolder(b.dataset.pick||'',pickTitles[b.dataset.pick]||'选择目录'));
+  document.querySelectorAll('[data-pickfile]').forEach(b=>b.onclick=()=>chooseFile(b.dataset.pickfile||'', '选择 7-Zip 主程序（7z.exe）', '7-Zip 主程序|7z.exe|所有文件|*.*'));
   const siteInput=$('#ssite');
   if(siteInput) siteInput.addEventListener('input', ()=>{
     siteDirty=true;
