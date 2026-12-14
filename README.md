@@ -6,6 +6,7 @@
 
 - 浏览 GameBanana 绝区零专区，按分区、年龄分级、关键词和排序筛选；点卡片查看介绍、文件与网页链接。
 - 下载、解压并安装 ZIP / RAR / 7z 压缩包；也支持文件夹直接导入。
+- **下载限速**：设置里可按 MB/s 设置 MOD 包下载上限，留空或 0 表示不限速；8–16 路并行分段共享同一个限速。
 - 勾选启用或禁用 MOD，检测资源冲突；卸载前自动移入备份目录，可设置保留天数。
 - **壁纸引擎**：读取 Wallpaper Engine 库，视频 / 图片 / 场景分类，点选即应用。
 - **壁纸外观**：模糊、亮度、对比度、饱和度、适配、翻转、位移、缩放、透明度与暗化；视频壁纸可开关声音并调音量，实时预览并持久化。
@@ -16,7 +17,7 @@
 
 ## 使用
 
-1. 从 GitHub **Releases** 下载 `ZZZModManager-Setup-1.4.1.exe`。
+1. 从 GitHub **Releases** 下载 `ZZZModManager-Setup-1.4.3.exe`。
 2. 运行安装程序并按提示完成安装；覆盖安装会优先落回旧目录并保留设置。
 3. 需要搭 mod 环境就点「更多功能 → 部署 XXMI」，离线包会本地解压，安装位置可自选；之后在「设置」里确认 XXMI / ZZMI 的 Mods 目录。
 4. 需要解压 RAR / 7z 时，请安装 [7-Zip](https://www.7-zip.org/)。
@@ -48,10 +49,10 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 构建产物：
 
 ```text
-dist\绝区零MOD管理器-安装程序-v1.4.1.exe
+dist\绝区零MOD管理器-安装程序-v1.4.3.exe
 ```
 
-脚本会检查 PowerShell 语法与 UTF-8 BOM，编译网页外壳、启动器、卸载器和安装器，并核对 20 个安装载荷文件（含 `vendor/webview2/` 的 WebView2 依赖与 `assets/xxmi/` 的 3 个离线资源）。
+脚本会检查 PowerShell 语法与 UTF-8 BOM，编译网页外壳、启动器、卸载器和安装器，并核对全部安装载荷文件（含 `vendor/webview2/` 的 WebView2 依赖与 `assets/xxmi/` 的 3 个离线资源）。
 
 ## 仓库结构
 

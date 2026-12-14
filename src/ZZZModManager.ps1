@@ -256,6 +256,7 @@ if (-not ('ZzzRangeDownloader' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Threading;
@@ -285,12 +286,78 @@ public sealed class ZzzRangeDownloader : IDisposable
     private string _ua = "";
     private string _referer = "";
     private int _timeoutMs = 30000;
+    private long _rateBps;
+    private long _rateTokens;
+    private long _rateLastTicks;
+    private readonly object _rateLock = new object();
 
     public long TotalBytes { get { return _total; } }
     public long BytesDownloaded { get { return Interlocked.Read(ref _bytes); } }
     public bool IsDone { get { return _done; } }
     public bool IsFailed { get { return _failed; } }
     public string LastError { get { return _error; } }
+    public long RateBytesPerSec
+    {
+        get { return Interlocked.Read(ref _rateBps); }
+        set { Interlocked.Exchange(ref _rateBps, value); }
+    }
+
+    private void ResetRateClock()
+    {
+        lock (_rateLock)
+        {
+            _rateTokens = 0;
+            _rateLastTicks = Stopwatch.GetTimestamp();
+        }
+    }
+
+    private void Throttle(int bytes)
+    {
+        if (Interlocked.Read(ref _rateBps) <= 0) return;
+        while (!_cancel && !_failed)
+        {
+            int waitMs = 0;
+            lock (_rateLock)
+            {
+                long rate = Interlocked.Read(ref _rateBps);
+                if (rate <= 0) return;
+                long now = Stopwatch.GetTimestamp();
+                if (_rateLastTicks <= 0) _rateLastTicks = now;
+                long elapsed = now - _rateLastTicks;
+                if (elapsed > 0)
+                {
+                    double seconds = elapsed / (double)Stopwatch.Frequency;
+                    long add = (long)(rate * seconds);
+                    if (add > 0)
+                    {
+                        _rateTokens += add;
+                        _rateLastTicks = now;
+                        long cap = rate < 65536 ? 65536 : rate;
+                        if (_rateTokens > cap) _rateTokens = cap;
+                    }
+                }
+                if (_rateTokens >= bytes)
+                {
+                    _rateTokens -= bytes;
+                    return;
+                }
+                waitMs = (int)Math.Ceiling((bytes - _rateTokens) * 1000.0 / rate);
+                if (waitMs < 1) waitMs = 1;
+                if (waitMs > 200) waitMs = 200;
+            }
+            Thread.Sleep(waitMs);
+        }
+    }
+
+    private int BufferSize()
+    {
+        long rate = Interlocked.Read(ref _rateBps);
+        if (rate <= 0) return 65536;
+        long size = rate / 4;
+        if (size < 1024) size = 1024;
+        if (size > 65536) size = 65536;
+        return (int)size;
+    }
 
     public void Cancel()
     {
@@ -311,13 +378,19 @@ public sealed class ZzzRangeDownloader : IDisposable
         _referer = referer;
         _total = total;
         _timeoutMs = timeoutMs;
+        _bytes = 0;
+        _failed = false;
+        _cancel = false;
+        _done = false;
+        _error = "";
+        ResetRateClock();
         for (long pos = 0; pos < total; pos += chunkSize)
         {
             long end = pos + chunkSize - 1;
             if (end >= total) end = total - 1;
             _queue.Enqueue(new Chunk(pos, end));
         }
-        try { ServicePointManager.DefaultConnectionLimit = Math.Max(32, ServicePointManager.DefaultConnectionLimit); } catch { }
+        try { ServicePointManager.DefaultConnectionLimit = Math.Max(64, ServicePointManager.DefaultConnectionLimit); } catch { }
         _file = new FileStream(outFile, FileMode.Create, FileAccess.Write, FileShare.Read);
         _file.SetLength(total);
         Thread[] threads = new Thread[workers];
@@ -333,6 +406,66 @@ public sealed class ZzzRangeDownloader : IDisposable
         if (_cancel) throw new Exception("cancelled");
         if (_failed) throw new Exception(_error);
         if (Interlocked.Read(ref _bytes) != total) throw new Exception("incomplete: " + Interlocked.Read(ref _bytes) + "/" + total);
+    }
+
+    public void DownloadSingle(string url, string outFile, string ua, string referer, long total, int timeoutMs)
+    {
+        _url = url;
+        _ua = ua;
+        _referer = referer;
+        _total = total;
+        _timeoutMs = timeoutMs;
+        _bytes = 0;
+        _failed = false;
+        _cancel = false;
+        _done = false;
+        _error = "";
+        ResetRateClock();
+        try { ServicePointManager.DefaultConnectionLimit = Math.Max(64, ServicePointManager.DefaultConnectionLimit); } catch { }
+        HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+        req.Proxy = WebRequest.DefaultWebProxy;
+        if (!String.IsNullOrEmpty(ua)) req.UserAgent = ua;
+        if (!String.IsNullOrEmpty(referer)) req.Referer = referer;
+        req.Timeout = timeoutMs;
+        req.ReadWriteTimeout = timeoutMs;
+        req.AllowAutoRedirect = true;
+        req.KeepAlive = true;
+        try { req.ServicePoint.ConnectionLimit = 64; } catch { }
+        _requests.Add(req);
+        try
+        {
+            using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+            {
+                if (resp.StatusCode != HttpStatusCode.OK && resp.StatusCode != HttpStatusCode.PartialContent)
+                    throw new Exception("HTTP " + (int)resp.StatusCode);
+                if (resp.ContentLength > 0) _total = resp.ContentLength;
+                using (FileStream fs = new FileStream(outFile, FileMode.Create, FileAccess.Write, FileShare.Read))
+                using (Stream stream = resp.GetResponseStream())
+                {
+                    byte[] buffer = new byte[BufferSize()];
+                    int read;
+                    while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+                    {
+                        if (_cancel || _failed) break;
+                        Throttle(read);
+                        if (_cancel || _failed) break;
+                        fs.Write(buffer, 0, read);
+                        Interlocked.Add(ref _bytes, read);
+                    }
+                    fs.Flush();
+                }
+            }
+            _done = true;
+            if (_cancel) throw new Exception("cancelled");
+            if (_failed) throw new Exception(_error);
+            if (_total > 0 && Interlocked.Read(ref _bytes) != _total)
+                throw new Exception("incomplete: " + Interlocked.Read(ref _bytes) + "/" + _total);
+        }
+        finally
+        {
+            HttpWebRequest removed;
+            _requests.TryTake(out removed);
+        }
     }
 
     private void Worker()
@@ -372,6 +505,7 @@ public sealed class ZzzRangeDownloader : IDisposable
         req.ReadWriteTimeout = _timeoutMs;
         req.AllowAutoRedirect = true;
         req.KeepAlive = true;
+        try { req.ServicePoint.ConnectionLimit = 64; } catch { }
         _requests.Add(req);
         try
         {
@@ -381,11 +515,14 @@ public sealed class ZzzRangeDownloader : IDisposable
                     throw new Exception("range not supported: HTTP " + (int)resp.StatusCode);
                 using (Stream stream = resp.GetResponseStream())
                 {
-                    byte[] buffer = new byte[65536];
+                    byte[] buffer = new byte[BufferSize()];
                     long written = 0;
                     int read;
                     while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
                     {
+                        if (_cancel) return;
+                        if (_failed) return;
+                        Throttle(read);
                         if (_cancel) return;
                         if (_failed) return;
                         lock (_writeLock)
@@ -565,6 +702,8 @@ $script:DefaultSettings = @{
     tempDir     = ''
     backupDir   = ''
     backupKeepDays = 7
+    # MOD 包下载限速（MB/s）：0 = 不限速；只影响 MOD 包下载，不影响图标/元数据。
+    downloadLimitMBps = 0
     sevenZip    = [string]$pd.sevenZip
     launchGame  = @{
         exe  = [string]$pd.xxmi
@@ -3448,16 +3587,22 @@ function Get-DownloadMirrors([string]$Url, [string]$Referer = '', [string]$FileN
         & $add $Url
         if ($Url -match '^https://gamebanana\.com/dl/') {
             # GameBanana 的真实文件在 filecache CDN 上；优先直连 CDN，再回退下载跳转页。
+            # HEAD 只用于发现 CDN 地址，固定走直连并限时，避免死代理把这里也拖住。
+            $prevHeadProxy = [Net.WebRequest]::DefaultWebProxy
             try {
+                Set-ZzzDirectNetwork
                 $headHeaders = @{}
                 if ($Referer) { $headHeaders['Referer'] = $Referer }
                 $r = Invoke-WebRequest -Uri $Url -Method Head -MaximumRedirection 10 -UserAgent $script:UA `
-                    -Headers $headHeaders -TimeoutSec 12 -UseBasicParsing -ErrorAction Stop
+                    -Headers $headHeaders -TimeoutSec 6 -UseBasicParsing -ErrorAction Stop
                 $final = [string]$r.BaseResponse.RequestMessage.RequestUri
                 if ($final -and $final -ne $Url) {
                     [void]$list.Insert(0, $final)
                 }
-            } catch {}
+            } catch {
+            } finally {
+                try { [Net.WebRequest]::DefaultWebProxy = $prevHeadProxy } catch {}
+            }
             if ($FileName) {
                 $cdn = 'https://files.gamebanana.com/mods/' + [uri]::EscapeDataString($FileName)
                 $at = $(if ($list.Count -gt 1) { 1 } else { 0 })
@@ -3470,23 +3615,147 @@ function Get-DownloadMirrors([string]$Url, [string]$Referer = '', [string]$FileN
     return @($list)
 }
 
+function Set-ZzzProxyNetwork {
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls11 } catch {}
+    try {
+        if (-not $script:ZzzSystemWebProxy) { $script:ZzzSystemWebProxy = [Net.WebRequest]::GetSystemWebProxy() }
+        if ($script:ZzzSystemWebProxy) { [Net.WebRequest]::DefaultWebProxy = $script:ZzzSystemWebProxy }
+    } catch {}
+}
+
+function Set-ZzzDownloadRoute([string]$Route) {
+    if ($Route -eq 'proxy') { Set-ZzzProxyNetwork } else { Set-ZzzDirectNetwork }
+}
+
+function Measure-ZzzDownloadRoute([string]$Url, [string]$Referer = '', [bool]$UseProxy = $false) {
+    # 各拉 256 KB，比较真实吞吐；只探测、不落盘。超时 6 秒，失败返回 0。
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $bytes = 0L
+    $req = $null
+    $resp = $null
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls11
+        $req = [Net.HttpWebRequest]::Create($Url)
+        if ($UseProxy) {
+            if (-not $script:ZzzSystemWebProxy) { $script:ZzzSystemWebProxy = [Net.WebRequest]::GetSystemWebProxy() }
+            if ($script:ZzzSystemWebProxy) { $req.Proxy = $script:ZzzSystemWebProxy }
+        } else {
+            $req.Proxy = [Net.GlobalProxySelection]::GetEmptyWebProxy()
+        }
+        if ($script:UA) { $req.UserAgent = [string]$script:UA }
+        if ($Referer) { $req.Referer = $Referer }
+        $req.Timeout = 6000
+        $req.ReadWriteTimeout = 6000
+        $req.AllowAutoRedirect = $true
+        $req.KeepAlive = $false
+        $req.AddRange(0, 262143)
+        $resp = $req.GetResponse()
+        $stream = $resp.GetResponseStream()
+        $buf = New-Object byte[] 65536
+        while ($bytes -lt 262144) {
+            $want = [Math]::Min($buf.Length, 262144 - $bytes)
+            $n = $stream.Read($buf, 0, $want)
+            if ($n -le 0) { break }
+            $bytes += $n
+        }
+        try { $stream.Dispose() } catch {}
+        $sw.Stop()
+        $bps = 0L
+        if ($sw.Elapsed.TotalSeconds -gt 0.05 -and $bytes -gt 0) { $bps = [long]($bytes / $sw.Elapsed.TotalSeconds) }
+        return [pscustomobject]@{ ok = ($bytes -gt 0); bps = $bps; ms = [long]$sw.ElapsedMilliseconds; bytes = $bytes; error = '' }
+    } catch {
+        $sw.Stop()
+        return [pscustomobject]@{ ok = $false; bps = 0L; ms = [long]$sw.ElapsedMilliseconds; bytes = $bytes; error = $_.Exception.Message }
+    } finally {
+        if ($resp) { try { $resp.Dispose() } catch {} }
+        if ($req) { try { $req.Abort() } catch {} }
+    }
+}
+
+function Select-ZzzDownloadRoute([string]$Url, [string]$Referer = '') {
+    if (-not $script:RouteCache) { $script:RouteCache = @{} }
+    $hostKey = ''
+    try { $hostKey = ([uri]$Url).Host } catch { $hostKey = $Url }
+    if ($script:RouteCache.ContainsKey($hostKey)) {
+        $cached = $script:RouteCache[$hostKey]
+        if ($cached -and ((Get-Date) - $cached.at).TotalMinutes -lt 5) { return $cached }
+    }
+    $direct = Measure-ZzzDownloadRoute $Url $Referer $false
+    $proxy = $null
+    if (Test-ZzzSystemProxy) { $proxy = Measure-ZzzDownloadRoute $Url $Referer $true }
+    $route = 'auto'
+    $reason = ''
+    if ($direct -and $direct.ok -and $proxy -and $proxy.ok) {
+        if ($proxy.bps -gt ($direct.bps * 1.15)) {
+            $route = 'proxy'; $reason = '代理更快'
+        } else {
+            $route = 'direct'; $reason = '直连更快'
+        }
+    } elseif ($direct -and $direct.ok) {
+        $route = 'direct'; $reason = '代理不可用'
+    } elseif ($proxy -and $proxy.ok) {
+        $route = 'proxy'; $reason = '直连不可用'
+    } else {
+        $reason = '两条线路探测都失败'
+    }
+    $pick = [pscustomobject]@{ route = $route; reason = $reason; direct = $direct; proxy = $proxy; at = (Get-Date) }
+    $script:RouteCache[$hostKey] = $pick
+    $directTxt = $(if ($direct -and $direct.ok) { ('{0:0.0} KB/s' -f ($direct.bps / 1KB)) } else { '失败' })
+    $proxyTxt = $(if ($proxy -and $proxy.ok) { ('{0:0.0} KB/s' -f ($proxy.bps / 1KB)) } else { '未测/失败' })
+    Write-Log ('下载选路: ' + $hostKey + ' -> ' + $route + ' (' + $reason + ') 直连=' + $directTxt + ' 代理=' + $proxyTxt)
+    return $pick
+}
+
+function Get-ZzzRemoteFileLength([string]$Url, [string]$Referer = '') {
+    $req = $null
+    $resp = $null
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls11
+        $req = [Net.HttpWebRequest]::Create($Url)
+        $req.Method = 'HEAD'
+        $req.Proxy = [Net.WebRequest]::DefaultWebProxy
+        if ($script:UA) { $req.UserAgent = [string]$script:UA }
+        if ($Referer) { $req.Referer = $Referer }
+        $req.Timeout = 8000
+        $req.ReadWriteTimeout = 8000
+        $req.AllowAutoRedirect = $true
+        $resp = $req.GetResponse()
+        return [long]$resp.ContentLength
+    } catch {
+        return 0L
+    } finally {
+        if ($resp) { try { $resp.Dispose() } catch {} }
+        if ($req) { try { $req.Abort() } catch {} }
+    }
+}
+
 function Download-GBFileSingle([string]$url, [string]$outFile, [string]$referer, $dlForm, [long]$totalBytes = 0) {
     $script:DownloadCancelled = $false
+    $limitBps = 0L
+    try { $limitMB = [double]$script:Settings.downloadLimitMBps } catch { $limitMB = 0.0 }
+    if ($limitMB -gt 0) { $limitBps = [long]($limitMB * 1048576) }
 
-    # 1.4.1：4 MB 以上优先并行分段。GameBanana 单连接经常只有 0.3–0.6 MB/s，
-    # 8 线程各取 1 MB 分段并行落盘可稳定到 3–5 MB/s；失败自动回退单连接。
-    if ($totalBytes -ge 4MB) {
+    if ($totalBytes -le 0) { $totalBytes = Get-ZzzRemoteFileLength $url $referer }
+
+    # 1.4.3：CDN 按连接限速，单连接经常只有 0.1–0.3 MB/s；>=2 MB 即并行。
+    # 8–16 路各取 512 KB 分段并行落盘，失败自动回退单连接；限速仍由共享令牌桶统一控制。
+    if ($totalBytes -ge 2MB) {
+        $workers = 8
+        $chunkBytes = 524288
+        $rangeTimeout = 60000
+        if ($totalBytes -ge 8MB) { $workers = 16 }
         $rangeErr = ''
         $rangeDownloader = $null
         $rangePs = $null
         $rangeHandle = $null
         try {
             $rangeDownloader = New-Object ZzzRangeDownloader
+            $rangeDownloader.RateBytesPerSec = $limitBps
             $rangePs = [powershell]::Create()
             $null = $rangePs.AddScript({
-                param($dl, $u, $o, $ua, $ref, $total)
-                $dl.Download($u, $o, $ua, $ref, $total, 8, 1048576, 30000)
-            }).AddParameters(@{ dl = $rangeDownloader; u = $url; o = $outFile; ua = $script:UA; ref = $referer; total = $totalBytes })
+                param($dl, $u, $o, $ua, $ref, $total, $workers, $chunkBytes, $timeoutMs)
+                $dl.Download($u, $o, $ua, $ref, $total, $workers, $chunkBytes, $timeoutMs)
+            }).AddParameters(@{ dl = $rangeDownloader; u = $url; o = $outFile; ua = $script:UA; ref = $referer; total = $totalBytes; workers = $workers; chunkBytes = $chunkBytes; timeoutMs = $rangeTimeout })
             $rangeHandle = $rangePs.BeginInvoke()
             $rangeT0 = Get-Date
             $rangeLastAt = Get-Date
@@ -3538,7 +3807,7 @@ function Download-GBFileSingle([string]$url, [string]$outFile, [string]$referer,
             $rangeLen = 0L
             try { $rangeLen = (Get-Item -LiteralPath $outFile -ErrorAction SilentlyContinue).Length } catch {}
             if ($rangeLen -ne $totalBytes) { throw ('分段下载长度不符: ' + $rangeLen + '/' + $totalBytes) }
-            Write-Log ('下载通道: 并行分段 8 线程 | ' + $url)
+            Write-Log ('下载通道: 并行分段 ' + $workers + ' 线程 x ' + [Math]::Round($chunkBytes / 1KB) + ' KB | ' + $totalBytes + ' B | ' + $url)
             return
         } catch {
             $rangeErr = $_.Exception.Message
@@ -3550,6 +3819,93 @@ function Download-GBFileSingle([string]$url, [string]$outFile, [string]$referer,
         } finally {
             try { if ($rangePs) { $rangePs.Dispose() } } catch {}
             try { if ($rangeDownloader) { $rangeDownloader.Dispose() } } catch {}
+        }
+    }
+
+    # 1.4.2：用户填了 MB/s 限速时，单连接也走同一个 C# 读取循环，逐块按共享令牌桶限速。
+    if ($limitBps -gt 0) {
+        $singleDl = $null
+        $singlePs = $null
+        $singleHandle = $null
+        try {
+            $singleDl = New-Object ZzzRangeDownloader
+            $singleDl.RateBytesPerSec = $limitBps
+            $singlePs = [powershell]::Create()
+            $null = $singlePs.AddScript({
+                param($dl, $u, $o, $ua, $ref, $total)
+                $dl.DownloadSingle($u, $o, $ua, $ref, $total, 30000)
+            }).AddParameters(@{ dl = $singleDl; u = $url; o = $outFile; ua = $script:UA; ref = $referer; total = $totalBytes })
+            $singleHandle = $singlePs.BeginInvoke()
+            $st0 = Get-Date
+            $lastAt = Get-Date
+            $lastBytes = 0L
+            $spd = 0L
+            while (-not $singleHandle.IsCompleted) {
+                [System.Windows.Forms.Application]::DoEvents()
+                Start-Sleep -Milliseconds 120
+                if ($script:DownloadCancelled) {
+                    $script:DownloadCancelled = $false
+                    try { $singleDl.Cancel() } catch {}
+                    try { $singlePs.Stop() } catch {}
+                    throw '已取消下载'
+                }
+                if ($script:JobCancelFile -and (Test-Path -LiteralPath $script:JobCancelFile)) {
+                    try { $singleDl.Cancel() } catch {}
+                    try { $singlePs.Stop() } catch {}
+                    throw '已取消下载'
+                }
+                if (((Get-Date) - $st0).TotalSeconds -gt 1800) {
+                    try { $singleDl.Cancel() } catch {}
+                    try { $singlePs.Stop() } catch {}
+                    throw '下载超时（30 分钟没有完成）'
+                }
+                if ($dlForm -and $dlForm.Tag) {
+                    try { $dlForm.Tag.Text = ('正在下载 … 已用 {0:0} 秒（请勿关闭）' -f ((Get-Date) - $st0).TotalSeconds) } catch {}
+                }
+                if ($script:JobProgressFile) {
+                    try {
+                        if (((Get-Date) - $lastAt).TotalMilliseconds -ge 500) {
+                            $sz = [long]$singleDl.BytesDownloaded
+                            $tot = [long]$singleDl.TotalBytes
+                            if ($tot -le 0) { $tot = $totalBytes }
+                            $dt = ((Get-Date) - $lastAt).TotalSeconds
+                            if ($dt -gt 0.05 -and $sz -ge $lastBytes) {
+                                $inst = [long](($sz - $lastBytes) / $dt)
+                                if ($spd -le 0) { $spd = $inst } else { $spd = [long]($spd * 0.4 + $inst * 0.6) }
+                            } elseif ($sz -lt $lastBytes) { $spd = 0L }
+                            $pctNow = -1
+                            if ($tot -gt 0) { $pctNow = [int](5 + 45 * ([Math]::Min(1.0, ($sz / [double]$tot)))) }
+                            Write-JobProgress $pctNow '下载中' $sz $tot $spd
+                            $lastAt = Get-Date
+                            $lastBytes = $sz
+                        }
+                    } catch {}
+                }
+            }
+            try { $singlePs.EndInvoke($singleHandle) } catch { throw }
+            if ($singlePs.Streams.Error.Count -gt 0) { throw [string]$singlePs.Streams.Error[0] }
+            if ($singleDl.IsFailed) { throw [string]$singleDl.LastError }
+            if ($totalBytes -gt 0 -and $singleDl.BytesDownloaded -ne $totalBytes) {
+                throw ('单连接下载字节数不符: ' + $singleDl.BytesDownloaded + '/' + $totalBytes)
+            }
+            $lenNow = 0L
+            try { $lenNow = (Get-Item -LiteralPath $outFile -ErrorAction SilentlyContinue).Length } catch {}
+            if ($totalBytes -gt 0 -and $lenNow -ne $totalBytes) {
+                throw ('单连接下载长度不符: ' + $lenNow + '/' + $totalBytes)
+            }
+            Write-Log ('下载通道: 单连接限速 ' + [Math]::Round($limitBps / 1MB, 2) + ' MB/s | ' + $url)
+            return
+        } catch {
+            $limitErr = $_.Exception.Message
+            try { if ($singleDl) { $singleDl.Cancel() } } catch {}
+            try { if ($singlePs) { $singlePs.Stop() } } catch {}
+            Remove-Item -LiteralPath $outFile -Force -ErrorAction SilentlyContinue
+            if ($limitErr -like '*已取消*' -or $limitErr -like '*cancelled*') { throw '已取消下载' }
+            Write-Log ('限速单连接失败: ' + $limitErr)
+            throw
+        } finally {
+            try { if ($singlePs) { $singlePs.Dispose() } } catch {}
+            try { if ($singleDl) { $singleDl.Dispose() } } catch {}
         }
     }
 
@@ -3647,36 +4003,44 @@ function Download-GBFileSingle([string]$url, [string]$outFile, [string]$referer,
 }
 
 function Download-GBFile([string]$url, [string]$outFile, [string]$referer, $dlForm, [string]$fileName = '', [long]$totalBytes = 0) {
-    # 代理优先，代理失败再直连；每条线路内部按实际 CDN / dl 跳转顺序尝试。
+    # 1.4.3：先实测直连/代理，谁快用谁；失败自动换另一条。每条线路内部按 CDN / dl 跳转顺序尝试。
     $lastError = '未知错误'
-    Set-ZzzPreferredNetwork
+    $prevProxy = [Net.WebRequest]::DefaultWebProxy
     $candidates = @(Get-DownloadMirrors $url $referer $fileName)
-    foreach ($u in $candidates) {
-        try {
-            Download-GBFileSingle $u $outFile $referer $dlForm $totalBytes
-            $script:LastGBRoute = $(if (Test-ZzzSystemProxy) { 'proxy' } else { 'direct' })
-            return
-        } catch {
-            $lastError = $_.Exception.Message
-            if ($lastError -like '*已取消*') { throw }
-        }
+    if ($candidates.Count -eq 0) { throw '没有可用下载地址' }
+    $pick = $null
+    if ($totalBytes -le 0 -or $totalBytes -ge 2MB) {
+        $probeUrl = $candidates[0]
+        foreach ($c in $candidates) { if ($c -match 'filecache|files\.gamebanana\.com') { $probeUrl = $c; break } }
+        try { $pick = Select-ZzzDownloadRoute $probeUrl $referer } catch { Write-Log ('下载选路失败，按直连优先: ' + $_.Exception.Message) }
     }
-    if (Test-ZzzSystemProxy) {
-        try {
-            Set-ZzzDirectNetwork
+    $firstRoute = 'auto'
+    if ($pick) { $firstRoute = [string]$pick.route }
+    $routeOrder = @('direct', 'proxy')
+    if ($firstRoute -eq 'proxy') { $routeOrder = @('proxy', 'direct') }
+    if (-not (Test-ZzzSystemProxy)) { $routeOrder = @('direct') }
+    try {
+        foreach ($route in $routeOrder) {
+            if ($route -eq 'proxy' -and -not (Test-ZzzSystemProxy)) { continue }
+            Set-ZzzDownloadRoute $route
             foreach ($u in $candidates) {
                 try {
                     Download-GBFileSingle $u $outFile $referer $dlForm $totalBytes
-                    $script:LastGBRoute = $(if ($u -match '^https://files\.gamebanana\.com/') { 'official-cdn' } else { 'direct' })
+                    if ($route -eq 'proxy') { $script:LastGBRoute = 'proxy' }
+                    elseif ($u -match '^https://files\.gamebanana\.com/') { $script:LastGBRoute = 'official-cdn' }
+                    else { $script:LastGBRoute = 'direct' }
                     return
                 } catch {
                     $lastError = $_.Exception.Message
                     if ($lastError -like '*已取消*') { throw }
                 }
             }
-        } finally { Set-ZzzPreferredNetwork }
+            Write-Log ('下载线路 ' + $route + ' 失败，尝试下一条: ' + $lastError)
+        }
+    } finally {
+        try { [Net.WebRequest]::DefaultWebProxy = $prevProxy } catch {}
     }
-    throw ('代理、宽带直连及官方 CDN 均失败（已尝试 ' + $candidates.Count + ' 条）：' + $lastError)
+    throw ('直连、代理及官方 CDN 均失败（已尝试 ' + $candidates.Count + ' 条）：' + $lastError)
 }
 
 function Select-GBFile($files) {
@@ -12016,11 +12380,25 @@ function Start-UiJob([string]$cmd, $jobArgs) {
     $job = [pscustomobject]@{
         id = $jobId; cmd = $cmd; dir = $dir; proc = $p; started = (Get-Date)
         timeoutSec = 1500; offset = 0L; done = $false
+        last = [pscustomobject]@{ pct = 0; stage = '准备中'; message = '已开始'; bytes = 0L; total = 0L; speed = 0L; updatedAt = (Get-Date).ToString('HH:mm:ss') }
     }
     $script:UiJobs[$jobId] = $job
-    Send-UiEvent ([pscustomobject]@{ event = 'job'; jobId = $jobId; cmd = $cmd; phase = 'accepted'; pct = 0; stage = '准备中'; message = '已开始' })
+    Send-UiEvent ([pscustomobject]@{ event = 'job'; jobId = $jobId; cmd = $cmd; phase = 'accepted'; active = $true; pct = 0; stage = '准备中'; message = '已开始' })
     Write-BridgeLog ('job start ' + $jobId + ' ' + $cmd)
     return $jobId
+}
+
+function Set-UiJobSnapshot($job, [int]$pct, [string]$stage, [string]$message, [long]$bytes, [long]$total, [long]$speed) {
+    if (-not $job.last) {
+        $job | Add-Member -NotePropertyName last -NotePropertyValue ([pscustomobject]@{ pct = 0; stage = ''; message = ''; bytes = 0L; total = 0L; speed = 0L; updatedAt = '' }) -Force
+    }
+    $job.last.pct = [int]$pct
+    $job.last.stage = [string]$stage
+    $job.last.message = [string]$message
+    $job.last.bytes = [long]$bytes
+    $job.last.total = [long]$total
+    $job.last.speed = [long]$speed
+    $job.last.updatedAt = (Get-Date).ToString('HH:mm:ss')
 }
 
 function Read-UiJobProgress($job) {
@@ -12040,8 +12418,9 @@ function Read-UiJobProgress($job) {
             if (-not $ln) { continue }
             try {
                 $o = $ln | ConvertFrom-Json
+                Set-UiJobSnapshot $job ([int]$o.pct) ([string]$o.stage) ([string]$o.message) ([long]$o.bytes) ([long]$o.total) ([long]$o.speed)
                 Send-UiEvent ([pscustomobject]@{
-                    event = 'job'; jobId = $job.id; cmd = $job.cmd; phase = 'progress'
+                    event = 'job'; jobId = $job.id; cmd = $job.cmd; phase = 'progress'; active = $true
                     pct = [int]$o.pct; stage = [string]$o.stage; message = [string]$o.message
                     bytes = [long]$o.bytes; total = [long]$o.total; speed = [long]$o.speed
                 })
@@ -12061,19 +12440,23 @@ function Update-UiJobs {
             try { $res = Get-Content -LiteralPath $rf -Raw -Encoding UTF8 | ConvertFrom-Json } catch {}
             if ($res) {
                 if ($res.ok) {
-                    Send-UiEvent ([pscustomobject]@{ event = 'job'; jobId = $job.id; cmd = $job.cmd; phase = 'done'; pct = 100; stage = '完成'; message = ''; data = $res.data })
+                    Set-UiJobSnapshot $job 100 '完成' '' ([long]$job.last.bytes) ([long]$job.last.total) 0
+                    $job.done = $true
+                    Send-UiEvent ([pscustomobject]@{ event = 'job'; jobId = $job.id; cmd = $job.cmd; phase = 'done'; active = $false; pct = 100; stage = '完成'; message = ''; data = $res.data })
                 } else {
-                    Send-UiEvent ([pscustomobject]@{ event = 'job'; jobId = $job.id; cmd = $job.cmd; phase = 'error'; pct = [int]$res.pct; stage = [string]$res.stage; message = [string]$res.error })
+                    Set-UiJobSnapshot $job ([int]$res.pct) ([string]$res.stage) ([string]$res.error) ([long]$job.last.bytes) ([long]$job.last.total) 0
+                    $job.done = $true
+                    Send-UiEvent ([pscustomobject]@{ event = 'job'; jobId = $job.id; cmd = $job.cmd; phase = 'error'; active = $false; pct = [int]$res.pct; stage = [string]$res.stage; message = [string]$res.error })
                 }
-                $job.done = $true
                 continue
             }
         }
         if ($job.proc -and $job.proc.HasExited) {
             Start-Sleep -Milliseconds 300
             if (-not (Test-Path -LiteralPath $rf)) {
-                Send-UiEvent ([pscustomobject]@{ event = 'job'; jobId = $job.id; cmd = $job.cmd; phase = 'error'; pct = 0; stage = '退出'; message = '下载进程提前退出（可能被杀毒软件拦截）' })
+                Set-UiJobSnapshot $job 0 '退出' '下载进程提前退出（可能被杀毒软件拦截）' ([long]$job.last.bytes) ([long]$job.last.total) 0
                 $job.done = $true
+                Send-UiEvent ([pscustomobject]@{ event = 'job'; jobId = $job.id; cmd = $job.cmd; phase = 'error'; active = $false; pct = 0; stage = '退出'; message = '下载进程提前退出（可能被杀毒软件拦截）' })
             }
             continue
         }
@@ -12086,7 +12469,10 @@ function Update-UiJobs {
 function Stop-UiJob([string]$jobId, [string]$reason = '已取消') {
     $job = $script:UiJobs[$jobId]
     if (-not $job) { return $false }
-    if ($job.done) { return $true }
+    if ($job.done) {
+        Send-UiEvent ([pscustomobject]@{ event = 'job'; jobId = $job.id; cmd = $job.cmd; phase = 'error'; active = $false; pct = 0; stage = '已取消'; message = $reason; cancelled = $true })
+        return $true
+    }
     try { [IO.File]::WriteAllText((Join-Path $job.dir 'cancel.flag'), '1') } catch {}
     try {
         if ($job.proc -and -not $job.proc.HasExited) {
@@ -12095,7 +12481,8 @@ function Stop-UiJob([string]$jobId, [string]$reason = '已取消') {
         }
     } catch {}
     $job.done = $true
-    Send-UiEvent ([pscustomobject]@{ event = 'job'; jobId = $job.id; cmd = $job.cmd; phase = 'error'; pct = 0; stage = '已取消'; message = $reason; cancelled = $true })
+    Set-UiJobSnapshot $job 0 '已取消' $reason ([long]$job.last.bytes) ([long]$job.last.total) 0
+    Send-UiEvent ([pscustomobject]@{ event = 'job'; jobId = $job.id; cmd = $job.cmd; phase = 'error'; active = $false; pct = 0; stage = '已取消'; message = $reason; cancelled = $true })
     return $true
 }
 
@@ -12545,7 +12932,7 @@ function Export-ZzzDiag {
     } catch {}
     try {
         $info = [pscustomobject]@{
-            version = '1.4.1'
+    version = '1.4.3'
             appDir = [string]$script:AppDir
             ps = [string]$PSVersionTable.PSVersion
             os = [string][Environment]::OSVersion.Version
@@ -12934,8 +13321,15 @@ function Start-UiBridge {
                 'jobList' {
                     $list = @()
                     foreach ($j in @($script:UiJobs.Values)) {
-                        $list += [pscustomobject]@{ id = $j.id; cmd = $j.cmd; done = [bool]$j.done; started = $j.started.ToString('HH:mm:ss') }
+                        $l = $j.last
+                        $list += [pscustomobject]@{
+                            id = $j.id; cmd = $j.cmd; done = [bool]$j.done; active = (-not $j.done)
+                            pct = [int]$l.pct; stage = [string]$l.stage; message = [string]$l.message
+                            bytes = [long]$l.bytes; total = [long]$l.total; speed = [long]$l.speed
+                            started = $j.started.ToString('HH:mm:ss'); updatedAt = [string]$l.updatedAt
+                        }
                     }
+                    $list = @($list | Sort-Object -Property @{ Expression = { if ($_.active) { 0 } else { 1 } } }, @{ Expression = { $_.id }; Descending = $true })
                     Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ jobs = $list; count = $list.Count }) })
                 }
                 'envCheck' {
@@ -13059,6 +13453,7 @@ function Start-UiBridge {
                                     tempDir = [string]$script:Settings.tempDir
                                     backupDir = [string]$script:Settings.backupDir
                                     backupKeepDays = [int]$script:Settings.backupKeepDays
+                                    downloadLimitMBps = [double]$script:Settings.downloadLimitMBps
                                     hotkey = $hk
                                     launchExe = [string]$script:Settings.launchGame.exe
                                     zzmiModsPath = $zm
@@ -13082,6 +13477,17 @@ function Start-UiBridge {
                     if ($null -ne $req.backupKeepDays) {
                         $k = 0
                         if ([int]::TryParse([string]$req.backupKeepDays, [ref]$k) -and $k -ge 0 -and $k -le 3650) { $script:Settings.backupKeepDays = $k }
+                    }
+                    if ($null -ne $req.downloadLimitMBps) {
+                        $rawLimit = ([string]$req.downloadLimitMBps).Trim()
+                        if (-not $rawLimit) {
+                            $script:Settings.downloadLimitMBps = [double]0
+                        } else {
+                            $lim = 0.0
+                            $limOk = [double]::TryParse($rawLimit, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$lim)
+                            if (-not $limOk -or [double]::IsNaN($lim) -or [double]::IsInfinity($lim) -or $lim -lt 0 -or $lim -gt 1024) { throw '下载限速请填 0–1024 之间的数字（单位 MB/s，留空表示不限速）' }
+                            $script:Settings.downloadLimitMBps = [Math]::Round($lim, 3)
+                        }
                     }
                     if ([string]$req.gbSiteMode -eq 'auto') {
                         # 恢复自动追踪：回到官方默认分区，下一次自动检测会重新确认。

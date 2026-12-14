@@ -615,7 +615,7 @@ body.glass-on .app:before{background:linear-gradient(180deg,rgba(var(--g-rgb),ca
     </div>
   </div>
   <div class="top">
-    <div class="brand"><button class="mark" id="btnOneDragon" title="绝区零一条龙 · 仅提供安装包 / 自动识别 / 一键打开"><img src="onedragon-icon.png" alt="绝区零一条龙"><span class="markArrow">▾</span></button><b>ZZZ</b><span>MOD MANAGER · V1.4.1</span></div>
+<div class="brand"><button class="mark" id="btnOneDragon" title="绝区零一条龙 · 仅提供安装包 / 自动识别 / 一键打开"><img src="onedragon-icon.png" alt="绝区零一条龙"><span class="markArrow">▾</span></button><b>ZZZ</b><span>MOD MANAGER · V1.4.3</span></div>
     <div class="search">
       <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" stroke-width="2"/><path d="M20 20l-3.5-3.5" stroke-width="2"/></svg>
       <input id="q" placeholder="搜索 MOD 名称 / 作者 / 文件夹…">
@@ -1118,7 +1118,7 @@ let lastLaunchAnim = '';
 })();
 
 /* ---------------- 后端调用（1.4.0）：按命令设超时 + 事件订阅 ---------------- */
-const API_TIMEOUT = { gbDetail: 30000, gbFeed: 45000, gbCategories: 25000, gbList: 60000, wallpapers: 60000, envCheck: 60000, diagExport: 90000, settingsInfo: 20000, gbTranslate: 20000, gbSiteCheck: 90000 };
+const API_TIMEOUT = { gbDetail: 30000, gbFeed: 45000, gbCategories: 25000, gbList: 60000, wallpapers: 60000, envCheck: 60000, diagExport: 90000, settingsInfo: 20000, gbTranslate: 20000, gbSiteCheck: 90000, jobList: 15000, jobCancel: 15000 };
 const apiSubs = new Map();
 function apiOn(name, fn){
   if(!apiSubs.has(name)) apiSubs.set(name, new Set());
@@ -1141,8 +1141,9 @@ function api(cmd, args, opt){
 
 window.__zzzApi = function(o){
   if(!o) return;
-  if(o.ready){ requestList(); return; }
+  if(o.ready){ setLive(true,'后端已连接 · PowerShell'); requestList(); reconcileJobs(); return; }
   if(o.event){
+    if(o.event==='job' && o.jobId) rememberJobEvent(o);
     apiEmit(o.event, o);
     if(o.event==='job' && o.jobId) apiEmit('job:'+o.jobId, o);
     if(o.event==='translate' && o.jobId) apiEmit('tr:'+o.jobId, o);
@@ -1176,18 +1177,47 @@ function apiTranslate(texts){
   });
 }
 
-/* 作业（下载/安装）：后端在独立进程跑，主界面不阻塞，进度靠事件推回来。 */
+/* 作业（下载/安装）：后端在独立进程跑，主界面不阻塞，进度靠事件推回来。
+   事件可能比命令回复先到，所以先全局记账，页面重载/重连时再用 jobList 对账。 */
 let jobDockTimer = 0;
+let jobDockJobId = '';
+let jobDockFinished = false;
+let jobListBusy = false;
+let backendReady = false;
+const jobEventCache = new Map();
+const jobCancelled = new Set();
+function jobEventTerminal(ev){ return !!ev && (ev.phase==='done' || ev.phase==='error'); }
+function jobTerminal(ev){
+  if(!jobDockJobId) return;
+  if(ev){
+    const pct = ev.phase==='done' ? 100 : (Number(ev.pct)||0);
+    jobDockUpdate({pct, stage:ev.stage || (ev.phase==='done'?'完成':'失败'), message:ev.message, bytes:ev.bytes||0, total:ev.total||0, speed:0});
+  }
+  jobDockFinished = true;
+  jobDockHide(ev && ev.phase==='done' ? 1200 : 600);
+}
+function rememberJobEvent(o){
+  if(!o || !o.jobId) return;
+  const prev = jobEventCache.get(o.jobId);
+  if(jobEventTerminal(prev)) return;
+  jobEventCache.set(o.jobId, o);
+  if(o.jobId !== jobDockJobId) return;
+  if(jobEventTerminal(o)) jobTerminal(o);
+  else jobDockUpdate(o);
+}
 function jobDockShow(info){
   const d=$('#jobDock'); if(!d) return;
+  clearTimeout(jobDockTimer);
+  jobDockFinished = false;
+  jobDockJobId = info.jobId || '';
   d.classList.add('show');
-  d.dataset.jobId = info.jobId || '';
+  d.dataset.jobId = jobDockJobId;
   const b=$('#jobCancel'); if(b){ b.disabled=false; b.textContent='取消'; }
   $('#jobTitle').textContent = info.title || '正在下载安装 MOD';
   jobDockUpdate(info);
 }
 function jobDockUpdate(p){
-  const d=$('#jobDock'); if(!d) return;
+  const d=$('#jobDock'); if(!d || jobDockFinished) return;
   const pct = Number(p.pct);
   const bar=$('#jobBar'), fill=$('#jobFill');
   const indet = !(pct>=0 && pct<=100);
@@ -1200,27 +1230,61 @@ function jobDockUpdate(p){
 }
 function jobDockHide(delay){
   clearTimeout(jobDockTimer);
-  jobDockTimer = setTimeout(()=>{ const d=$('#jobDock'); if(d) d.classList.remove('show'); }, delay==null?1600:delay);
+  jobDockTimer = setTimeout(()=>{
+    const d=$('#jobDock'); if(d){ d.classList.remove('show'); d.dataset.jobId=''; }
+    jobDockJobId='';
+  }, delay==null?1600:delay);
+}
+function reconcileJobs(){
+  if(!backendReady || jobListBusy) return;
+  jobListBusy = true;
+  api('jobList').then(r=>{
+    jobListBusy = false;
+    const jobs = (r && r.jobs) || [];
+    const active = jobs.filter(j=>j && !j.done && j.active!==false);
+    if(!active.length){
+      if(jobDockJobId && !jobDockFinished) jobTerminal(null);
+      return;
+    }
+    active.sort((a,b)=>String(b.id).localeCompare(String(a.id)));
+    const j = active.find(x=>x.id===jobDockJobId) || active[0];
+    const ev = {jobId:j.id, cmd:j.cmd, phase:'progress', active:true, pct:j.pct, stage:j.stage, message:j.message, bytes:j.bytes, total:j.total, speed:j.speed};
+    if(jobDockJobId !== j.id) jobDockShow({jobId:j.id, title:j.cmd==='gbInstall'?'正在下载安装 MOD':'正在处理', pct:j.pct, stage:j.stage});
+    else jobDockUpdate(ev);
+  }).catch(()=>{ jobListBusy = false; });
 }
 function startJob(cmd, args, opt){
   const o = opt || {};
   return new Promise((res,rej)=>{
     let off=null, timer=null, settled=false;
     const cleanup=()=>{ if(off) off(); clearTimeout(timer); };
-    const fail=(e)=>{ if(settled) return; settled=true; cleanup(); jobDockHide(400); rej(e); };
+    const fail=(e, ev)=>{ if(settled) return; settled=true; cleanup(); if(ev) jobTerminal(ev); else jobDockHide(400); rej(e); };
     const armIdle=()=>{ clearTimeout(timer); timer=setTimeout(()=>fail(new Error('等待后端超时，请稍后重试')), 120000); };
     api(cmd, args).then(r=>{
       const jobId = r && r.jobId;
       if(!jobId){ settled=true; cleanup(); res(r); return; }
+      const buffered = jobEventCache.get(jobId);
       jobDockShow({jobId, title:o.title||'正在下载安装 MOD', pct:0, stage:'准备中…'});
       if(o.onAccepted){ try{ o.onAccepted(jobId); }catch(e){} }
       off = apiOn('job:'+jobId, ev=>{
         if(settled) return;
         if(ev.phase==='accepted') return;
         if(ev.phase==='progress'){ armIdle(); jobDockUpdate(ev); if(o.onProgress){ try{ o.onProgress(ev); }catch(e){} } return; }
-        if(ev.phase==='done'){ settled=true; cleanup(); jobDockUpdate({pct:100,stage:'完成'}); jobDockHide(1200); res(ev.data!=null?ev.data:{ok:true}); return; }
-        if(ev.phase==='error'){ fail(new Error((ev.stage?ev.stage+'：':'')+(ev.message||'失败'))); }
+        if(ev.phase==='done'){ settled=true; cleanup(); jobTerminal(ev); res(ev.data!=null?ev.data:{ok:true}); return; }
+        if(ev.phase==='error'){
+          const err=new Error((ev.stage?ev.stage+'：':'')+(ev.message||'失败'));
+          err.cancelled = !!ev.cancelled || jobCancelled.has(jobId) || /已取消/.test(String(ev.stage||''));
+          fail(err, ev);
+        }
       });
+      if(buffered && jobEventTerminal(buffered)){
+        const err=new Error((buffered.stage?buffered.stage+'：':'')+(buffered.message||'失败'));
+        err.cancelled = !!buffered.cancelled || jobCancelled.has(jobId) || /已取消/.test(String(buffered.stage||''));
+        if(buffered.phase==='done'){ settled=true; cleanup(); jobTerminal(buffered); res(buffered.data!=null?buffered.data:{ok:true}); }
+        else fail(err, buffered);
+        return;
+      }
+      if(buffered && buffered.phase==='progress') jobDockUpdate(buffered);
       armIdle();
     }).catch(e=>{ settled=true; cleanup(); rej(e); });
   });
@@ -1228,7 +1292,15 @@ function startJob(cmd, args, opt){
 function cancelCurrentJob(){
   const d=$('#jobDock'); const id=d && d.dataset.jobId; if(!id) return;
   const b=$('#jobCancel'); if(b){ b.disabled=true; b.textContent='正在取消…'; }
-  api('jobCancel', {jobId:id}).catch(()=>{ if(b){ b.disabled=false; b.textContent='取消'; } });
+  jobCancelled.add(id);
+  api('jobCancel', {jobId:id}).then(()=>{
+    jobEventCache.set(id, {event:'job', jobId:id, phase:'error', stage:'已取消', message:'已取消下载', pct:0});
+    jobTerminal({phase:'error', stage:'已取消', message:'已取消下载', pct:0});
+  }).catch(e=>{
+    jobCancelled.delete(id);
+    if(b){ b.disabled=false; b.textContent='取消'; }
+    toast('取消失败：'+e.message, true);
+  });
 }
 function installModJob(id, name){
   const modId = Number(id);
@@ -1239,6 +1311,7 @@ function installModJob(id, name){
 }
 
 function setLive(ok, txt){
+  backendReady = !!ok;
   $('#liveDot').className = ok?'ok':'';
   $('#liveFoot').className = 'live'+(ok?' ok':'');
   $('#liveTxt').textContent = txt || (ok?'后端已连接 · PowerShell':'后端未连接');
@@ -3321,7 +3394,7 @@ async function openGbDetail(id){
   openModal(d.name, gbDetailHtml(d), '安装', async ()=>{
     closeModal();
     try{ await installModJob(id, rawTitle); toast('安装完成：已加入「已安装」'); await loadList(true); }
-    catch(err){ toast('安装失败：'+err.message, true); }
+    catch(err){ if(!err.cancelled) toast('安装失败：'+err.message, true); }
   });
   $('#gdOpen').onclick=()=>post({cmd:'openUrl', url:d.url});
   // 详情先出原文，汉化在后台补——翻译卡住也不再让「详情点不了」。
@@ -3400,7 +3473,7 @@ $('#homeList').addEventListener('click', async e=>{
   if(b){ b.disabled=true; b.textContent='安装中…'; toast('正在从 GameBanana 下载并安装…');
     const id=+b.dataset.hinst, it=(homeItems||[]).find(x=>+x.id===id);
     try{ await installModJob(id, it&&it.name); toast('安装完成：已加入「已安装」'); b.textContent='已安装'; await loadList(true); }
-    catch(err){ b.disabled=false; b.textContent='安装'; toast('安装失败：'+err.message, true); }
+    catch(err){ b.disabled=false; b.textContent='安装'; if(!err.cancelled) toast('安装失败：'+err.message, true); }
     return;
   }
   const card=e.target.closest('.gcard');
@@ -3423,7 +3496,8 @@ $('#btnSettings').addEventListener('click', async ()=>{
     modsPath:($('#spath').value||'').trim(),
     tempDir:($('#stpath').value||'').trim(),
     backupDir:($('#sbpath').value||'').trim(),
-    backupKeepDays:($('#sdays').value||'0').trim()
+    backupKeepDays:($('#sdays').value||'0').trim(),
+    downloadLimitMBps:($('#slimitmb').value||'').trim()
   });
   openModal('设置', `
     <div>Mods 目录</div>
@@ -3436,6 +3510,9 @@ $('#btnSettings').addEventListener('click', async ()=>{
     <div style="margin-top:10px">备份保留天数</div>
     <input id="sdays" value="${s.backupKeepDays??7}" style="width:90px">
     <div style="margin-top:5px;font-size:11px;color:#a39d8c">卸载或覆盖 MOD 时不会直接删，会先移到备份；超过这个天数自动清理。填 0 = 永不自动删。</div>
+    <div style="margin-top:10px">下载限速（MB/s）</div>
+    <input id="slimitmb" type="number" min="0" max="1024" step="0.1" value="${s.downloadLimitMBps>0?esc(String(s.downloadLimitMBps)):''}" placeholder="留空 = 不限速" style="width:110px">
+    <div style="margin-top:5px;font-size:11px;color:#a39d8c">1 = 1 MB/s，10 = 10 MB/s；有代理/加速插件时建议留空。只限制 MOD 包下载，保存后对新的下载生效。</div>
     <div style="margin-top:14px;padding-top:12px;border-top:1px solid rgba(255,255,255,.12)">
       <div>GameBanana 站点</div>
       <div style="display:flex;gap:8px;margin-top:6px"><input id="ssite" value="${esc(s.gbSiteUrl||'')}" placeholder="https://gamebanana.com/games/19567" style="flex:1"><button class="btn" id="ssiteCheck" style="white-space:nowrap">检测并刷新</button></div>
@@ -3465,6 +3542,12 @@ $('#btnSettings').addEventListener('click', async ()=>{
         siteToSend=fixed;
       }
       const body=collect();
+      const limRaw=String(body.downloadLimitMBps||'').trim();
+      if(limRaw){
+        const lim=Number(limRaw);
+        if(!Number.isFinite(lim) || lim<0 || lim>1024) throw new Error('下载限速请填 0–1024 之间的数字（MB/s），留空表示不限速');
+        body.downloadLimitMBps=lim;
+      } else body.downloadLimitMBps=0;
       if(siteToSend) body.gbSiteUrl=siteToSend;
       const r = await api('settingsSave', body);
       closeModal();
@@ -3580,7 +3663,7 @@ $('#btnDiscover') && $('#btnDiscover').addEventListener('click', ()=>{
     if(o){ post({cmd:'openUrl', url:o.dataset.gbopen}); return; }
     if(b){ b.disabled=true; b.textContent='安装中…'; toast('正在从 GameBanana 下载并安装…');
       try{ await installModJob(+b.dataset.gbinst); toast('安装完成'); closeModal(); await loadList(true); }
-      catch(err){ b.disabled=false; b.textContent='安装'; toast('安装失败：'+err.message, true); }
+      catch(err){ b.disabled=false; b.textContent='安装'; if(!err.cancelled) toast('安装失败：'+err.message, true); }
     }
   });
   gbLoad(true);
@@ -3621,10 +3704,12 @@ window.onbeforeunload = null;
 window.addEventListener('error', e=>{ try{ post({cmd:'jsError', msg:e.message+' @'+e.lineno+':'+e.colno}); }catch(_){} });
 window.addEventListener('unhandledrejection', e=>{ try{ post({cmd:'jsError', msg:'PROMISE '+(e.reason&&e.reason.message||e.reason)}); }catch(_){} });
 let requested = false;
-function requestList(){ if(requested) return; requested = true; loadList(); }
+function requestList(){ if(requested) return; requested = true; loadList(); reconcileJobs(); }
 setLive(false,'等待后端…');
 /* 后端起来后会推 ready；万一没收到，8 秒兜底自己拉一次 */
 setTimeout(requestList, 8000);
+setInterval(()=>{ if(!document.hidden && backendReady) reconcileJobs(); }, 4000);
+document.addEventListener('visibilitychange', ()=>{ if(!document.hidden && backendReady) reconcileJobs(); });
 </script>
 </body>
 </html>

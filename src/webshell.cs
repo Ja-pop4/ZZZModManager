@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Collections.Concurrent;
 using System.Diagnostics;
@@ -759,7 +759,19 @@ namespace ZzzWebShell
                             {
                                 Host.BeginInvoke((Action)(() =>
                                 {
-                                    try { Log("push " + payload.Substring(0, Math.Min(120, payload.Length))); View.CoreWebView2.ExecuteScriptAsync("window.__zzzApi && window.__zzzApi(" + payload + ")"); }
+                                    try
+                                    {
+                                        Log("push " + payload.Substring(0, Math.Min(120, payload.Length)));
+                                        var task = View.CoreWebView2.ExecuteScriptAsync("window.__zzzApi && window.__zzzApi(" + payload + ")");
+                                        task.ContinueWith(t =>
+                                        {
+                                            if (t.IsFaulted)
+                                            {
+                                                var ex = t.Exception != null ? t.Exception.GetBaseException() : null;
+                                                Log("push fail " + (ex != null ? ex.Message : "unknown"));
+                                            }
+                                        }, TaskScheduler.Default);
+                                    }
                                     catch (Exception ex) { Log("push err " + ex.Message); }
                                 }));
                             }
