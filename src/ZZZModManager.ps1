@@ -7273,26 +7273,283 @@ function Get-XxmiOfflineAssets {
     $dir = Join-Path $script:AppDir 'xxmi'
     if (-not (Test-Path -LiteralPath $dir)) { return $res }
     try {
-        foreach ($f in @(Get-ChildItem -LiteralPath $dir -File -Filter 'XXMI-Launcher-Portable-*.zip' -ErrorAction Stop | Sort-Object Name)) {
-            if ($f.Length -gt 20MB) {
-                $res.Portable = $f.FullName
-                if ($f.BaseName -match 'v(\d+(?:\.\d+)+)') { $res.LauncherVersion = 'v' + $Matches[1] }
-                break
-            }
+        $pc = @(Get-ChildItem -LiteralPath $dir -File -Filter 'XXMI-Launcher-Portable-*.zip' -ErrorAction Stop | Sort-Object Name)
+        $pf = $pc | Where-Object { $_.Length -gt 20MB } | Select-Object -First 1
+        # 文件在、但小得离谱（下载中断/被截断）时也要把路径交给完整性校验，
+        # 让它给出 ASSET_CORRUPT，而不是当作「没带离线包」悄悄跳过插件。
+        if (-not $pf -and $pc.Count -gt 0) { $pf = $pc[0] }
+        if ($pf) {
+            $res.Portable = $pf.FullName
+            if ($pf.BaseName -match 'v(\d+(?:\.\d+)+)') { $res.LauncherVersion = 'v' + $Matches[1] }
         }
     } catch {}
     try {
-        foreach ($f in @(Get-ChildItem -LiteralPath $dir -File -Filter 'ZZMI-Plugin-*.zip' -ErrorAction Stop | Sort-Object Name)) {
-            if ($f.Length -gt 1MB) {
-                $res.Plugin = $f.FullName
-                if ($f.BaseName -match '(\d+(?:\.\d+)+)') { $res.PluginVersion = $Matches[1] }
-                break
-            }
+        $zc = @(Get-ChildItem -LiteralPath $dir -File -Filter 'ZZMI-Plugin-*.zip' -ErrorAction Stop | Sort-Object Name)
+        $zf = $zc | Where-Object { $_.Length -gt 1MB } | Select-Object -First 1
+        if (-not $zf -and $zc.Count -gt 0) { $zf = $zc[0] }
+        if ($zf) {
+            $res.Plugin = $zf.FullName
+            if ($zf.BaseName -match '(\d+(?:\.\d+)+)') { $res.PluginVersion = $Matches[1] }
         }
     } catch {}
     $t = Join-Path $dir 'XXMI-Config-Template.json'
     if (Test-Path -LiteralPath $t) { $res.Template = $t }
     return $res
+}
+
+
+# ============================================================================
+# 1.4.4 离线包完整性 / 杀软隔离判定 / 修复
+# 背景：XXMI 便携包与 ZZMI 插件包是 60MB / 4MB 的二进制包，Defender 与第三方杀软
+# 会把包里的 d3d11.dll 当成 MinHook 特征隔离。关掉实时保护也不一定救得回来：
+# 已有隔离记录、受控文件夹访问、后台扫描都会继续删，所以必须先把「包本身」
+# 和「解压落地」分开判，再给对应的修复动作。
+# ============================================================================
+function Get-XxmiManifest {
+    if (-not (Test-Path variable:script:XxmiManifestCache)) { $script:XxmiManifestCache = $null }
+    if ($script:XxmiManifestCache -and $script:XxmiManifestCache.At -gt (Get-Date).AddSeconds(-5)) { return $script:XxmiManifestCache.Data }
+    $res = [pscustomobject]@{ Ok = $false; Path = ''; Packages = @(); Error = '未找到完整性清单 xxmi.manifest.json' }
+    try {
+        $f = Join-Path (Join-Path $script:AppDir 'xxmi') 'xxmi.manifest.json'
+        if (Test-Path -LiteralPath $f) {
+            $j = Get-Content -LiteralPath $f -Raw -Encoding UTF8 | ConvertFrom-Json
+            $pkgs = @()
+            foreach ($p in @($j.packages)) {
+                $pkgs += [pscustomobject]@{
+                    Id       = [string]$p.id
+                    Kind     = [string]$p.kind
+                    File     = [string]$p.file
+                    Version  = [string]$p.version
+                    Size     = [long]$p.size
+                    Sha256   = ([string]$p.sha256).ToLower()
+                    Required = @($p.required | ForEach-Object { [string]$_ })
+                }
+            }
+            $res = [pscustomobject]@{ Ok = $true; Path = $f; Packages = $pkgs; Error = '' }
+        }
+    } catch {
+        $res = [pscustomobject]@{ Ok = $false; Path = ''; Packages = @(); Error = $_.Exception.Message }
+    }
+    $script:XxmiManifestCache = [pscustomobject]@{ At = (Get-Date); Data = $res }
+    return $res
+}
+
+function Get-XxmiManifestPackage([string]$Id) {
+    $m = Get-XxmiManifest
+    if (-not $m.Ok) { return $null }
+    return @($m.Packages | Where-Object { $_.Id -eq $Id } | Select-Object -First 1)
+}
+
+function Get-XxmiZipEntryNames([string]$ZipPath) {
+    $names = New-Object System.Collections.Generic.List[string]
+    Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue
+    $zip = [IO.Compression.ZipFile]::OpenRead($ZipPath)
+    try {
+        foreach ($e in $zip.Entries) { $names.Add(([string]$e.FullName -replace '\\', '/')) }
+    } finally { $zip.Dispose() }
+    return $names
+}
+
+function Test-XxmiZipEntries([string]$ZipPath, [string[]]$Required) {
+    $missing = @()
+    try {
+        $names = @(Get-XxmiZipEntryNames $ZipPath)
+        $set = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        foreach ($n in $names) { [void]$set.Add(([string]$n).TrimEnd('/')) }
+        foreach ($r in @($Required)) {
+            $want = (([string]$r) -replace '\\', '/').TrimEnd('/')
+            if (-not $set.Contains($want)) { $missing += [string]$r }
+        }
+        return [pscustomobject]@{ Ok = ($missing.Count -eq 0); Missing = $missing; Entries = $names.Count; Error = '' }
+    } catch {
+        return [pscustomobject]@{ Ok = $false; Missing = @(); Entries = 0; Error = $_.Exception.Message }
+    }
+}
+
+function Test-XxmiPackageIntegrity([string]$Path, [string]$Id) {
+    $out = [pscustomobject]@{ Ok = $false; Code = 'ASSET_MISSING'; Message = ''; SizeOk = $false; HashOk = $false; EntriesOk = $false; Missing = @(); HasManifest = $false; ExpectedSha = ''; ActualSha = ''; Size = 0 }
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) {
+        $out.Message = '内置离线包不存在（安装包可能不完整）'
+        return $out
+    }
+    $f = Get-Item -LiteralPath $Path
+    $out.Size = [long]$f.Length
+    $pkg = Get-XxmiManifestPackage $Id
+    if (-not $pkg) {
+        try {
+            $n = @(Get-XxmiZipEntryNames $Path)
+            $out.EntriesOk = ($n.Count -gt 0)
+            $out.Ok = $out.EntriesOk
+            $out.Code = $(if ($out.EntriesOk) { 'OK' } else { 'ASSET_CORRUPT' })
+        } catch {
+            $out.Code = 'ASSET_CORRUPT'
+            $out.Message = $_.Exception.Message
+        }
+        return $out
+    }
+    $out.HasManifest = $true
+    $out.ExpectedSha = [string]$pkg.Sha256
+    $out.SizeOk = ([long]$pkg.Size -eq [long]$f.Length)
+    try {
+        $h = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLower()
+        $out.ActualSha = $h
+        $out.HashOk = ($h -eq $out.ExpectedSha)
+    } catch { $out.HashOk = $false }
+    $ent = Test-XxmiZipEntries $Path @($pkg.Required)
+    $out.EntriesOk = [bool]$ent.Ok
+    $out.Missing = @($ent.Missing)
+    if ($out.HashOk -and $out.EntriesOk) { $out.Code = 'OK'; $out.Ok = $true; return $out }
+    if ((-not $out.SizeOk) -or (-not $out.HashOk)) {
+        $out.Code = 'ASSET_CORRUPT'
+        $out.Message = '内置离线包与发布校验值不一致（下载不完整或被杀毒改写过）'
+        return $out
+    }
+    $out.Code = 'ASSET_MISSING_ENTRY'
+    $out.Message = ('内置离线包缺少关键文件：' + (@($out.Missing) -join '、'))
+    return $out
+}
+
+function Test-XxmiTree([string]$Root, [string]$Id) {
+    # 解压落地后逐项核对；缺文件 = 那次解压没写完（最常见是杀软把 dll 吃掉了）
+    $pkg = Get-XxmiManifestPackage $Id
+    $required = @()
+    if ($pkg) { $required = @($pkg.Required) } else { $required = @('Resources/Bin/XXMI Launcher.exe') }
+    $missing = @()
+    foreach ($r in $required) {
+        $p = Join-Path $Root (([string]$r) -replace '/', '\')
+        if (-not (Test-Path -LiteralPath $p)) { $missing += [string]$r }
+    }
+    return [pscustomobject]@{ Ok = ($missing.Count -eq 0); Missing = $missing; Root = $Root }
+}
+
+function Get-XxmiAntivirusEvidence {
+    # 只读、尽力而为：拿不到就是空，不能因为它失败而中断安装
+    # Get-MpThreatDetection 在装了 Defender 的机器上要 300ms 起步，网页端每次打开 XXMI 面板都会查一遍：
+    # 缓存 60 秒，既保证刚被隔离能立刻看到，又不会把面板拖慢。
+    if ($script:XxmiAvCache -and $script:XxmiAvCache.At -gt (Get-Date).AddSeconds(-60)) { return $script:XxmiAvCache.Data }
+    $out = [pscustomobject]@{ Detected = $false; Sources = @(); Hint = '' }
+    $src = @()
+    try {
+        $q = @(Get-MpThreatDetection -ErrorAction Stop | Where-Object { (($_.Resources) -join ' ') -match '(?i)xxmi|zzmi|d3d11' } | Select-Object -First 5)
+        foreach ($t in $q) {
+            $out.Detected = $true
+            $src += ('Defender 检测记录：' + (($t.Resources | Select-Object -First 1) -join '') + ' 处理成功=' + [string]$t.ActionSuccess)
+        }
+    } catch {}
+    try {
+        $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-Windows Defender/Operational'; Id = 1116, 1117, 1118, 1119 } -MaxEvents 40 -ErrorAction Stop |
+            Where-Object { $_.Message -match '(?i)xxmi|zzmi|d3d11' } | Select-Object -First 3)
+        foreach ($e in $ev) {
+            $out.Detected = $true
+            $m = ($e.Message -replace '\s+', ' ')
+            $src += ('Defender 事件 ' + $e.Id + '：' + $m.Substring(0, [Math]::Min(180, $m.Length)))
+        }
+    } catch {}
+    $out.Sources = $src
+    if ($out.Detected) { $out.Hint = 'Defender 动过 XXMI 相关文件：先去「保护历史记录」还原，再把 XXMI 目录与安装包目录都加进排除项。' }
+    $script:XxmiAvCache = [pscustomobject]@{ At = (Get-Date); Data = $out }
+    return $out
+}
+
+function Expand-XxmiZipTo([string]$ZipPath, [string]$Target) {
+    # 1.4.4：先解到目标目录里的临时 staging，校验通过再合入；
+    # 解压中途被杀软删文件时，目标目录不会留下半套，重试一次即可自愈。
+    if (-not (Test-Path -LiteralPath $ZipPath)) { throw ('缺少压缩包：' + $ZipPath) }
+    $null = New-Item -ItemType Directory -Force -Path $Target
+    $attempts = 0
+    $lastErr = ''
+    while ($attempts -lt 2) {
+        $attempts++
+        $stage = Join-Path $Target ('.xxmi-stage-' + [Guid]::NewGuid().ToString('N'))
+        try {
+            $null = New-Item -ItemType Directory -Force -Path $stage
+            Expand-XxmiZip $ZipPath $stage
+            Get-ChildItem -LiteralPath $stage -Force | ForEach-Object {
+                Copy-Item -LiteralPath $_.FullName -Destination $Target -Recurse -Force
+            }
+            return $attempts
+        } catch {
+            $lastErr = $_.Exception.Message
+            Start-Sleep -Milliseconds 350
+        } finally {
+            try { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue } catch {}
+        }
+    }
+    throw ('解压失败（已重试 1 次）：' + $lastErr)
+}
+
+function Install-XxmiPackage([string]$Id, [string]$ZipPath, [string]$Target) {
+    # 统一入口：完整性 -> 解压（带重试）-> 落地核对 -> 结构化失败码
+    $chk = Test-XxmiPackageIntegrity $ZipPath $Id
+    if (-not $chk.Ok) { throw ([string]$chk.Code + '|' + [string]$chk.Message) }
+    $tries = 0
+    try { $tries = Expand-XxmiZipTo $ZipPath $Target } catch { throw ('EXTRACT_FAILED|' + $_.Exception.Message) }
+    $tree = Test-XxmiTree $Target $Id
+    if (-not $tree.Ok) {
+        $av = Get-XxmiAntivirusEvidence
+        $miss = (@($tree.Missing) -join '、')
+        if ($av.Detected) { throw ('AV_QUARANTINE|解压后关键文件被删除：' + $miss + '。' + $av.Hint) }
+        throw ('MISSING_FILES|解压后缺少关键文件：' + $miss)
+    }
+    return $tries
+}
+
+function Get-XxmiDiagnostics {
+    # 给网页端的一站式体检：包好不好、装好的目录缺不缺、有没有杀软痕迹
+    $o = Get-XxmiOfflineAssets
+    $m = Get-XxmiManifest
+    $pc = if ([string]$o.Portable) { Test-XxmiPackageIntegrity ([string]$o.Portable) 'portable' } else { $null }
+    $pl = if ([string]$o.Plugin) { Test-XxmiPackageIntegrity ([string]$o.Plugin) 'plugin' } else { $null }
+    $st = Get-XxmiState
+    $tree = $null
+    if ($st.Root -and (Test-Path -LiteralPath ([string]$st.Root))) {
+        $zzmi = Join-Path ([string]$st.Root) 'ZZMI'
+        $tree = Test-XxmiTree $zzmi 'plugin'
+    }
+    $av = Get-XxmiAntivirusEvidence
+    return [pscustomobject]@{
+        manifest      = [bool]$m.Ok
+        manifestError = [string]$m.Error
+        portable      = $pc
+        plugin        = $pl
+        installedRoot = [string]$st.Root
+        treeOk        = $(if ($tree) { [bool]$tree.Ok } else { $false })
+        treeMissing   = $(if ($tree) { @($tree.Missing) } else { @() })
+        antivirus     = $av
+    }
+}
+
+function Split-XxmiError([string]$Raw) {
+    # 结构化失败码约定：'CODE|人类可读说明'
+    $code = 'INSTALL_FAILED'
+    $msg = [string]$Raw
+    try {
+        $i = $msg.IndexOf('|')
+        if ($i -gt 0 -and $i -lt 40) {
+            $code = $msg.Substring(0, $i)
+            $msg = $msg.Substring($i + 1)
+        }
+    } catch {}
+    return [pscustomobject]@{ Code = $code; Message = $msg }
+}
+
+function Send-XxmiFailure([long]$Id, [string]$Raw) {
+    # 安装/修复失败统一回包：带上体检结果，网页端可以直接给「还原+白名单」指引
+    $e = Split-XxmiError $Raw
+    $dg = $null
+    try { $dg = Get-XxmiDiagnostics } catch {}
+    try { Write-BridgeLog ('xxmi failure code=' + $e.Code + ' msg=' + $e.Message) } catch {}
+    Send-UiReply ([pscustomobject]@{ id = $Id; ok = $true; data = ([pscustomobject]@{
+                    ok = $false
+                    code = $e.Code
+                    message = $e.Message
+                    missing = $(if ($dg) { @($dg.treeMissing) } else { @() })
+                    antivirus = $(if ($dg) { [bool]$dg.antivirus.Detected } else { $false })
+                    avHint = $(if ($dg) { [string]$dg.antivirus.Hint } else { '' })
+                    assetPortable = $(if ($dg -and $dg.portable) { [string]$dg.portable.Code } else { '' })
+                    assetPlugin = $(if ($dg -and $dg.plugin) { [string]$dg.plugin.Code } else { '' })
+                    manifest = $(if ($dg) { [bool]$dg.manifest } else { $false })
+                }) })
 }
 
 function Get-XxmiImporterTarget([string]$Root = '') {
@@ -7396,7 +7653,7 @@ function Install-XxmiOffline([string]$Target) {
     # 网页壳用：安装包内置离线资源 → 解压 Launcher → 解压 ZZMI 插件 → 写配置，全程不联网
     # 只要用户填/选了目录，就把 Launcher + ZZMI 都部署到该目录，而不是悄悄装回旧目录。
     $o = Get-XxmiOfflineAssets
-    if (-not $o -or ((-not [string]$o.Portable) -and (-not [string]$o.Plugin))) { throw '安装包里没有离线 XXMI 资源（assets\xxmi）' }
+    if (-not $o -or ((-not [string]$o.Portable) -and (-not [string]$o.Plugin))) { throw 'ASSET_MISSING|安装包里没有内置的 XXMI 离线资源（assets\xxmi），请重新下载安装包' }
 
     $targetRoot = [string]$Target
     if ($targetRoot) {
@@ -7427,15 +7684,16 @@ function Install-XxmiOffline([string]$Target) {
         } catch {}
     }
     if ($needLauncher) {
-        if (-not $o.Portable) { throw '离线包里缺少 XXMI Launcher 便携版' }
-        Expand-XxmiZip ([string]$o.Portable) $targetRoot
+        if (-not $o.Portable) { throw 'ASSET_MISSING|离线包里缺少 XXMI Launcher 便携版，请重新下载安装包' }
+        # 1.4.4：先按清单校验包本身，再解压到 staging，落地后逐项核对
+        $null = Install-XxmiPackage 'portable' ([string]$o.Portable) $targetRoot
     }
     if (-not (Test-Path -LiteralPath $targetExe)) { throw 'XXMI 便携包解压后没有找到 Resources\Bin\XXMI Launcher.exe' }
 
     # 插件始终覆盖到用户选定目录下的 ZZMI，和 Mods 同级
     $imp = Join-Path $targetRoot 'ZZMI'
     if ([string]$o.Plugin) {
-        Expand-XxmiZip ([string]$o.Plugin) $imp
+        $null = Install-XxmiPackage 'plugin' ([string]$o.Plugin) $imp
     }
     $modsDir = Join-Path $imp 'Mods'
     $null = New-Item -ItemType Directory -Force -Path $modsDir
@@ -13100,6 +13358,8 @@ function Start-UiBridge {
                 'xxmiInfo' {
                     $s = Get-XxmiState
                     $o = Get-XxmiOfflineAssets
+                    $dg = $null
+                    try { $dg = Get-XxmiDiagnostics } catch {}
                     Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{
                                     installed = [bool]$s.Launcher
                                     launcher = [string]$s.Launcher
@@ -13109,28 +13369,58 @@ function Start-UiBridge {
                                     shortcut = (Join-Path ([Environment]::GetFolderPath('Desktop')) 'XXMI 启动器.lnk')
                                     hasOffline = [bool]($o -and ([string]$o.Portable -or [string]$o.Plugin))
                                     portableSize = if ($o -and $o.Portable) { [long](Get-Item -LiteralPath ([string]$o.Portable)).Length } else { 0 }
+                                    manifest = $(if ($dg) { [bool]$dg.manifest } else { $false })
+                                    assetPortable = $(if ($dg -and $dg.portable) { [string]$dg.portable.Code } else { 'ASSET_MISSING' })
+                                    assetPlugin = $(if ($dg -and $dg.plugin) { [string]$dg.plugin.Code } else { 'ASSET_MISSING' })
+                                    treeOk = $(if ($dg) { [bool]$dg.treeOk } else { $false })
+                                    treeMissing = $(if ($dg) { @($dg.treeMissing) } else { @() })
+                                    antivirus = $(if ($dg) { [bool]$dg.antivirus.Detected } else { $false })
+                                    avHint = $(if ($dg) { [string]$dg.antivirus.Hint } else { '' })
                                 }) })
                 }
                 'xxmiInstall' {
-                    $st = Install-XxmiOffline ([string]$req.target)
-                    $shortcut = $false
-                    $modsPath = ''
-                    if ($st.Root) {
-                        $modsPath = Join-Path ([string]$st.Root) 'ZZMI\Mods'
-                        $null = New-Item -ItemType Directory -Force -Path $modsPath
-                        $script:Settings.modsPath = $modsPath
-                        Save-Settings
+                    # 1.4.4：把「包坏了 / 被杀软吃了 / 解压失败」变成结构化回包，
+                    # 网页端才能直接弹出「还原与加白名单」或「重新下载」的对应指引。
+                    try {
+                        $st = Install-XxmiOffline ([string]$req.target)
+                        $shortcut = $false
+                        $modsPath = ''
+                        if ($st.Root) {
+                            $modsPath = Join-Path ([string]$st.Root) 'ZZMI\Mods'
+                            $null = New-Item -ItemType Directory -Force -Path $modsPath
+                            $script:Settings.modsPath = $modsPath
+                            Save-Settings
+                        }
+                        if ($st.Launcher) {
+                            try { $shortcut = [bool](New-XxmiDesktopShortcut ([string]$st.Launcher)) } catch {}
+                        }
+                        Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{
+                                        ok = $true; code = 'OK'
+                                        launcher = [string]$st.Launcher
+                                        root = [string]$st.Root
+                                        zzmi = [bool]$st.Zzmi
+                                        modsPath = $modsPath
+                                        shortcut = $shortcut
+                                    }) })
+                    } catch {
+                        Send-XxmiFailure $id $_.Exception.Message
                     }
-                    if ($st.Launcher) {
-                        try { $shortcut = [bool](New-XxmiDesktopShortcut ([string]$st.Launcher)) } catch {}
+                }
+                'xxmiRepair' {
+                    # 修复按钮：按内置离线包强制重解一遍，再回体检结果
+                    $root = [string]$req.target
+                    if (-not $root) { $root = [string](Get-XxmiState).Root }
+                    try {
+                        $r = Install-XxmiOffline $root
+                        $dg = Get-XxmiDiagnostics
+                        Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{
+                                        ok = $true; code = 'OK'; message = '已用内置离线包重新解压'
+                                        launcher = [string]$r.Launcher; root = [string]$r.Root; zzmi = [bool]$r.Zzmi
+                                        treeOk = [bool]$dg.treeOk; treeMissing = @($dg.treeMissing)
+                                    }) })
+                    } catch {
+                        Send-XxmiFailure $id $_.Exception.Message
                     }
-                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{
-                                    launcher = [string]$st.Launcher
-                                    root = [string]$st.Root
-                                    zzmi = [bool]$st.Zzmi
-                                    modsPath = $modsPath
-                                    shortcut = $shortcut
-                                }) })
                 }
                 'xxmiUninstall' {
                     $u = Uninstall-XxmiPlugin

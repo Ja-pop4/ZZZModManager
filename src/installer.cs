@@ -1,4 +1,4 @@
-﻿// 绝区零 MOD 管理器 —— 安装程序（极简界面：视频背景 + 一个按钮）
+// 绝区零 MOD 管理器 —— 安装程序（极简界面：视频背景 + 一个按钮）
 // 编译：csc /target:winexe /win32icon:zzz_mod_manager.ico
 //        /resource:payload.zip,payload.zip /resource:setup-bg.mp4,setup-bg.mp4
 //        /resource:app.ico,app.ico installer.cs
@@ -10,6 +10,9 @@ using System;
 using System.IO;
 using System.IO.Compression;
 using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
@@ -128,6 +131,8 @@ static class Program
             try
             {
                 Installer.Extract(silent, null);
+                string xxmiWarnSilent = Installer.VerifyXxmi(silent);
+                if (!string.IsNullOrEmpty(xxmiWarnSilent)) Program.Log("silent xxmi verify: " + xxmiWarnSilent);
                 // 静默安装也按用户要求放桌面快捷方式；自动化覆盖安装不会漏。
                 try { Installer.MakeShortcut(silent); } catch (Exception ex) { Log("silent shortcut ERR " + ex.Message); }
                 Log("silent ok");
@@ -214,6 +219,58 @@ static class Installer
         RegisterUninstall(dir);
     }
 
+    // 1.4.4：装完就把随包落地的 XXMI 离线包跟清单对一遍。
+    // 安装包在下载/拷贝途中被截断，或已经中招被杀软啃过，这里能第一时间发现，
+    // 而不是等用户点「一键部署」时才看到「缺少 d3d11.dll」。
+    internal static string VerifyXxmi(string dir)
+    {
+        try
+        {
+            string man = Path.Combine(Path.Combine(dir, "xxmi"), "xxmi.manifest.json");
+            if (!File.Exists(man)) return "";
+            string text = File.ReadAllText(man, Encoding.UTF8);
+            var problems = new System.Collections.Generic.List<string>();
+            foreach (Match pm in Regex.Matches(text, "\\{[^{}]*\\}"))
+            {
+                string block = pm.Value;
+                string file = JsonPick(block, "file");
+                string size = JsonPick(block, "size");
+                string sha = JsonPick(block, "sha256");
+                if (string.IsNullOrEmpty(file) || string.IsNullOrEmpty(sha)) continue;
+                string path = Path.Combine(Path.Combine(dir, "xxmi"), file);
+                if (!File.Exists(path)) { problems.Add(file + " 缺失"); continue; }
+                long want;
+                long.TryParse(size, out want);
+                if (want > 0 && new FileInfo(path).Length != want) { problems.Add(file + " 大小不符"); continue; }
+                if (!string.Equals(Sha256File(path), sha.Trim(), StringComparison.OrdinalIgnoreCase)) problems.Add(file + " 校验值不符");
+            }
+            return problems.Count == 0 ? "" : string.Join("；", problems.ToArray());
+        }
+        catch (Exception ex)
+        {
+            Program.Log("xxmi verify ERR " + ex.Message);
+            return "";
+        }
+    }
+
+    static string JsonPick(string json, string key)
+    {
+        Match m = Regex.Match(json, "\"" + key + "\"\\s*:\\s*\"?([^\",}\\s]+)\"?");
+        return m.Success ? m.Groups[1].Value : "";
+    }
+
+    static string Sha256File(string path)
+    {
+        using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20))
+        using (SHA256 sha = new SHA256Managed())
+        {
+            byte[] hash = sha.ComputeHash(fs);
+            StringBuilder sb = new StringBuilder(hash.Length * 2);
+            foreach (byte b in hash) sb.Append(b.ToString("x2"));
+            return sb.ToString();
+        }
+    }
+
     // 注册到 Windows「设置 → 应用 → 安装的应用」，可从系统列表直接卸载
     internal static void RegisterUninstall(string dir)
     {
@@ -226,7 +283,7 @@ static class Installer
                 string exe = Path.Combine(dir, "绝区零MOD管理器.exe");
                 string uninstall = Path.Combine(dir, "卸载绝区零MOD管理器.exe");
                 key.SetValue("DisplayName", "绝区零mod管理器");
-        key.SetValue("DisplayVersion", "1.4.3");
+        key.SetValue("DisplayVersion", "1.4.4");
                 key.SetValue("DisplayIcon", exe);
                 key.SetValue("InstallLocation", dir);
                 key.SetValue("UninstallString", "\"" + uninstall + "\"");
@@ -1047,6 +1104,10 @@ class SetupWindow : Window
         }
         catch (Exception ex) { Program.Log("shortcut ERR " + ex.Message); }
 
+        string xxmiWarn = "";
+        try { xxmiWarn = Installer.VerifyXxmi(dir); } catch (Exception ex) { Program.Log("xxmi verify ERR " + ex.Message); }
+        if (!string.IsNullOrEmpty(xxmiWarn)) Program.Log("xxmi verify: " + xxmiWarn);
+
         installed = true;
         working = false;
         installedDir = dir;
@@ -1054,9 +1115,12 @@ class SetupWindow : Window
         btn.Progress = -1;
         btn.Text = "安装完成 · 启动";
         btn.InvalidateVisual();
-        statusTip.Text = shortcutOk
-            ? "桌面快捷方式已创建，以后双击快捷方式就能打开"
-            : "已装好，点上方按钮即可启动；安装位置：" + dir;
+        statusTip.Text = !string.IsNullOrEmpty(xxmiWarn)
+            // 离线包不完整时优先说这件事：用户接下去点「XXMI 一键部署」必然失败
+            ? "已装好，但内置 XXMI 离线包校验没通过（" + xxmiWarn + "）；打开管理器点「一键修复」即可补齐"
+            : (shortcutOk
+                ? "桌面快捷方式已创建，以后双击快捷方式就能打开"
+                : "已装好，点上方按钮即可启动；安装位置：" + dir);
         Program.Log("ok dir=" + dir);
         if (chkRun.IsChecked == true)
         {

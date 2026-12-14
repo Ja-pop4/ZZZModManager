@@ -12,7 +12,7 @@ $Build = Join-Path $Root 'build'
 $Stage = Join-Path $Build 'stage'
 $Dist = Join-Path $Root 'dist'
 $Payload = Join-Path $Build 'payload.zip'
-$Setup = Join-Path $Dist '绝区零MOD管理器-安装程序-v1.4.3.exe'
+$Setup = Join-Path $Dist '绝区零MOD管理器-安装程序-v1.4.4.exe'
 $Csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 
 function Invoke-Csc([string[]]$Arguments) {
@@ -63,10 +63,67 @@ $portable = $xxmiFiles | Where-Object { $_.Name -like 'XXMI-Launcher-Portable-*.
 if (-not $portable) { throw "缺少 XXMI 便携包（需大于 20MB）：$XxmiDir" }
 $plugin = $xxmiFiles | Where-Object { $_.Name -like 'ZZMI-Plugin-*.zip' -and $_.Length -gt 1MB } | Select-Object -First 1
 if (-not $plugin) { throw "缺少 ZZMI 插件包（需大于 1MB）：$XxmiDir" }
+
+# 完整性清单：按实际随包的 zip 现算 size / sha256，运行时用它区分「包损坏」与「被杀软隔离」
+$xxmiManifest = Join-Path $XxmiDir 'xxmi.manifest.json'
+$xxmiRequired = @{}
+if (Test-Path -LiteralPath $xxmiManifest) {
+    try {
+        $oldManifest = Get-Content -LiteralPath $xxmiManifest -Raw -Encoding UTF8 | ConvertFrom-Json
+        foreach ($p in @($oldManifest.packages)) {
+            $xxmiRequired[[string]$p.id] = @($p.required | ForEach-Object { [string]$_ })
+        }
+    } catch {
+        throw ("完整性清单无法解析：" + $xxmiManifest + "：" + $_.Exception.Message)
+    }
+}
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$xxmiPackages = @()
+foreach ($spec in @(
+        [pscustomobject]@{ Id = 'portable'; Kind = 'xxmi-launcher'; Zip = $portable },
+        [pscustomobject]@{ Id = 'plugin'; Kind = 'zzmi-plugin'; Zip = $plugin })) {
+    $required = @($xxmiRequired[$spec.Id])
+    if ($required.Count -eq 0) { throw ("完整性清单缺少 " + $spec.Id + " 的 required 列表：" + $xxmiManifest) }
+    $entries = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $zip = [IO.Compression.ZipFile]::OpenRead($spec.Zip.FullName)
+    try {
+        # 目录条目在 zip 里带结尾斜杠（Locale/Strings/），清单里写的是不带斜杠的路径
+        foreach ($en in $zip.Entries) { [void]$entries.Add((([string]$en.FullName -replace '\\', '/').TrimEnd('/'))) }
+    } finally { $zip.Dispose() }
+    $missing = @()
+    foreach ($r in $required) {
+        $want = (([string]$r) -replace '\\', '/').TrimEnd('/')
+        if (-not $entries.Contains($want)) { $missing += [string]$r }
+    }
+    if ($missing.Count -gt 0) {
+        throw ("离线包 " + $spec.Zip.Name + " 缺少清单要求的关键文件：" + ($missing -join '、'))
+    }
+    $ver = ''
+    if ($spec.Zip.Name -match '(?i)v?(\d+(?:\.\d+){1,3})\.zip$') { $ver = $Matches[1] }
+    $xxmiPackages += [pscustomobject]@{
+        id       = $spec.Id
+        kind     = $spec.Kind
+        file     = $spec.Zip.Name
+        version  = $ver
+        size     = [long]$spec.Zip.Length
+        sha256   = (Get-FileHash -LiteralPath $spec.Zip.FullName -Algorithm SHA256).Hash.ToLower()
+        required = $required
+    }
+}
+$xxmiManifestObject = [pscustomobject]@{
+    schema      = 1
+    generatedAt = (Get-Date).ToString('yyyy-MM-ddTHH:mm:sszzz')
+    note        = '内置离线包的完整性基线。sha256 与 size 由发布构建生成，运行时用于判断「下载/解压损坏」还是「杀软隔离」。'
+    packages    = $xxmiPackages
+}
+[IO.File]::WriteAllText($xxmiManifest, ($xxmiManifestObject | ConvertTo-Json -Depth 6), (New-Object Text.UTF8Encoding($false)))
+Write-Host ("完整性清单：{0}（{1} / {2}）" -f $xxmiManifest, $xxmiPackages[0].sha256.Substring(0, 12), $xxmiPackages[1].sha256.Substring(0, 12))
+
 New-Item -ItemType Directory -Path (Join-Path $Stage 'xxmi') -Force | Out-Null
 foreach ($f in $xxmiFiles) {
     Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $Stage 'xxmi') -Force
 }
+if (-not (Test-Path -LiteralPath (Join-Path $Stage 'xxmi\xxmi.manifest.json'))) { throw '离线资源缺少完整性清单 xxmi.manifest.json。' }
 Write-Host ("离线资源：{0}（{1:N0} MB）+ {2}（{3:N1} MB）" -f $portable.Name, ($portable.Length / 1MB), $plugin.Name, ($plugin.Length / 1MB))
 
 # 一条龙安装包：随管理器内置，点击头像面板即可打开安装向导，无需代理下载
@@ -206,7 +263,7 @@ $installerArgs += Join-Path $Src 'installer.cs'
 Invoke-Csc $installerArgs
 
 $stageCount = @(Get-ChildItem -LiteralPath $Stage -Recurse -File).Count
-$expectCount = 32 + $rgcCount
+$expectCount = 33 + $rgcCount
 if ($stageCount -ne $expectCount) { throw "安装载荷应为 $expectCount 个文件（含网页壳、RGC 扩展与离线资源），实际为 $stageCount 个。" }
 $setupSize = (Get-Item -LiteralPath $Setup).Length
 if ($setupSize -lt 150MB) { throw "安装包只有 $([math]::Round($setupSize/1MB,1)) MB，离线资源没打进去。" }

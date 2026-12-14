@@ -1,0 +1,38 @@
+{
+    "schema":  1,
+    "generatedAt":  "2026-12-14T16:08:41+08:00",
+    "note":  "内置离线包的完整性基线。sha256 与 size 由发布构建生成，运行时用于判断「下载/解压损坏」还是「杀软隔离」。",
+    "packages":  [
+                     {
+                         "id":  "portable",
+                         "kind":  "xxmi-launcher",
+                         "file":  "XXMI-Launcher-Portable-v2.5.0.zip",
+                         "version":  "2.5.0",
+                         "size":  61136855,
+                         "sha256":  "b519f223c8fa9493ecfae0661524d281d8086041d4413fcef0223dfb80d30493",
+                         "required":  [
+                                          "Resources/Bin/XXMI Launcher.exe",
+                                          "Resources/Bin/python313.dll",
+                                          "Resources/Bin/customtkinter/assets/themes/blue.json",
+                                          "Resources/Bin/tkinterweb_tkhtml/tkhtml/libTkhtml3.0.dll",
+                                          "Themes/Default/custom-tkinter-theme.json",
+                                          "Locale/Strings",
+                                          "Locale/locale_index.toml"
+                                      ]
+                     },
+                     {
+                         "id":  "plugin",
+                         "kind":  "zzmi-plugin",
+                         "file":  "ZZMI-Plugin-1.5.3.zip",
+                         "version":  "1.5.3",
+                         "size":  3813086,
+                         "sha256":  "d0a1bd5609b9a5d2bcebe0caf486ff175aa98b017b5303d7c0e61d8c193cb88f",
+                         "required":  [
+                                          "d3d11.dll",
+                                          "d3dcompiler_47.dll",
+                                          "d3dx.ini",
+                                          "Core/ZZMI/help.ini"
+                                      ]
+                     }
+                 ]
+}
