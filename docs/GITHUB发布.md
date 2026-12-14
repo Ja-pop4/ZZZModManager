@@ -41,7 +41,7 @@ git lfs ls-files
 1. 打开仓库的 **Releases → Draft a new release**。
 2. 新建标签 `v1.1.0`，标题可写 `绝区零 MOD 管理器 v1.1.0`。
 3. 将根目录的 `RELEASE-NOTES.md` 内容粘贴为发布说明。
-4. 把 `绝区零MOD管理器-安装程序.exe` 作为附件上传，不要打包进源码 ZIP。
+4. 把 `dist\绝区零MOD管理器-安装程序-<版本>.exe` 作为附件上传，附件名填 `ZZZModManager-Setup-<版本>.exe`；GitHub 会把非 ASCII 附件名清洗成点号，Release 页统一使用 ASCII 文件名。不要打包进源码 ZIP。
 5. 发布 Release。
 
 GitHub 自动生成的 Source code ZIP / TAR.GZ 是源码归档；Windows 用户应下载你单独上传的 exe。
@@ -59,7 +59,7 @@ git commit -m "Describe your changes"
 git push
 ```
 
-构建结果位于 `dist\`，该目录已被忽略。发布新 Release 时，上传 `dist\绝区零MOD管理器-安装程序.exe` 并更新版本号和发布说明。
+构建结果位于 `dist\`，该目录已被忽略。发布新 Release 时，上传 `dist\绝区零MOD管理器-安装程序-<版本>.exe`，附件名用 `ZZZModManager-Setup-<版本>.exe`，并更新版本号和发布说明。
 
 ## 素材发布提醒
 

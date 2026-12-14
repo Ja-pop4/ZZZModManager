@@ -16,7 +16,7 @@
 
 ## 使用
 
-1. 从 GitHub **Releases** 下载 `绝区零MOD管理器-安装程序-v1.4.exe`。
+1. 从 GitHub **Releases** 下载 `ZZZModManager-Setup-1.4.exe`。
 2. 运行安装程序并按提示完成安装；覆盖安装会优先落回旧目录并保留设置。
 3. 需要搭 mod 环境就点「更多功能 → 部署 XXMI」，离线包会本地解压，安装位置可自选；之后在「设置」里确认 XXMI / ZZMI 的 Mods 目录。
 4. 需要解压 RAR / 7z 时，请安装 [7-Zip](https://www.7-zip.org/)。
