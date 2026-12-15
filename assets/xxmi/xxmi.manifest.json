@@ -1,7 +1,12 @@
 {
     "schema":  1,
-    "generatedAt":  "2026-12-15T09:39:38+08:00",
+    "generatedAt":  "2026-12-15T10:34:58+08:00",
     "note":  "内置离线包的完整性基线。sha256 与 size 由发布构建生成，运行时用于判断「下载/解压损坏」还是「杀软隔离」。",
+    "components":  {
+                       "launcher":  "2.5.0",
+                       "libs":  "1.4.6",
+                       "zzmi":  "1.5.3"
+                   },
     "packages":  [
                      {
                          "id":  "portable",

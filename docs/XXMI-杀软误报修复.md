@@ -185,7 +185,36 @@ foreach ($f in 'd3d11.dll','d3dcompiler_47.dll','d3dx.ini','Core\ZZMI\help.ini')
 - 内置离线包是纯静态 zip，不联网、不写系统目录；部署只动 `%LOCALAPPDATA%\Programs\XXMI Launcher`，删掉该目录即可完全还原。
 - MOD 位于 `ZZMI\Mods`，重新部署不会覆盖；卸载插件时管理器会把它们保留下来。
 
-## 八、v1.4.5：部署面板秒开（2026-12-15）
+## 八、v1.4.6：离线 / 在线双模式部署与切换（2026-12-15）
+
+**需求**：安装包继续内置离线资源（离线可用），同时支持联网下载最新版 XXMI；一键部署时二选一，装完自动显示已安装，桌面快捷方式必须生成，两种方式共用同一安装目录且不冲突，装好后随时可以切换离线版/在线版。
+
+**实现**：
+- 内置离线包保持不变：`assets\xxmiXXMI-Launcher-Portable-2.5.0.zip` + `ZZMI-Plugin-1.5.3.zip`（含 1.4.6 运行库）+ 配置模板 + `xxmi.manifest.json`。清单新增 `components`（launcher 2.5.0 / libs 1.4.6 / zzmi 1.5.3），构建时与实际 zip 版本交叉校验；离线版仍按原清单做大小、SHA-256 与必需条目校验。
+- 在线版从 GitHub 取三个最新发布：`SpectrumQT/XXMI-Launcher` 的 Portable zip、`SpectrumQT/XXMI-Libs-Package` 的 `XXMI-PACKAGE-*.zip`、`leotorrez/ZZMI-Package` 的 `ZZMI-PACKAGE-*.zip`。解析 `releases/latest` 的版本与资产，优先使用 API 给出的 `digest`（sha256）与 `size`；下载后逐个校验，哈希不符会删除并从官方地址直连重下一次。API 未给哈希时只走官方直连，仅校验大小与 zip 必需条目。在线版与离线版不同，运行库与 ZZMI 分两个包，安装时分别合入。
+- 下载缓存放在 `%LOCALAPPDATA%\ZZZModManager\cache\xxmi\`（不放进 `assets\xxmi`，避免被离线扫描器误认）。同一版本缓存校验通过会直接复用；在线部署成功后清理不属于本次三个包的文件；切回离线不动缓存。
+- 新增安装来源状态文件 `xxmi-install-state.json`（在程序目录，UTF-8 无 BOM、原子写）：记录 `root`、`source`（offline/online）、`launcherVersion`、`libsVersion`、`zzmiVersion`、`installedAt`、`shortcut` 与 `managed`（本次托管的 Launcher/ZZMI 文件相对路径，不含 Mods 和 `XXMI Launcher Config.json`）。状态只在其 root 与实际 Launcher 根一致时有效，否则来源显示「未知」；实际 ProductVersion 与记录不一致时界面提示来源状态过期（例如 XXMI 自己更新过），重新部署即可恢复记录。
+- 统一安装引擎 `Install-XxmiBundle`（离线/在线共用；`Install-XxmiOffline` 改为兼容包装，首次运行与旧 WinForms 对话框仍可走离线路径）：
+  1. 目标顺序：面板指定目录 → 上次 `xxmi-root.txt` → 当前检测到的根 → 默认 `E:\XXMI`（不可写回退 `%LOCALAPPDATA%\Programs\XXMI Launcher`）。已安装时面板预填并锁定目录。
+  2. 安装前检查：`XXMI Launcher` 正在运行 → `XXMI_RUNNING`；安装锁 `xxmi-install.lock`（jobId/PID/时间，超过 30 分钟视为陈旧）阻止并发部署 → `BUSY`；目标不可写会被拒绝。
+  3. 先准备并校验全部输入（离线：manifest 大小+哈希+条目；在线：API+下载+哈希+条目），任何失败都发生在写入现目录之前，现有安装不受影响。
+  4. 先解压到 `.xxmi-stage-<guid>` 再合入，跳过 `XXMI Launcher Config.json`，不碰 Mods；随后按新旧 `managed` 差集删除上一来源多出来的托管文件（限制在安装根与 `ZZMI` 内、不删 Mods/config），所以切换不会留下两套混在一起的 DLL/shader。
+  5. 配置：配置不存在时用内置模板（替换 `__IMPORTER_FOLDER__`）；已存在先备份 `.bak-before-switch`，只更新 `Launcher.active_importer`、`enabled_importers`、`Importers.ZZMI.Importer.importer_folder`、`Packages.packages.Launcher/XXMI/ZZMI` 的 deployed/latest 版本，保留其他设置且不改 `auto_update`。失败为 `CONFIG_FAILED`。
+  6. 写状态、创建 `ZZMI\Mods`，创建并校验桌面快捷方式 `XXMI 启动器.lnk`（运行目录优先程序目录，不可写则回退 `%LOCALAPPDATA%\ZZMI Launcher`）。快捷方式创建失败为 `SHORTCUT_FAILED`：文件与状态已经写好，面板保留黄色提示与「创建桌面快捷方式」按钮（`xxmiShortcut`）供重试。
+- 界面：面板同时列出「离线版」「在线版」两张卡片（显示各自版本；离线包缺失/损坏时离线不可选），默认当前来源，来源未知时优先离线（离线不可用则在线）。主按钮随状态显示「开始离线部署 / 下载并部署在线版 / 切换到离线版 / 切换到在线版 / 更新 Launcher + ZZMI」。部署改成后台作业（`xxmiInstall` 返回 jobId），右下角进度条显示阶段与下载进度，可取消；成功或失败都会自动重新读取 `xxmiInfo` 并重开面板，显示已安装、来源、三组件版本、路径与快捷方式状态，不用手动刷新。
+- `xxmiInfo` 保持秒开：只查状态、来源、离线包存在/大小，不做哈希、不查 Defender、不发网络。完整离线包/在线缓存/Defender 检查放在「检查文件与杀软记录」（`xxmiDiag`，按需）。
+- 失败码：保留离线 `ASSET_MISSING / ASSET_CORRUPT / ASSET_MISSING_ENTRY / EXTRACT_FAILED / MISSING_FILES / AV_QUARANTINE / INSTALL_FAILED`，新增 `BUSY / XXMI_RUNNING / GH_API_FAILED / GH_ASSET_MISSING / ONLINE_DOWNLOAD_FAILED / ONLINE_VERIFY_FAILED / ONLINE_ASSET_INVALID / CONFIG_FAILED / STATE_SAVE_FAILED / SHORTCUT_FAILED`。后台作业的 error 事件现在会透传 `code` 与诊断数据，失败弹窗按码给指引。
+- 旧 WinForms 的「XXMI 启动器」对话框不参与双模式（保持原流程），它安装的目录在 WebUI 会显示来源「未知」，可随时用一键部署记录来源。
+
+**验证（2026-12-15，临时目录 `C:\Users\Cai\.dsh\whale-work\xxmi-mode-test`）**：
+1. 在线部署（`SOURCE=online`）：三个包下载并校验通过，缓存 3 个文件（61,136,855 / 3,812,469 / 571,823）；Launcher 2.5.0、运行库 1.4.6、ZZMI 1.5.3；`XXMI 启动器.lnk` 指向测试程序的 VBS；状态文件记录 online，托管 launcher 1222 项、zzmi 57 项。
+2. 在线 → 离线切换：状态变为 offline，托管 zzmi 75 项；离线独有的 20 个旧文件被清理，Mods\sentinel.txt 与配置里的 myCustom 保留。
+3. 离线 → 在线切换：在线独有的 2 个文件（`ZZMI\3dmloader.dll`、`ZZMI\ShaderFixes\Sucrose.png`）被清理；Mods、配置、缓存均保留。
+4. 单元/集成：`v146-unit-test.ps1` 16 项全 PASS（清单、在线解析、哈希/镜像回退、缓存、配置保留、stale cleanup、状态、锁）；`xxmi-selftest.ps1`、`xxmi-integration.ps1`、`v145-backend-test.ps1` 全 PASS。真实在线下载需要能访问 `api.github.com`（有代理时走系统网络设置）。
+
+**排查命令**：查看当前来源与版本 `Get-Content "<管理器安装目录>\xxmi-install-state.json"`；查看 Mods 是否还在：`Test-Path "<XXMI 安装目录>\ZZMI\Mods"`；快捷方式：`Test-Path "$env:USERPROFILE\Desktop\XXMI 启动器.lnk"`，必要时到面板点「创建桌面快捷方式」。
+
+## 九、v1.4.5：部署面板秒开（2026-12-15）
 
 **现象**：v1.4.4 点「更多功能 → 部署 XXMI」后要等一阵面板才出现，慢的机器像完全没反应；退回 v1.4.3 则秒开。
 
@@ -204,7 +233,7 @@ foreach ($f in 'd3d11.dll','d3dcompiler_47.dll','d3dx.ini','Core\ZZMI\help.ini')
 
 **实测（2026-12-15，stage 构建）**：`cmd=xxmiInfo` 冷启动 654 ms、热态 8–55 ms（v1.4.4 旧路径 1314 ms）；点检查后 `cmd=xxmiDiag` 746 ms 返回绿色「离线包校验通过，安装目录关键文件齐全，未发现内置包损坏或文件缺失。」；部署 `cmd=xxmiInstall` 855 ms。
 
-## 九、v1.4.4 自测记录（2026-12-14）
+## 十、v1.4.4 自测记录（2026-12-14）
 
 | 项 | 结果 |
 | --- | --- |

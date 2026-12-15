@@ -12,7 +12,7 @@ $Build = Join-Path $Root 'build'
 $Stage = Join-Path $Build 'stage'
 $Dist = Join-Path $Root 'dist'
 $Payload = Join-Path $Build 'payload.zip'
-$Setup = Join-Path $Dist '绝区零MOD管理器-安装程序-v1.4.5.exe'
+$Setup = Join-Path $Dist '绝区零MOD管理器-安装程序-v1.4.6.exe'
 $Csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 
 function Invoke-Csc([string[]]$Arguments) {
@@ -67,9 +67,13 @@ if (-not $plugin) { throw "缺少 ZZMI 插件包（需大于 1MB）：$XxmiDir" 
 # 完整性清单：按实际随包的 zip 现算 size / sha256，运行时用它区分「包损坏」与「被杀软隔离」
 $xxmiManifest = Join-Path $XxmiDir 'xxmi.manifest.json'
 $xxmiRequired = @{}
+$xxmiComponents = $null
 if (Test-Path -LiteralPath $xxmiManifest) {
     try {
         $oldManifest = Get-Content -LiteralPath $xxmiManifest -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($oldManifest.PSObject.Properties.Name -contains 'components' -and $oldManifest.components) {
+            $xxmiComponents = $oldManifest.components
+        }
         foreach ($p in @($oldManifest.packages)) {
             $xxmiRequired[[string]$p.id] = @($p.required | ForEach-Object { [string]$_ })
         }
@@ -100,6 +104,8 @@ foreach ($spec in @(
     }
     $ver = ''
     if ($spec.Zip.Name -match '(?i)v?(\d+(?:\.\d+){1,3})\.zip$') { $ver = $Matches[1] }
+    if ($spec.Id -eq 'portable') { $portableVer = $ver }
+    if ($spec.Id -eq 'plugin') { $pluginVer = $ver }
     $xxmiPackages += [pscustomobject]@{
         id       = $spec.Id
         kind     = $spec.Kind
@@ -110,12 +116,28 @@ foreach ($spec in @(
         required = $required
     }
 }
-$xxmiManifestObject = [pscustomobject]@{
+if ($xxmiComponents) {
+    $compLauncher = [string]$xxmiComponents.launcher
+    $compLibs = [string]$xxmiComponents.libs
+    $compZzmi = [string]$xxmiComponents.zzmi
+    if (-not $compLauncher -or -not $compLibs -or -not $compZzmi) { throw '完整性清单 components 必须包含 launcher、libs、zzmi 三个版本。' }
+    if ($compLauncher -ne $portableVer) { throw ("完整性清单 components.launcher=" + $compLauncher + " 与便携包版本 " + $portableVer + " 不一致。") }
+    if ($compZzmi -ne $pluginVer) { throw ("完整性清单 components.zzmi=" + $compZzmi + " 与插件包版本 " + $pluginVer + " 不一致。") }
+}
+$manifestFields = [ordered]@{
     schema      = 1
     generatedAt = (Get-Date).ToString('yyyy-MM-ddTHH:mm:sszzz')
     note        = '内置离线包的完整性基线。sha256 与 size 由发布构建生成，运行时用于判断「下载/解压损坏」还是「杀软隔离」。'
-    packages    = $xxmiPackages
 }
+if ($xxmiComponents) {
+    $manifestFields.components = [pscustomobject]@{
+        launcher = [string]$xxmiComponents.launcher
+        libs     = [string]$xxmiComponents.libs
+        zzmi     = [string]$xxmiComponents.zzmi
+    }
+}
+$manifestFields.packages = $xxmiPackages
+$xxmiManifestObject = [pscustomobject]$manifestFields
 [IO.File]::WriteAllText($xxmiManifest, ($xxmiManifestObject | ConvertTo-Json -Depth 6), (New-Object Text.UTF8Encoding($false)))
 Write-Host ("完整性清单：{0}（{1} / {2}）" -f $xxmiManifest, $xxmiPackages[0].sha256.Substring(0, 12), $xxmiPackages[1].sha256.Substring(0, 12))
 
