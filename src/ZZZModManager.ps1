@@ -54,11 +54,12 @@ $script:AppDir        = Split-Path -Parent $MyInvocation.MyCommand.Path
 $script:ScriptPath    = $PSCommandPath
 $script:SettingsFile  = Join-Path $script:AppDir 'settings.json'
 $script:CatalogFile   = Join-Path $script:AppDir 'mods-catalog.json'
+$script:GameBoardsFile = Join-Path $script:AppDir 'gameboards.json'
 $script:SelfTestMode  = [bool]$SelfTest
 $script:FlickerTestMode = [bool]$FlickerTest
 $script:SuppressDialogs = [bool]$SmokeTest
 $script:UA            = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
-$script:AppVersion    = '1.4.7'
+$script:AppVersion    = '1.4.8'
 $script:AppUpdateRepo = 'Ja-pop4/ZZZModManager'
 $script:GBGameId      = 19567   # GameBanana 上《绝区零》的 game id
 $script:GBSiteDefault = 'https://gamebanana.com/games/19567'
@@ -15418,6 +15419,175 @@ public static class ZzzStdinPump {
 '@
 }
 
+function Get-GameBoardsState {
+    $list = @()
+    if (-not (Test-Path -LiteralPath $script:GameBoardsFile -PathType Leaf)) { return $list }
+    $obj = $null
+    try {
+        $raw = Get-Content -LiteralPath $script:GameBoardsFile -Raw -Encoding UTF8
+        if (-not $raw -or -not $raw.Trim()) { return $list }
+        $obj = $raw | ConvertFrom-Json
+    } catch {
+        Write-Log ('gameboards.json 读取失败，已按空列表处理：' + $_.Exception.Message)
+        try { Copy-Item -LiteralPath $script:GameBoardsFile -Destination ($script:GameBoardsFile + '.bak') -Force -ErrorAction Stop } catch { Write-Log ('gameboards.json 备份失败：' + $_.Exception.Message) }
+        return $list
+    }
+    if ($null -eq $obj) { return $list }
+    $rawBoards = $null
+    try { $rawBoards = $obj.boards } catch { $rawBoards = $null }
+    if ($null -eq $rawBoards) { return $list }
+    foreach ($b in @($rawBoards)) {
+        if ($null -eq $b) { continue }
+        $id = [string]$b.id
+        $name = [string]$b.name
+        if (-not $id.Trim() -or -not $name.Trim()) { continue }
+        $icon = [string]$b.icon
+        $icon = $icon.Trim()
+        if (-not $icon -or $icon.Length -gt 8) { $icon = '🎮' }
+        $accent = ([string]$b.accent).Trim()
+        if ($accent -notmatch '^#[0-9a-fA-F]{6}$') { $accent = '#67DCE7' }
+        $list += [pscustomobject]@{
+            id = $id.Trim()
+            name = $name.Trim()
+            icon = $icon
+            accent = $accent
+            launcherExe = ([string]$b.launcherExe).Trim()
+            launcherArgs = ([string]$b.launcherArgs).Trim()
+            gameDir = ([string]$b.gameDir).Trim()
+            website = ([string]$b.website).Trim()
+            notes = ([string]$b.notes).Trim()
+        }
+    }
+    return $list
+}
+
+function Save-GameBoardsFile($Boards) {
+    $rows = @()
+    foreach ($b in @($Boards)) {
+        $rows += [pscustomobject]@{
+            id = [string]$b.id
+            name = [string]$b.name
+            icon = [string]$b.icon
+            accent = [string]$b.accent
+            launcherExe = [string]$b.launcherExe
+            launcherArgs = [string]$b.launcherArgs
+            gameDir = [string]$b.gameDir
+            website = [string]$b.website
+            notes = [string]$b.notes
+        }
+    }
+    $json = ([pscustomobject]@{ schema = 1; boards = @($rows) }) | ConvertTo-Json -Depth 6
+    Write-Utf8NoBom $script:GameBoardsFile $json
+}
+
+function Get-GameBoardsInfo {
+    $rows = @()
+    foreach ($b in @(Get-GameBoardsState)) {
+        $exeOk = $false
+        if ($b.launcherExe) { try { $exeOk = Test-Path -LiteralPath $b.launcherExe -PathType Leaf } catch { $exeOk = $false } }
+        $dirOk = $false
+        if ($b.gameDir) { try { $dirOk = Test-Path -LiteralPath $b.gameDir -PathType Container } catch { $dirOk = $false } }
+        $rows += [pscustomobject]@{
+            id = $b.id; name = $b.name; icon = $b.icon; accent = $b.accent
+            launcherExe = $b.launcherExe; launcherArgs = $b.launcherArgs
+            gameDir = $b.gameDir; website = $b.website; notes = $b.notes
+            exeExists = $exeOk; dirExists = $dirOk
+        }
+    }
+    return [pscustomobject]@{
+        builtin = [pscustomobject]@{
+            id = 'zzz'
+            name = '绝区零'
+            subtitle = 'MOD 管理 · 浏览 / 安装 / XXMI 启动'
+            icon = '🎮'
+            accent = '#F5E600'
+        }
+        boards = @($rows)
+    }
+}
+
+function Save-GameBoard($req) {
+    $boardId = ([string]$req.boardId).Trim()
+    if ($boardId -eq 'zzz') { throw '绝区零板块由管理器内置，不能修改' }
+    $name = ([string]$req.name).Trim()
+    if (-not $name) { throw '请填写游戏名称' }
+    if ($name.Length -gt 40) { throw '游戏名称不能超过 40 个字' }
+    $icon = ([string]$req.icon).Trim()
+    if (-not $icon) { $icon = '🎮' }
+    if ($icon.Length -gt 8) { throw '图标不能超过 8 个字符' }
+    $accent = ([string]$req.accent).Trim()
+    if ($accent -notmatch '^#[0-9a-fA-F]{6}$') { $accent = '#67DCE7' }
+    $exePath = (([string]$req.launcherExe).Trim()).Trim('"')
+    $argLine = ([string]$req.launcherArgs).Trim()
+    $gameDir = (([string]$req.gameDir).Trim()).Trim('"')
+    $website = ([string]$req.website).Trim()
+    $notes = ([string]$req.notes).Trim()
+    if ($exePath.Length -gt 500) { throw '启动程序路径不能超过 500 个字符' }
+    if ($argLine.Length -gt 500) { throw '启动参数不能超过 500 个字符' }
+    if ($gameDir.Length -gt 500) { throw '游戏目录不能超过 500 个字符' }
+    if ($website.Length -gt 500) { throw '官网链接不能超过 500 个字符' }
+    if ($notes.Length -gt 500) { throw '备注不能超过 500 个字符' }
+    if ($website -and $website -notmatch '^https?://') { throw '官网链接必须以 http:// 或 https:// 开头' }
+    $boards = @(Get-GameBoardsState)
+    $id = $boardId
+    if ($boardId) {
+        $hit = @($boards | Where-Object { $_.id -eq $boardId }).Count -gt 0
+        if (-not $hit) { throw '找不到要修改的游戏板块（可能已被删除）' }
+    } else {
+        do { $id = 'b' + [Guid]::NewGuid().ToString('N').Substring(0, 12) } while (@($boards | Where-Object { $_.id -eq $id }).Count -gt 0)
+    }
+    $row = [pscustomobject]@{
+        id = $id; name = $name; icon = $icon; accent = $accent
+        launcherExe = $exePath; launcherArgs = $argLine; gameDir = $gameDir
+        website = $website; notes = $notes
+    }
+    $next = @()
+    $replaced = $false
+    foreach ($b in $boards) {
+        if ($b.id -eq $id) { $next += $row; $replaced = $true } else { $next += $b }
+    }
+    if (-not $replaced) { $next += $row }
+    Save-GameBoardsFile $next
+    $info = Get-GameBoardsInfo
+    return [pscustomobject]@{ saved = $true; id = $id; boards = @($info.boards) }
+}
+
+function Remove-GameBoard([string]$Id) {
+    $boardId = ([string]$Id).Trim()
+    if ($boardId -eq 'zzz') { throw '绝区零板块由管理器内置，不能删除' }
+    if (-not $boardId) { throw '缺少要删除的板块 id' }
+    $boards = @(Get-GameBoardsState)
+    if (@($boards | Where-Object { $_.id -eq $boardId }).Count -eq 0) { throw '找不到要删除的游戏板块（可能已被删除）' }
+    $next = @($boards | Where-Object { $_.id -ne $boardId })
+    Save-GameBoardsFile $next
+    $info = Get-GameBoardsInfo
+    return [pscustomobject]@{ deleted = $true; id = $boardId; boards = @($info.boards) }
+}
+
+function Start-GameBoard([string]$Id) {
+    $boardId = ([string]$Id).Trim()
+    if (-not $boardId) { throw '缺少要启动的板块 id' }
+    if ($boardId -eq 'zzz') { throw '绝区零请使用现有的启动按钮' }
+    $boards = @(Get-GameBoardsState)
+    $b = $boards | Where-Object { $_.id -eq $boardId } | Select-Object -First 1
+    if (-not $b) { throw '找不到这个游戏板块（可能已被删除）' }
+    $exe = [string]$b.launcherExe
+    if (-not $exe) { throw ('还没有为「' + $b.name + '」选择启动程序，请先编辑板块选择启动程序') }
+    if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw ('启动程序不存在：' + $exe + '，请编辑板块重新选择') }
+    $resolvedExe = $exe
+    try { $resolvedExe = (Resolve-Path -LiteralPath $exe -ErrorAction Stop).Path } catch {}
+    $wd = [string]$b.gameDir
+    if (-not $wd -or -not (Test-Path -LiteralPath $wd -PathType Container)) { $wd = Split-Path -Parent $resolvedExe }
+    $argLine = [string]$b.launcherArgs
+    try {
+        if ($argLine) { $proc = Start-Process -FilePath $resolvedExe -ArgumentList $argLine -WorkingDirectory $wd -PassThru -ErrorAction Stop }
+        else { $proc = Start-Process -FilePath $resolvedExe -WorkingDirectory $wd -PassThru -ErrorAction Stop }
+    } catch {
+        throw ('启动失败：' + $_.Exception.Message)
+    }
+    return [pscustomobject]@{ started = $true; pid = [int]$proc.Id; exe = $resolvedExe }
+}
+
 function Start-UiBridge {
     # 常驻后端：一行一个 JSON 请求，一行一个 JSON 回复
     try { [Console]::InputEncoding = New-Object System.Text.UTF8Encoding($false) } catch {}
@@ -16105,6 +16275,18 @@ function Start-UiBridge {
                 'cleanupBackups' {
                     $r = Invoke-BackupCleanup 0
                     Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = $r })
+                }
+                'gameBoardsInfo' {
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = (Get-GameBoardsInfo) })
+                }
+                'gameBoardSave' {
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = (Save-GameBoard $req) })
+                }
+                'gameBoardDelete' {
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = (Remove-GameBoard ([string]$req.id)) })
+                }
+                'gameBoardLaunch' {
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = (Start-GameBoard ([string]$req.id)) })
                 }
                 'open' {
                     $p = [string]$req.path

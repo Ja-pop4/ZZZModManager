@@ -596,6 +596,94 @@ body.glass-on .wp{border:1px solid rgba(255,255,255,.10)}
   backdrop-filter:blur(calc(10px * var(--ui-a)))}
 body.glass-on .app:before{background:linear-gradient(180deg,rgba(var(--g-rgb),calc(var(--g-alpha) * .80 * var(--ui-a))),rgba(var(--g-rgb),calc(var(--g-alpha) * .28 * var(--ui-a))))}
 .titlebar,body.glass-on .titlebar,.top,body.glass-on .top{background:transparent!important;backdrop-filter:none!important}
+
+/* ---------- 游戏库与多游戏板块 ---------- */
+body.board-alt .top,body.board-alt .body,body.board-alt .foot{display:none!important}
+body.board-alt #boot,body.board-alt #modLoadDock{display:none!important}
+body.board-alt .odPanel{display:none!important}
+.tb-games{height:26px;padding:0 12px;border:1px solid rgba(255,255,255,.14);border-radius:8px;background:rgba(255,255,255,.045);color:#cfc9b8;font:600 11px/1 "Microsoft YaHei UI","Segoe UI",sans-serif;letter-spacing:.5px;cursor:pointer;transition:.16s;display:inline-flex;align-items:center;gap:5px}
+.tb-games:hover{border-color:rgba(245,230,0,.45);color:#fff3b0;background:rgba(245,230,0,.08)}
+.boardView{display:none;flex:1;min-height:0;overflow:auto;padding:26px 30px 40px}
+.boardView.on{display:block}
+.hubWrap,.gpWrap{max-width:1220px;margin:0 auto}
+.hubHead{display:flex;align-items:flex-end;justify-content:space-between;gap:18px;margin-bottom:18px}
+.hubTitle{display:flex;align-items:center;gap:11px}
+.hubTitle h1{font-size:26px;letter-spacing:1px;color:#fbf3c4;font-weight:800;line-height:1.15}
+.hubKicker{font:10px/1 Consolas,"Microsoft YaHei UI",sans-serif;letter-spacing:2px;color:var(--dim);border:1px solid var(--line);border-radius:6px;padding:4px 8px}
+.hubDescr{font-size:12px;color:#a39d8c;margin-top:8px;line-height:1.5}
+.hubTools{display:flex;gap:9px;align-items:center;flex:none}
+.hubAdd{height:38px;padding:0 16px;border-radius:10px;border:0;font:700 12px/1 "Microsoft YaHei UI","Segoe UI",sans-serif;cursor:pointer;transition:.16s;background:linear-gradient(135deg,#ffe600,#ffbd14);color:#121006;box-shadow:0 8px 22px rgba(245,230,0,.14)}
+.hubAdd:hover{filter:brightness(1.06);transform:translateY(-1px)}
+.hubError{display:flex;align-items:center;justify-content:space-between;gap:12px;border:1px solid rgba(255,107,94,.42);background:rgba(90,27,20,.38);color:#ffc7bf;border-radius:12px;padding:10px 14px;font-size:12px;margin-bottom:14px}
+.hubError button{flex:none;height:30px;padding:0 12px;border-radius:8px;border:1px solid rgba(255,160,150,.5);background:rgba(255,255,255,.05);color:#ffd7d2;font:600 11px/1 "Microsoft YaHei UI",sans-serif;cursor:pointer}
+.hubError button:hover{background:rgba(255,107,94,.20);color:#fff}
+.hubGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(268px,1fr));gap:15px}
+.hubCard{position:relative;display:flex;align-items:center;gap:14px;min-height:112px;border-radius:16px;border:1px solid rgba(255,255,255,.10);background:linear-gradient(160deg,rgba(25,24,19,.88),rgba(15,14,11,.82));padding:17px 17px 16px;cursor:pointer;transition:.18s;overflow:hidden;text-align:left;color:var(--text)}
+.hubCard:before{content:'';position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--accent,#67DCE7);opacity:.85}
+.hubCard:hover{transform:translateY(-2px);border-color:rgba(245,230,0,.38);box-shadow:0 14px 32px rgba(0,0,0,.30)}
+.hubCard.zzz{border-color:rgba(245,230,0,.22)}
+.hubCard.zzz:before{background:#f5e600}
+.hubIcon{width:64px;height:64px;flex:0 0 64px;border-radius:15px;overflow:hidden;display:grid;place-items:center;background:radial-gradient(circle at 50% 40%,rgba(255,255,255,.10),rgba(0,0,0,.35));border:1px solid rgba(255,255,255,.10);font-size:32px;line-height:1}
+.hubIcon img{width:100%;height:100%;object-fit:contain;display:block}
+.hubIcon.ext{border-color:var(--accent,#67DCE7)}
+.hubInfo{min-width:0;flex:1}
+.hubName{font-size:16px;font-weight:800;color:#f7f2df;letter-spacing:.4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-right:34px}
+.hubTagRow{display:flex;align-items:center;gap:6px;margin-top:5px;flex-wrap:wrap}
+.hubTag{font-size:9.5px;letter-spacing:.8px;padding:2px 6px;border-radius:5px;border:1px solid rgba(255,255,255,.12);color:#aea896;background:rgba(255,255,255,.035)}
+.hubTag.ok{color:#c7ee8c;border-color:rgba(183,240,74,.24);background:rgba(183,240,74,.06)}
+.hubTag.warn{color:#ffd08a;border-color:rgba(255,180,0,.26);background:rgba(255,180,0,.06)}
+.hubSub2{font-size:11px;color:#9c9685;margin-top:5px;line-height:1.5;word-break:break-all}
+.hubEdit{position:absolute;right:10px;top:10px;height:26px;padding:0 8px;border-radius:7px;border:1px solid rgba(255,255,255,.12);background:rgba(0,0,0,.18);color:#bdb7a6;font:600 10px/1 "Microsoft YaHei UI",sans-serif;cursor:pointer;opacity:.78;transition:.16s}
+.hubEdit:hover{opacity:1;color:#fff3b0;border-color:rgba(245,230,0,.42);background:rgba(245,230,0,.08)}
+.hubEmpty,.hubLoading{grid-column:1/-1;padding:34px 16px;text-align:center;color:#8f897a;font-size:12px;border:1px dashed rgba(255,255,255,.12);border-radius:14px;background:rgba(0,0,0,.12)}
+.hubLoading{color:#b5af9d}
+.gpTop{display:flex;align-items:center;gap:12px;margin-bottom:16px;max-width:980px;margin-left:auto;margin-right:auto}
+.gpBack{height:34px;padding:0 13px;border-radius:9px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.04);color:#dcd6c5;font:600 12px/1 "Microsoft YaHei UI",sans-serif;cursor:pointer;transition:.16s}
+.gpBack:hover{border-color:rgba(245,230,0,.42);color:#fff3b0;background:rgba(245,230,0,.07)}
+.gpTag{font-size:10px;letter-spacing:1.2px;color:#a39d8c;border:1px solid var(--line);border-radius:6px;padding:4px 8px}
+.gpPanel{position:relative;margin:0 auto;max-width:980px;border-radius:22px;border:1px solid rgba(255,255,255,.10);background:linear-gradient(155deg,rgba(27,26,21,.88),rgba(13,12,10,.84));box-shadow:0 24px 70px rgba(0,0,0,.32);padding:36px 38px 34px;overflow:hidden}
+.gpPanel:before{content:'';position:absolute;left:0;right:0;top:0;height:3px;background:linear-gradient(90deg,var(--accent,#67DCE7),transparent 70%);opacity:.9}
+.gpHero{display:flex;align-items:center;gap:22px}
+.gpIcon{width:108px;height:108px;flex:0 0 108px;border-radius:26px;display:grid;place-items:center;font-size:54px;border:1px solid var(--accent,#67DCE7);background:radial-gradient(circle at 50% 35%,rgba(255,255,255,.12),rgba(0,0,0,.35));box-shadow:0 0 42px rgba(0,0,0,.25)}
+.gpName{font-size:30px;font-weight:800;letter-spacing:.5px;color:#fbf4d8;line-height:1.2;word-break:break-word}
+.gpMeta{margin-top:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.gpNotes{margin-top:11px;font-size:12px;color:#aba594;line-height:1.65;white-space:pre-wrap;word-break:break-word}
+.gpActions{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:28px}
+.gpBtn{height:44px;padding:0 20px;border-radius:11px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.045);color:#e9e3d2;font:700 13px/1 "Microsoft YaHei UI",sans-serif;cursor:pointer;transition:.16s}
+.gpBtn:hover{border-color:rgba(245,230,0,.44);color:#fff3b0;background:rgba(245,230,0,.07)}
+.gpBtn.primary{border-color:transparent;background:linear-gradient(135deg,#ffe600,#ffbd14);color:#121006;box-shadow:0 10px 26px rgba(245,230,0,.16)}
+.gpBtn.primary:hover{filter:brightness(1.06);color:#121006}
+.gpBtn[disabled]{opacity:.38;cursor:not-allowed;filter:none;box-shadow:none;transform:none}
+.gpPaths{margin-top:26px;border-top:1px solid rgba(255,255,255,.07);padding-top:17px;display:grid;gap:9px;font-size:11.5px;color:#9c9685}
+.gpPaths b{color:#c8c2b1;font-weight:600;margin-right:6px}
+.gpPaths code{font-family:Consolas,"Microsoft YaHei UI",monospace;color:#d6d0bf;background:rgba(0,0,0,.24);padding:2px 6px;border-radius:5px;word-break:break-all}
+.gpMissing{margin-top:22px;border:1px solid rgba(255,180,0,.28);background:rgba(80,52,12,.28);color:#e7cf9e;border-radius:12px;padding:12px 14px;font-size:12px;line-height:1.6}
+.gpLoading{padding:60px 20px;text-align:center;color:#b5af9d;font-size:13px}
+.gbForm{display:grid;gap:12px;max-height:calc(92vh - 150px);overflow:auto;padding-right:4px}
+.gbRow{display:grid;gap:6px}
+.gbLabel{font-size:11px;color:#bdb7a6;letter-spacing:.5px}
+.gbLabel b{color:#ffc0b8;font-weight:400}
+.gbInput,.gbArea{width:100%;border-radius:9px;border:1px solid rgba(255,255,255,.12);background:rgba(0,0,0,.28);color:var(--text);font:12px/1.5 "Microsoft YaHei UI",sans-serif;padding:9px 11px;outline:none;transition:.16s}
+.gbInput:focus,.gbArea:focus{border-color:rgba(245,230,0,.52);box-shadow:0 0 0 3px rgba(245,230,0,.07)}
+.gbArea{resize:vertical;min-height:54px}
+.gbPathRow{display:flex;gap:8px}
+.gbPathRow .gbInput{flex:1;min-width:0}
+.gbPick{flex:none;height:34px;padding:0 12px;border-radius:8px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.045);color:#ded8c7;font:600 11px/1 "Microsoft YaHei UI",sans-serif;cursor:pointer}
+.gbPick:hover{border-color:rgba(245,230,0,.42);color:#fff3b0}
+.gbIcons{display:flex;flex-wrap:wrap;gap:6px}
+.gbEmoji{width:36px;height:36px;border-radius:9px;border:1px solid rgba(255,255,255,.10);background:rgba(255,255,255,.03);color:#fff;font-size:18px;line-height:1;cursor:pointer;display:grid;place-items:center;transition:.15s}
+.gbEmoji:hover{border-color:rgba(245,230,0,.45)}
+.gbEmoji.on{border-color:var(--yellow);background:rgba(245,230,0,.12);box-shadow:0 0 0 2px rgba(245,230,0,.10)}
+.gbColors{display:flex;gap:8px}
+.gbColor{width:26px;height:26px;border-radius:50%;border:2px solid transparent;cursor:pointer;padding:0;box-shadow:0 0 0 1px rgba(255,255,255,.13)}
+.gbColor.on{border-color:#fff;box-shadow:0 0 0 2px rgba(255,255,255,.20)}
+.gbPresets{display:flex;flex-wrap:wrap;gap:6px}
+.gbPreset{height:28px;padding:0 10px;border-radius:7px;border:1px solid rgba(255,255,255,.12);background:rgba(255,255,255,.035);color:#c9c3b2;font:600 10.5px/1 "Microsoft YaHei UI",sans-serif;cursor:pointer}
+.gbPreset:hover{border-color:rgba(245,230,0,.4);color:#fff3b0;background:rgba(245,230,0,.06)}
+.gbHint{font-size:10.5px;color:#918b7d;line-height:1.55}
+.gbDeleteRow{display:flex;justify-content:space-between;align-items:center;gap:10px;border-top:1px solid rgba(255,255,255,.07);padding-top:12px;margin-top:2px}
+.gbDelete{height:32px;padding:0 12px;border-radius:8px;border:1px solid rgba(255,107,94,.35);background:rgba(255,107,94,.06);color:#ffb4ac;font:600 11px/1 "Microsoft YaHei UI",sans-serif;cursor:pointer}
+.gbDelete:hover{background:rgba(255,107,94,.15);color:#fff}
 </style>
 
 <script src="scene-bg.js"></script>
@@ -607,6 +695,7 @@ body.glass-on .app:before{background:linear-gradient(180deg,rgba(var(--g-rgb),ca
 <div class="app">
   <div class="titlebar" id="titlebar">
     <div class="tb-brand"><div class="tb-logo"><img src="app-icon.png" alt="绝区零 MOD 管理器图标"></div><span>绝区零 MOD 管理器</span><span class="tb-sub">MOD MANAGER</span></div>
+    <button class="tb-games" id="btnGameHub" title="返回游戏库">← 游戏库</button>
     <div class="tb-space"></div>
     <div class="tb-actions">
       <button class="tb-btn" data-win="min" title="最小化">—</button>
@@ -615,7 +704,7 @@ body.glass-on .app:before{background:linear-gradient(180deg,rgba(var(--g-rgb),ca
     </div>
   </div>
   <div class="top">
-<div class="brand"><button class="mark" id="btnOneDragon" title="绝区零一条龙 · 仅提供安装包 / 自动识别 / 一键打开"><img src="onedragon-icon.png" alt="绝区零一条龙"><span class="markArrow">▾</span></button><b>ZZZ</b><span>MOD MANAGER · V1.4.7</span></div>
+<div class="brand"><button class="mark" id="btnOneDragon" title="绝区零一条龙 · 仅提供安装包 / 自动识别 / 一键打开"><img src="onedragon-icon.png" alt="绝区零一条龙"><span class="markArrow">▾</span></button><b>ZZZ</b><span>MOD MANAGER · V1.4.8</span></div>
     <div class="search">
       <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" stroke-width="2"/><path d="M20 20l-3.5-3.5" stroke-width="2"/></svg>
       <input id="q" placeholder="搜索 MOD 名称 / 作者 / 文件夹…">
@@ -772,6 +861,22 @@ body.glass-on .app:before{background:linear-gradient(180deg,rgba(var(--g-rgb),ca
     <span id="fTime">—</span>
     <span>WebView2 · 网页层渲染</span>
   </div>
+
+  <section class="boardView" id="gameHub">
+    <div class="hubWrap">
+      <div class="hubHead">
+        <div>
+          <div class="hubTitle"><h1>游戏库</h1><span class="hubKicker">GAME LIBRARY</span></div>
+          <div class="hubDescr">点一个板块进入对应页面。绝区零使用完整的 MOD 管理页面；其他游戏使用可配置的通用启动页。</div>
+        </div>
+        <div class="hubTools"><button class="hubAdd" id="hubAdd">＋ 添加游戏</button></div>
+      </div>
+      <div class="hubError" id="hubError" style="display:none"><span id="hubErrorMsg"></span><button id="hubRetry">重新读取</button></div>
+      <div class="hubGrid" id="hubGrid"><div class="hubLoading">正在读取游戏库…</div></div>
+    </div>
+  </section>
+
+  <section class="boardView" id="gamePage"></section>
 </div>
 
 <div class="drawer" id="drawer">
@@ -1028,7 +1133,7 @@ function post(o){ try{ chrome.webview.postMessage(JSON.stringify(o)); }catch(e){
   const tb = document.querySelector('#titlebar');
   if(tb){
     tb.addEventListener('mousedown', e=>{
-      if(e.button!==0 || e.target.closest('.tb-actions')) return;
+      if(e.button!==0 || e.target.closest('.tb-actions,.tb-games')) return;
       e.preventDefault();
       post({cmd:'winDrag'});
     });
@@ -3255,6 +3360,327 @@ window.__zzzPickDir = function(p){
   const fallback = document.getElementById('xpath') || document.getElementById('ipath') || document.getElementById('spath');
   if(fallback){ fallback.value = p; if(fallback.id === 'ipath') installFolder = p; }
 };
+/* ---------------- 游戏库与多游戏板块 ---------------- */
+const BOARD_ICONS = ["🎮","🕹️","⚔️","🌌","🚀","⛏️","🧱","🌿","🐉","🎯","👾","🧩","🌙","🌊","🌠","🚂"];
+const BOARD_COLORS = [
+  { v:"#67DCE7", n:"青" },
+  { v:"#F5E600", n:"黄" },
+  { v:"#B7F04A", n:"绿" },
+  { v:"#FF9F43", n:"橙" },
+  { v:"#FF6B6B", n:"红" },
+  { v:"#A99BFF", n:"紫" }
+];
+const BOARD_PRESETS = [
+  { name:"我的世界", icon:"⛏️", accent:"#B7F04A" },
+  { name:"原神", icon:"🌠", accent:"#67DCE7" },
+  { name:"崩坏：星穹铁道", icon:"🚂", accent:"#A99BFF" },
+  { name:"鸣潮", icon:"🌊", accent:"#67DCE7" }
+];
+function defaultBoardBuiltin(){ return { id:"zzz", name:"绝区零", subtitle:"MOD 管理 · 浏览 / 安装 / XXMI 启动", icon:"🎮", accent:"#F5E600" }; }
+let boardBuiltin = defaultBoardBuiltin();
+let gameBoards = [];
+let boardMode = "hub";
+let boardLoaded = false, boardLoading = false, boardError = "", boardInited = false;
+function validBoardColor(c){ return /^#[0-9a-fA-F]{6}$/.test(String(c||"")); }
+function boardBaseName(p){ const s=String(p||""); const i=Math.max(s.lastIndexOf("\\"), s.lastIndexOf("/")); return i>=0 ? s.slice(i+1) : s; }
+function normalizeBoardItem(b){
+  if(!b || !b.id || !b.name) return null;
+  return { id:String(b.id), name:String(b.name), icon:String(b.icon||"🎮"), accent: validBoardColor(b.accent)?String(b.accent):"#67DCE7", launcherExe:String(b.launcherExe||""), launcherArgs:String(b.launcherArgs||""), gameDir:String(b.gameDir||""), website:String(b.website||""), notes:String(b.notes||""), exeExists:!!b.exeExists, dirExists:!!b.dirExists };
+}
+function normalizeBoards(arr){ return (Array.isArray(arr)?arr:[]).map(normalizeBoardItem).filter(Boolean); }
+function normalizeBuiltin(b){ const d=defaultBoardBuiltin(); if(!b || typeof b!=="object") return d; return { id:"zzz", name:String(b.name||d.name), subtitle:String(b.subtitle||d.subtitle), icon:String(b.icon||d.icon), accent: validBoardColor(b.accent)?String(b.accent):d.accent }; }
+function findBoard(id){ return gameBoards.find(b=>b.id===id) || null; }
+function syncBoardChrome(){
+  const hub = boardMode === "hub";
+  const zzz = boardMode === "zzz";
+  document.body.classList.toggle("board-alt", !zzz);
+  const h = document.getElementById("gameHub"); if(h) h.classList.toggle("on", hub);
+  const p = document.getElementById("gamePage"); if(p) p.classList.toggle("on", !hub && !zzz);
+  const back = document.getElementById("btnGameHub"); if(back) back.style.display = hub ? "none" : "";
+}
+function saveBoardMode(){ try{ localStorage.setItem("zzz-board-v1", boardMode); }catch(e){} }
+function renderHubError(){
+  const box = document.getElementById("hubError"); if(!box) return;
+  if(boardError){
+    const msg = document.getElementById("hubErrorMsg"); if(msg) msg.textContent = "读取游戏库失败：" + boardError;
+    box.style.display = "flex";
+  } else { box.style.display = "none"; }
+}
+function hubCardHtml(b, builtin){
+  if(builtin){
+    return `<div class="hubCard zzz" data-board="zzz" role="button" tabindex="0">
+      <div class="hubIcon"><img src="app-icon.png" alt="绝区零"></div>
+      <div class="hubInfo"><div class="hubName">${esc(b.name)}</div><div class="hubTagRow"><span class="hubTag">内置板块</span><span class="hubTag">MOD 管理</span></div><div class="hubSub2">${esc(b.subtitle)}</div></div>
+    </div>`;
+  }
+  const exeOk = !!b.launcherExe && !!b.exeExists;
+  const tag = exeOk ? `<span class="hubTag ok">启动程序已找到</span>` : (b.launcherExe ? `<span class="hubTag warn">启动程序找不到</span>` : `<span class="hubTag warn">未设置启动程序</span>`);
+  const sub = exeOk ? `启动程序：${boardBaseName(b.launcherExe)}` : (b.launcherExe ? `找不到：${b.launcherExe}` : "点开后选择启动程序");
+  return `<div class="hubCard" data-board="${esc(b.id)}" role="button" tabindex="0" style="--accent:${esc(b.accent)}">
+    <div class="hubIcon ext">${esc(b.icon)}</div>
+    <div class="hubInfo"><div class="hubName">${esc(b.name)}</div><div class="hubTagRow">${tag}<span class="hubTag">外部启动器</span></div><div class="hubSub2">${esc(sub)}</div></div>
+    <button class="hubEdit" type="button" data-id="${esc(b.id)}">编辑</button>
+  </div>`;
+}
+function renderGameHub(){
+  const grid = document.getElementById("hubGrid"); if(!grid) return;
+  const rows = [hubCardHtml(boardBuiltin, true)];
+  for(const b of gameBoards) rows.push(hubCardHtml(b, false));
+  if(!boardLoaded && !boardError){
+    rows.push(`<div class="hubLoading">正在读取游戏库…</div>`);
+  } else if(boardLoaded && !gameBoards.length){
+    rows.push(`<div class="hubEmpty">还没有添加其他游戏。点右上角「＋ 添加游戏」，选一下启动程序就能在这里一键进入。</div>`);
+  } else if(boardError && !gameBoards.length){
+    rows.push(`<div class="hubEmpty">其他游戏暂时读不出来；绝区零板块仍可正常使用。</div>`);
+  }
+  grid.innerHTML = rows.join("");
+  renderHubError();
+}
+function renderGamePage(){
+  const el = document.getElementById("gamePage"); if(!el) return;
+  if(boardMode === "zzz"){ el.innerHTML = ""; return; }
+  if(!boardLoaded && !boardError){ el.innerHTML = `<div class="gpLoading">正在读取游戏库…</div>`; return; }
+  const b = findBoard(boardMode);
+  if(!b){ el.innerHTML = `<div class="gpLoading">找不到这个游戏板块。</div>`; return; }
+  const exeOk = !!b.launcherExe && !!b.exeExists;
+  const tag = exeOk ? `<span class="hubTag ok">启动程序已找到</span>` : (b.launcherExe ? `<span class="hubTag warn">启动程序找不到</span>` : `<span class="hubTag warn">未设置启动程序</span>`);
+  const primary = exeOk ? `<button class="gpBtn primary" data-gp="launch">▶ 启动游戏</button>` : `<button class="gpBtn primary" data-gp="edit">选择启动程序</button>`;
+  let missing = "";
+  if(!b.launcherExe) missing = "还没有选择启动程序。点「选择启动程序」设置要启动的程序（.exe / .bat / .lnk）。";
+  else if(!b.exeExists) missing = `启动程序不存在：<code>${esc(b.launcherExe)}</code>。请点「编辑」重新选择。`;
+  const notes = b.notes ? `<div class="gpNotes">${esc(b.notes)}</div>` : "";
+  const folder = b.gameDir ? `<button class="gpBtn" data-gp="folder">打开游戏目录</button>` : `<button class="gpBtn" data-gp="folder" disabled>打开游戏目录</button>`;
+  const site = b.website ? `<button class="gpBtn" data-gp="site">官网</button>` : `<button class="gpBtn" data-gp="site" disabled>官网</button>`;
+  el.innerHTML = `<div class="gpWrap">
+    <div class="gpTop"><button class="gpBack" data-gp="back">← 返回游戏库</button><span class="gpTag">外部启动器</span></div>
+    <div class="gpPanel" style="--accent:${esc(b.accent)}">
+      <div class="gpHero">
+        <div class="gpIcon">${esc(b.icon)}</div>
+        <div><div class="gpName">${esc(b.name)}</div><div class="gpMeta">${tag}<span class="hubTag">外部启动器</span></div>${notes}</div>
+      </div>
+      ${missing ? `<div class="gpMissing">${missing}</div>` : ""}
+      <div class="gpActions">${primary}<button class="gpBtn" data-gp="edit">编辑</button>${folder}${site}</div>
+      <div class="gpPaths">
+        <div><b>启动程序</b>${b.launcherExe ? `<code>${esc(b.launcherExe)}</code>` : "未设置"}</div>
+        <div><b>游戏目录</b>${b.gameDir ? `<code>${esc(b.gameDir)}</code>` : "未设置"}</div>
+        <div><b>官网</b>${b.website ? `<code>${esc(b.website)}</code>` : "未设置"}</div>
+      </div>
+    </div>
+  </div>`;
+}
+function boardEditorHtml(b, isEdit){
+  const iconBtns = BOARD_ICONS.map(e=>`<button type="button" class="gbEmoji${e===b.icon?" on":""}" data-e="${esc(e)}">${esc(e)}</button>`).join("");
+  const colorBtns = BOARD_COLORS.map(c=>`<button type="button" class="gbColor${c.v.toLowerCase()===String(b.accent).toLowerCase()?" on":""}" data-c="${c.v}" title="${esc(c.n)}" style="background:${c.v}"></button>`).join("");
+  const presetBtns = BOARD_PRESETS.map((p,i)=>`<button type="button" class="gbPreset" data-preset="${i}">${esc(p.name)}</button>`).join("");
+  return `<div class="gbForm">
+    ${isEdit ? "" : `<div class="gbRow"><div class="gbLabel">快速填入</div><div class="gbPresets">${presetBtns}</div></div>`}
+    <div class="gbRow"><label class="gbLabel" for="gbName">名称 <b>*</b></label><input class="gbInput" id="gbName" maxlength="40" placeholder="例如：我的世界" value="${esc(b.name)}"></div>
+    <div class="gbRow"><div class="gbLabel">图标</div><div class="gbIcons" id="gbIcons">${iconBtns}</div></div>
+    <div class="gbRow"><div class="gbLabel">主题色</div><div class="gbColors" id="gbColors">${colorBtns}</div></div>
+    <div class="gbRow"><label class="gbLabel" for="gbExe">启动程序</label><div class="gbPathRow"><input class="gbInput" id="gbExe" placeholder="选择要启动的 .exe / .bat / .lnk" value="${esc(b.launcherExe)}"><button type="button" class="gbPick" id="gbPickExe">浏览</button></div></div>
+    <div class="gbRow"><label class="gbLabel" for="gbArgs">启动参数</label><input class="gbInput" id="gbArgs" placeholder="可留空；例如：--version 1.20.1" value="${esc(b.launcherArgs)}"></div>
+    <div class="gbRow"><label class="gbLabel" for="gbDir">游戏目录</label><div class="gbPathRow"><input class="gbInput" id="gbDir" placeholder="可留空；用于「打开游戏目录」和启动时的工作目录" value="${esc(b.gameDir)}"><button type="button" class="gbPick" id="gbPickDir">浏览</button></div></div>
+    <div class="gbRow"><label class="gbLabel" for="gbWebsite">官网链接</label><input class="gbInput" id="gbWebsite" placeholder="https://…（可留空）" value="${esc(b.website)}"></div>
+    <div class="gbRow"><label class="gbLabel" for="gbNotes">备注</label><textarea class="gbArea" id="gbNotes" maxlength="500" placeholder="账号 / 区服 / 备注…（可留空）">${esc(b.notes)}</textarea></div>
+    <div class="gbHint">启动程序、游戏目录只保存在本机 gameboards.json。启动参数会原样传给启动程序。</div>
+    ${isEdit ? `<div class="gbDeleteRow"><span class="gbHint">删除只移除这个板块，不会删除任何游戏文件。</span><button type="button" class="gbDelete" id="gbDelete">删除板块</button></div>` : ""}
+  </div>`;
+}
+function openBoardEditor(id){
+  const isEdit = !!id;
+  const src = isEdit ? findBoard(id) : null;
+  if(isEdit && !src){ toast("找不到这个游戏板块（可能已被删除）", true); return; }
+  const b = src ? Object.assign({}, src) : { name:"", icon:"🎮", accent:"#67DCE7", launcherExe:"", launcherArgs:"", gameDir:"", website:"", notes:"" };
+  openModal(isEdit ? "编辑游戏板块" : "添加游戏", boardEditorHtml(b, isEdit), "保存", async ()=>{
+    const nameEl = document.getElementById("gbName");
+    const name = nameEl ? nameEl.value.trim() : "";
+    if(!name){ toast("请填写游戏名称", true); if(nameEl) nameEl.focus(); return; }
+    const iconEl = document.querySelector("#gbIcons .gbEmoji.on");
+    const colorEl = document.querySelector("#gbColors .gbColor.on");
+    const payload = {
+      boardId: isEdit ? id : "",
+      name,
+      icon: iconEl ? iconEl.dataset.e : "🎮",
+      accent: colorEl ? colorEl.dataset.c : "#67DCE7",
+      launcherExe: (document.getElementById("gbExe").value || "").trim(),
+      launcherArgs: (document.getElementById("gbArgs").value || "").trim(),
+      gameDir: (document.getElementById("gbDir").value || "").trim(),
+      website: (document.getElementById("gbWebsite").value || "").trim(),
+      notes: (document.getElementById("gbNotes").value || "").trim()
+    };
+    const okBtn = document.getElementById("mOk");
+    if(okBtn){ okBtn.disabled = true; okBtn.textContent = "保存中…"; }
+    try{
+      const r = await api("gameBoardSave", payload);
+      if(!r || !r.saved) throw new Error("后端没有返回保存结果");
+      gameBoards = normalizeBoards(r.boards);
+      boardLoaded = true; boardError = "";
+      closeModal();
+      renderGameHub();
+      if(boardMode !== "zzz" && boardMode !== "hub" && findBoard(boardMode)) renderGamePage();
+      toast(isEdit ? "已保存板块修改" : ("已添加游戏板块：" + name));
+    }catch(e){
+      toast("保存失败：" + (e && e.message ? e.message : "未知错误"), true);
+    }finally{
+      if(okBtn){ okBtn.disabled = false; okBtn.textContent = "保存"; }
+    }
+  });
+  const root = document.getElementById("mBody");
+  if(!root) return;
+  root.querySelectorAll("#gbIcons .gbEmoji").forEach(el=>{
+    el.addEventListener("click", ()=>{ root.querySelectorAll("#gbIcons .gbEmoji").forEach(x=>x.classList.remove("on")); el.classList.add("on"); });
+  });
+  root.querySelectorAll("#gbColors .gbColor").forEach(el=>{
+    el.addEventListener("click", ()=>{ root.querySelectorAll("#gbColors .gbColor").forEach(x=>x.classList.remove("on")); el.classList.add("on"); });
+  });
+  root.querySelectorAll(".gbPreset").forEach(el=>{
+    el.addEventListener("click", ()=>{
+      const p = BOARD_PRESETS[Number(el.dataset.preset)];
+      if(!p) return;
+      const n = document.getElementById("gbName"); if(n) n.value = p.name;
+      const icons = root.querySelectorAll("#gbIcons .gbEmoji");
+      let iconHit = false;
+      icons.forEach(x=>{ const on = x.dataset.e === p.icon; x.classList.toggle("on", on); if(on) iconHit = true; });
+      if(!iconHit) icons.forEach(x=>{ x.classList.toggle("on", x.dataset.e === BOARD_ICONS[0]); });
+      root.querySelectorAll("#gbColors .gbColor").forEach(x=>{ x.classList.toggle("on", x.dataset.c.toLowerCase() === String(p.accent).toLowerCase()); });
+    });
+  });
+  const pe = document.getElementById("gbPickExe");
+  if(pe) pe.addEventListener("click", ()=>chooseFile("gbExe", "选择启动程序", "启动程序|*.exe;*.bat;*.cmd;*.lnk|所有文件|*.*"));
+  const pd = document.getElementById("gbPickDir");
+  if(pd) pd.addEventListener("click", ()=>chooseFolder("gbDir", "选择游戏目录"));
+  const del = document.getElementById("gbDelete");
+  if(del) del.addEventListener("click", ()=>{ const bb = findBoard(id); if(bb) openBoardDelete(bb); });
+}
+function openBoardDelete(b){
+  openModal("删除游戏板块", `<b>${esc(b.name)}</b> 会从游戏库中移除。<br><br>只删除这个板块配置，不会删除游戏本体、MOD 或任何文件。`, "删除", async ()=>{
+    closeModal();
+    try{
+      const r = await api("gameBoardDelete", { id:b.id });
+      if(!r || !r.deleted) throw new Error("后端没有返回删除结果");
+      gameBoards = normalizeBoards(r.boards);
+      boardLoaded = true; boardError = "";
+      if(boardMode === b.id){ goBoard("hub"); }
+      else {
+        renderGameHub();
+        if(boardMode !== "zzz" && boardMode !== "hub" && findBoard(boardMode)) renderGamePage();
+      }
+      toast("已删除游戏板块：" + b.name);
+    }catch(e){
+      toast("删除失败：" + (e && e.message ? e.message : "未知错误"), true);
+    }
+  });
+}
+function goBoard(id){
+  if(id !== "zzz" && id !== "hub" && !findBoard(id)){ toast("找不到这个游戏板块", true); return; }
+  boardMode = id;
+  saveBoardMode();
+  syncBoardChrome();
+  if(id === "hub"){ renderGameHub(); }
+  else if(id === "zzz"){ try{ setView(currentView); }catch(e){ console.error(e); } }
+  else { renderGamePage(); }
+}
+async function loadGameBoards(force){
+  if(boardLoading) return;
+  if(boardLoaded && !force) return;
+  boardLoading = true;
+  const retry = document.getElementById("hubRetry");
+  if(retry) retry.disabled = true;
+  try{
+    const r = await api("gameBoardsInfo");
+    boardBuiltin = normalizeBuiltin(r && r.builtin);
+    gameBoards = normalizeBoards(r && r.boards);
+    boardLoaded = true; boardError = "";
+    if(boardMode !== "zzz" && boardMode !== "hub"){
+      if(!findBoard(boardMode)){
+        boardMode = "hub"; saveBoardMode(); syncBoardChrome(); renderGameHub();
+        toast("这个游戏板块已经不存在，已返回游戏库");
+      } else { renderGamePage(); }
+    } else if(boardMode === "hub"){ renderGameHub(); }
+  }catch(e){
+    const wasExternal = boardMode !== "zzz" && boardMode !== "hub";
+    boardError = e && e.message ? e.message : "未知错误";
+    if(wasExternal){
+      boardMode = "hub"; saveBoardMode(); syncBoardChrome(); renderGameHub();
+      toast("读取游戏库失败，已返回游戏库", true);
+    } else if(boardMode === "hub"){ renderGameHub(); }
+  }finally{
+    boardLoading = false;
+    if(retry) retry.disabled = false;
+  }
+}
+async function launchGameBoard(b, btn){
+  if(!b) return;
+  if(!b.launcherExe || !b.exeExists){
+    toast(b.launcherExe ? "启动程序不存在，请编辑板块重新选择" : "还没有选择启动程序，请先编辑板块", true);
+    openBoardEditor(b.id);
+    return;
+  }
+  if(btn) btn.disabled = true;
+  try{
+    await api("gameBoardLaunch", { id:b.id });
+    toast("已启动：" + b.name);
+  }catch(e){
+    toast("启动失败：" + (e && e.message ? e.message : "未知错误"), true);
+  }finally{
+    if(btn) btn.disabled = false;
+  }
+}
+function initGameBoards(){
+  if(boardInited) return;
+  boardInited = true;
+  let saved = "";
+  try{ saved = localStorage.getItem("zzz-board-v1") || ""; }catch(e){}
+  if(saved === "zzz" || saved === "hub") boardMode = saved;
+  else if(/^b[0-9a-f]{12}$/i.test(saved)) boardMode = saved;
+  else boardMode = "hub";
+  syncBoardChrome();
+  if(boardMode === "hub") renderGameHub();
+  else if(boardMode !== "zzz") renderGamePage();
+}
+(function(){
+  const back = document.getElementById("btnGameHub");
+  if(back) back.addEventListener("click", ()=>goBoard("hub"));
+  const add = document.getElementById("hubAdd");
+  if(add) add.addEventListener("click", ()=>openBoardEditor(""));
+  const retry = document.getElementById("hubRetry");
+  if(retry) retry.addEventListener("click", ()=>loadGameBoards(true));
+  const grid = document.getElementById("hubGrid");
+  if(grid){
+    grid.addEventListener("click", e=>{
+      const edit = e.target.closest(".hubEdit");
+      if(edit){ e.stopPropagation(); openBoardEditor(edit.dataset.id || ""); return; }
+      const card = e.target.closest(".hubCard");
+      if(card && card.dataset.board) goBoard(card.dataset.board);
+    });
+    grid.addEventListener("keydown", e=>{
+      if(e.key !== "Enter" && e.key !== " ") return;
+      const card = e.target.closest(".hubCard");
+      if(card && card.dataset.board){ e.preventDefault(); goBoard(card.dataset.board); }
+    });
+  }
+  const page = document.getElementById("gamePage");
+  if(page) page.addEventListener("click", async e=>{
+    const btn = e.target.closest("[data-gp]");
+    if(!btn) return;
+    const action = btn.dataset.gp;
+    if(action === "back"){ goBoard("hub"); return; }
+    const b = findBoard(boardMode);
+    if(!b) return;
+    if(action === "edit"){ openBoardEditor(b.id); return; }
+    if(action === "launch"){ await launchGameBoard(b, btn); return; }
+    if(action === "folder"){
+      if(!b.gameDir){ toast("还没有设置游戏目录，请先编辑板块", true); return; }
+      post({ cmd:"openFolder", path:b.gameDir });
+      return;
+    }
+    if(action === "site"){
+      if(!b.website){ toast("还没有填写官网链接，请先编辑板块", true); return; }
+      try{ await api("openUrl", { url:b.website }); }catch(err){ toast("打开失败：" + (err && err.message ? err.message : "未知错误"), true); }
+      return;
+    }
+  });
+})();
 let xxmiOpening = false;
 let xxmiActiveJob = false;
 async function openXxmiPanel(opt){
@@ -4312,7 +4738,8 @@ window.onbeforeunload = null;
 window.addEventListener('error', e=>{ try{ post({cmd:'jsError', msg:e.message+' @'+e.lineno+':'+e.colno}); }catch(_){} });
 window.addEventListener('unhandledrejection', e=>{ try{ post({cmd:'jsError', msg:'PROMISE '+(e.reason&&e.reason.message||e.reason)}); }catch(_){} });
 let requested = false;
-function requestList(){ if(requested) return; requested = true; loadList(); reconcileJobs(); }
+function requestList(){ if(requested) return; requested = true; loadList(); reconcileJobs(); try{ loadGameBoards(); }catch(e){} }
+try{ initGameBoards(); }catch(e){ console.error(e); }
 setLive(false,'等待后端…');
 /* 后端起来后会推 ready；万一没收到，8 秒兜底自己拉一次 */
 setTimeout(requestList, 8000);

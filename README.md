@@ -11,13 +11,14 @@
 - **壁纸引擎**：读取 Wallpaper Engine 库，视频 / 图片 / 场景分类，点选即应用。
 - **壁纸外观**：模糊、亮度、对比度、饱和度、适配、翻转、位移、缩放、透明度与暗化；视频壁纸可开关声音并调音量，实时预览并持久化。
 - **一键部署 XXMI 完全离线**：安装包内自带 XXMI Launcher 便携版和 ZZMI 插件，安装位置可以自己选，断网也能一次装好，不再卡在连 GitHub。
+- **游戏库 / 多游戏板块**：首屏是游戏库，绝区零进入现有完整 MOD 管理页面；其他游戏（我的世界、原神、星穹铁道、鸣潮等）可添加为板块，配置启动程序、参数、游戏目录和官网，一键启动。
 - **在线浏览与下载多线路回退**：按「可用代理 → 宽带直连 → GameBanana 官方备用 API / 官方文件 CDN」顺序自动降级，界面会标明当前线路；全部在线线路失败时回退本地缓存并明确提示，安装前校验官方 MD5。
 - 桌面快捷方式、Windows「安装的应用」条目和独立卸载程序。
 - 卸载时默认保留配置，可选择同时删除程序目录内的配置和缓存；不会删除游戏 MOD 文件。
 
 ## 使用
 
-1. 从 GitHub **Releases** 下载 `ZZZModManager-Setup-1.4.7.exe`。
+1. 从 GitHub **Releases** 下载 `ZZZModManager-Setup-1.4.8.exe`。
 2. 运行安装程序并按提示完成安装；覆盖安装会优先落回旧目录并保留设置。
 3. 需要搭 mod 环境就点「更多功能 → 部署 XXMI」，离线包会本地解压，也可以选在线版下载最新版；安装位置可自选；之后在「设置」里确认 XXMI / ZZMI 的 Mods 目录。
 4. 需要解压 RAR / 7z 时，请安装 [7-Zip](https://www.7-zip.org/)。
@@ -49,7 +50,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build.ps1
 构建产物：
 
 ```text
-dist\绝区零MOD管理器-安装程序-v1.4.7.exe
+dist\绝区零MOD管理器-安装程序-v1.4.8.exe
 ```
 
 脚本会检查 PowerShell 语法与 UTF-8 BOM，编译网页外壳、启动器、卸载器和安装器，并核对全部安装载荷文件（含 `vendor/webview2/` 的 WebView2 依赖与 `assets/xxmi/` 的 4 个离线资源，含完整性清单 `xxmi.manifest.json`）。

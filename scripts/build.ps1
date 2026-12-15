@@ -12,7 +12,7 @@ $Build = Join-Path $Root 'build'
 $Stage = Join-Path $Build 'stage'
 $Dist = Join-Path $Root 'dist'
 $Payload = Join-Path $Build 'payload.zip'
-$Setup = Join-Path $Dist '绝区零MOD管理器-安装程序-v1.4.7.exe'
+$Setup = Join-Path $Dist '绝区零MOD管理器-安装程序-v1.4.8.exe'
 $Csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 
 function Invoke-Csc([string[]]$Arguments) {
