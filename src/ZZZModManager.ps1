@@ -58,6 +58,8 @@ $script:SelfTestMode  = [bool]$SelfTest
 $script:FlickerTestMode = [bool]$FlickerTest
 $script:SuppressDialogs = [bool]$SmokeTest
 $script:UA            = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'
+$script:AppVersion    = '1.4.7'
+$script:AppUpdateRepo = 'Ja-pop4/ZZZModManager'
 $script:GBGameId      = 19567   # GameBanana 上《绝区零》的 game id
 $script:GBSiteDefault = 'https://gamebanana.com/games/19567'
 $script:GBBaseUrl     = 'https://gamebanana.com'
@@ -7756,6 +7758,7 @@ function Get-XxmiOfflineAssets {
         Portable        = ''
         Plugin          = ''
         Template        = ''
+        LibsManifest    = ''
         LauncherVersion = ''
         LibsVersion     = ''
         ZzmiVersion     = ''
@@ -7785,6 +7788,8 @@ function Get-XxmiOfflineAssets {
     } catch {}
     $t = Join-Path $dir 'XXMI-Config-Template.json'
     if (Test-Path -LiteralPath $t) { $res.Template = $t }
+    $lm = Join-Path $dir 'Manifest.json'
+    if (Test-Path -LiteralPath $lm) { $res.LibsManifest = $lm }
     try {
         $m = Get-XxmiManifest
         if ($m -and $m.Ok -and $m.Components) {
@@ -7900,6 +7905,38 @@ function Test-XxmiPackageIntegrity([string]$Path, [string]$Id) {
         $out.ActualSha = $h
         $out.HashOk = ($h -eq $out.ExpectedSha)
     } catch { $out.HashOk = $false }
+    if ([string]$pkg.Kind -eq 'json' -or ([IO.Path]::GetExtension($Path) -ieq '.json')) {
+        # Manifest.json 不是压缩包：只校验 JSON 可解析、版本与清单声明一致、三个运行库都有签名。
+        $out.EntriesOk = $true
+        try {
+            $jj = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
+            $jv = ConvertTo-XxmiVersion ([string]$jj.version)
+            $ev = ConvertTo-XxmiVersion ([string]$pkg.Version)
+            if ($ev -and $jv -and ((ConvertTo-VersionKey $jv) -ne (ConvertTo-VersionKey $ev))) {
+                $out.EntriesOk = $false
+                $out.Message = ('内置清单版本不符：' + $jv + '/' + $ev)
+                $out.Code = 'ASSET_CORRUPT'
+                return $out
+            }
+            $sig = @($jj.signatures.PSObject.Properties.Name)
+            foreach ($need in @('3dmloader.dll', 'd3d11.dll', 'd3dcompiler_47.dll')) {
+                if ($sig -notcontains $need) { $out.Missing += $need }
+            }
+            if (@($out.Missing).Count -gt 0) { $out.EntriesOk = $false }
+        } catch {
+            $out.EntriesOk = $false
+            $out.Message = '内置清单不是有效的 JSON：' + $_.Exception.Message
+        }
+        if ($out.HashOk -and $out.EntriesOk) { $out.Code = 'OK'; $out.Ok = $true; return $out }
+        if ((-not $out.SizeOk) -or (-not $out.HashOk)) {
+            $out.Code = 'ASSET_CORRUPT'
+            if (-not $out.Message) { $out.Message = '内置离线包与发布校验值不一致（下载不完整或被杀毒改写过）' }
+            return $out
+        }
+        $out.Code = 'ASSET_MISSING_ENTRY'
+        if (-not $out.Message) { $out.Message = ('内置离线包缺少关键文件：' + (@($out.Missing) -join '、')) }
+        return $out
+    }
     $ent = Test-XxmiZipEntries $Path @($pkg.Required)
     $out.EntriesOk = [bool]$ent.Ok
     $out.Missing = @($ent.Missing)
@@ -8040,17 +8077,121 @@ function Install-XxmiPackage([string]$Id, [string]$ZipPath, [string]$Target) {
     return $tries
 }
 
+function Get-XxmiConfigLibsVersion([string]$Root) {
+    if (-not $Root) { return '' }
+    try {
+        $cfg = Join-Path $Root 'XXMI Launcher Config.json'
+        if (-not (Test-Path -LiteralPath $cfg)) { return '' }
+        $j = Get-Content -LiteralPath $cfg -Raw -Encoding UTF8 | ConvertFrom-Json
+        return (ConvertTo-XxmiVersion ([string]$j.Packages.packages.XXMI.deployed_version))
+    } catch { return '' }
+}
+
+function Test-XxmiPackageCache([string]$Root, [string]$ExpectedVersion = '') {
+    # XXMI Launcher 启动时从 Resources\Packages\XXMI 读已安装版本与 Manifest.json；缺了就会去 GitHub 重新下载。
+    $res = [pscustomobject]@{ Ok = $false; Path = ''; Exists = $false; Missing = @(); ManifestVersion = ''; ExpectedVersion = [string]$ExpectedVersion; VersionOk = $true; SignaturesOk = $false; Error = '' }
+    if (-not $Root) { $res.Missing = @('Resources/Packages/XXMI'); $res.Error = '未确定 XXMI 安装目录'; return $res }
+    $dir = Join-Path $Root 'Resources\Packages\XXMI'
+    $res.Path = $dir
+    $res.Exists = [bool](Test-Path -LiteralPath $dir)
+    $missing = @()
+    foreach ($n in @('3dmloader.dll', 'd3d11.dll', 'd3dcompiler_47.dll', 'Manifest.json')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $dir $n))) { $missing += ('Resources/Packages/XXMI/' + $n) }
+    }
+    $res.Missing = @($missing)
+    if ($missing.Count -eq 0) {
+        try {
+            $m = Get-Content -LiteralPath (Join-Path $dir 'Manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+            $res.ManifestVersion = ConvertTo-XxmiVersion ([string]$m.version)
+            $keys = @($m.signatures.PSObject.Properties.Name)
+            $sigOk = $true
+            foreach ($n in @('3dmloader.dll', 'd3d11.dll', 'd3dcompiler_47.dll')) { if ($keys -notcontains $n) { $sigOk = $false } }
+            $res.SignaturesOk = $sigOk
+            if ($ExpectedVersion -and $res.ManifestVersion -and ((ConvertTo-VersionKey $res.ManifestVersion) -ne (ConvertTo-VersionKey $ExpectedVersion))) { $res.VersionOk = $false }
+        } catch {
+            $res.Error = 'Manifest.json 无法解析：' + $_.Exception.Message
+        }
+    }
+    $res.Ok = [bool]($missing.Count -eq 0 -and $res.ManifestVersion -and $res.SignaturesOk -and $res.VersionOk -and (-not $res.Error))
+    return $res
+}
+
+function Get-XxmiExpectedLibsVersion([string]$Root, [string]$Preferred = '') {
+    if ($Preferred) { $v = ConvertTo-XxmiVersion $Preferred; if ($v) { return $v } }
+    $v = Get-XxmiConfigLibsVersion $Root
+    if ($v) { return $v }
+    try {
+        $o = Get-XxmiOfflineAssets
+        if ($o -and $o.LibsVersion) { return (ConvertTo-XxmiVersion ([string]$o.LibsVersion)) }
+    } catch {}
+    return ''
+}
+
+function Write-XxmiPackageCache {
+    # 把运行库三个 DLL 和官方 Manifest.json 写入 Resources\Packages\XXMI，让 XXMI Launcher 认为运行库已安装。
+    param([string]$TargetRoot, [string]$ZzmiDir, [string]$ManifestPath, [string]$LibsVersion = '', [string[]]$FallbackZips = @())
+    if (-not $TargetRoot) { throw '缺少 XXMI 安装目录' }
+    if (-not $ManifestPath -or -not (Test-Path -LiteralPath $ManifestPath)) { throw '缺少运行库清单 Manifest.json，无法写入包缓存' }
+    $dlls = @('3dmloader.dll', 'd3d11.dll', 'd3dcompiler_47.dll')
+    $extracted = @()
+    foreach ($n in $dlls) {
+        $src = Join-Path $ZzmiDir $n
+        if (Test-Path -LiteralPath $src) { continue }
+        # 旧版离线包可能缺 3dmloader.dll：从离线/在线运行库包补到 ZZMI 目录，再写入缓存。
+        $found = $false
+        foreach ($z in @($FallbackZips)) {
+            if (-not $z -or -not (Test-Path -LiteralPath $z)) { continue }
+            try {
+                Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue
+                $zip = [IO.Compression.ZipFile]::OpenRead($z)
+                try {
+                    $hit = @($zip.Entries | Where-Object { ([string]$_.FullName -replace '\\', '/') -ieq $n } | Select-Object -First 1)
+                    if ($hit.Count -gt 0) {
+                        $fs = [IO.File]::Open($src, [IO.FileMode]::Create, [IO.FileAccess]::Write)
+                        try { $es = $hit[0].Open(); try { $es.CopyTo($fs) } finally { $es.Dispose() } } finally { $fs.Dispose() }
+                        $found = $true
+                    }
+                } finally { $zip.Dispose() }
+            } catch { Write-Log ('XXMI: 从压缩包补 ' + $n + ' 失败: ' + $_.Exception.Message) }
+            if ($found) { break }
+        }
+        if (-not $found) { throw ('运行库文件缺失：' + $n) }
+        $extracted += $n
+    }
+    $mv = ''
+    try {
+        $j = Get-Content -LiteralPath $ManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $mv = ConvertTo-XxmiVersion ([string]$j.version)
+        if ($LibsVersion -and $mv -and ((ConvertTo-VersionKey $mv) -ne (ConvertTo-VersionKey $LibsVersion))) { throw ('Manifest.json 版本为 ' + $mv + '，与运行库版本 ' + $LibsVersion + ' 不一致') }
+        $keys = @($j.signatures.PSObject.Properties.Name)
+        foreach ($n in $dlls) { if ($keys -notcontains $n) { throw ('Manifest.json 缺少签名：' + $n) } }
+    } catch {
+        throw ('Manifest.json 校验失败：' + $_.Exception.Message)
+    }
+    $dir = Join-Path $TargetRoot 'Resources\Packages\XXMI'
+    $null = New-Item -ItemType Directory -Force -Path $dir
+    foreach ($n in $dlls) { Copy-Item -LiteralPath (Join-Path $ZzmiDir $n) -Destination (Join-Path $dir $n) -Force }
+    Copy-Item -LiteralPath $ManifestPath -Destination (Join-Path $dir 'Manifest.json') -Force
+    Write-Log ('XXMI: 已写入运行库包缓存 ' + $dir)
+    return [pscustomobject]@{ Ok = $true; Path = $dir; Files = @($dlls + 'Manifest.json'); Extracted = @($extracted); ManifestVersion = $mv }
+}
+
 function Get-XxmiDiagnostics {
     # 给网页端的一站式体检：包好不好、装好的目录缺不缺、有没有杀软痕迹
     $o = Get-XxmiOfflineAssets
     $m = Get-XxmiManifest
     $pc = if ([string]$o.Portable) { Test-XxmiPackageIntegrity ([string]$o.Portable) 'portable' } else { $null }
     $pl = if ([string]$o.Plugin) { Test-XxmiPackageIntegrity ([string]$o.Plugin) 'plugin' } else { $null }
+    $lm = if ([string]$o.LibsManifest) { Test-XxmiPackageIntegrity ([string]$o.LibsManifest) 'libsmanifest' } else { $null }
     $st = Get-XxmiState
     $tree = $null
+    $cacheChk = $null
     if ($st.Launcher -and $st.Root -and (Test-Path -LiteralPath ([string]$st.Root))) {
         $zzmi = Join-Path ([string]$st.Root) 'ZZMI'
         $tree = Test-XxmiTree $zzmi 'plugin'
+        $ss = Read-XxmiSourceState -Root ([string]$st.Root) -Launcher ([string]$st.Launcher)
+        $expectedLibs = Get-XxmiExpectedLibsVersion ([string]$st.Root) ([string]$ss.LibsVersion)
+        $cacheChk = Test-XxmiPackageCache ([string]$st.Root) $expectedLibs
     }
     $av = Get-XxmiAntivirusEvidence
     return [pscustomobject]@{
@@ -8059,7 +8200,11 @@ function Get-XxmiDiagnostics {
         manifestError = [string]$m.Error
         portable      = $pc
         plugin        = $pl
+        libsManifest  = $lm
         installedRoot = [string]$st.Root
+        packageCache  = $cacheChk
+        packageCacheOk = $(if (-not $st.Launcher) { $true } elseif ($cacheChk) { [bool]$cacheChk.Ok } else { $false })
+        packageCacheMissing = $(if ($cacheChk) { @($cacheChk.Missing) } else { @() })
         treeOk        = $(if (-not $st.Launcher) { $true } elseif ($tree) { [bool]$tree.Ok } else { $false })
         treeMissing   = $(if ($tree) { @($tree.Missing) } else { @() })
         antivirus     = $av
@@ -8137,7 +8282,7 @@ function Read-XxmiSourceState {
     $res.Valid = [bool]($res.Root -and $res.Source -and $curRoot -and $curExe -and ($res.Root.TrimEnd('\') -ieq $curRoot.TrimEnd('\')) -and (Test-Path -LiteralPath $curExe))
     if ($res.Valid) {
         $actual = Get-XxmiLauncherVersion $curExe
-        if ($actual -and $res.LauncherVersion -and ($actual -ne $res.LauncherVersion)) { $res.Stale = $true }
+        if ($actual -and $res.LauncherVersion -and ((ConvertTo-VersionKey $actual) -ne (ConvertTo-VersionKey $res.LauncherVersion))) { $res.Stale = $true }
     } else {
         # 换了根目录或者文件被删掉时，来源就不能再相信了（按来源未知处理）
         $res.Source = ''
@@ -8226,7 +8371,7 @@ function Exit-XxmiInstallLock([string]$JobId) {
     } catch {}
 }
 
-function Get-XxmiGitHubRelease([string]$Repo) {
+function Get-GitHubLatestRelease([string]$Repo) {
     # 先走系统网络（系统代理若开着也能用），失败再清掉代理直连重试一次。
     $url = 'https://api.github.com/repos/' + $Repo + '/releases/latest'
     $prev = [Net.WebRequest]::DefaultWebProxy
@@ -8241,6 +8386,10 @@ function Get-XxmiGitHubRelease([string]$Repo) {
     }
 }
 
+function Get-XxmiGitHubRelease([string]$Repo) {
+    return (Get-GitHubLatestRelease -Repo $Repo)
+}
+
 function Select-XxmiReleaseAsset($Release, [string[]]$Patterns) {
     if (-not $Release) { return $null }
     $assets = @($Release.assets)
@@ -8251,13 +8400,15 @@ function Select-XxmiReleaseAsset($Release, [string[]]$Patterns) {
     return $null
 }
 
-function New-XxmiPlanAsset($Asset, [string]$Id, [string]$Repo, [string]$Version, [string[]]$Required) {
+function New-XxmiPlanAsset($Asset, [string]$Id, [string]$Repo, [string]$Version, [string[]]$Required, [string]$Kind = 'zip', [string]$CacheName = '') {
     $sha = ''
     try { if ([string]$Asset.digest -match '^sha256:([0-9a-fA-F]{64})$') { $sha = $Matches[1].ToLower() } } catch {}
+    $name = [string]$Asset.name
+    if (-not $CacheName) { $CacheName = $name }
     return [pscustomobject]@{
-        Id = $Id; Repo = $Repo; Name = [string]$Asset.name; Version = $Version
+        Id = $Id; Repo = $Repo; Name = $name; Version = $Version
         Url = [string]$Asset.browser_download_url; Size = [long]$Asset.size
-        Sha256 = $sha; Required = @($Required)
+        Sha256 = $sha; Required = @($Required); Kind = $Kind; CacheName = $CacheName
     }
 }
 
@@ -8273,13 +8424,16 @@ function Get-XxmiOnlinePlanFromReleases($LauncherRelease, $LibsRelease, $ZzmiRel
     $a1 = Select-XxmiReleaseAsset $LauncherRelease @('XXMI-Launcher-Portable-*.zip', '*Portable*.zip')
     $a2 = Select-XxmiReleaseAsset $LibsRelease @('XXMI-PACKAGE-*.zip')
     $a3 = Select-XxmiReleaseAsset $ZzmiRelease @('ZZMI-PACKAGE-*.zip')
+    $a4 = Select-XxmiReleaseAsset $LibsRelease @('Manifest.json')
     if (-not $a1) { throw 'GH_ASSET_MISSING|XXMI Launcher 最新版里没有 Portable zip' }
     if (-not $a2) { throw 'GH_ASSET_MISSING|XXMI-Libs-Package 最新版里没有运行库压缩包' }
     if (-not $a3) { throw 'GH_ASSET_MISSING|ZZMI-Package 最新版里没有插件压缩包' }
+    if (-not $a4) { throw 'GH_ASSET_MISSING|XXMI-Libs-Package 最新版里没有 Manifest.json' }
     $assets = @(
         (New-XxmiPlanAsset $a1 'portable' 'SpectrumQT/XXMI-Launcher' $lv @('Resources/Bin/XXMI Launcher.exe')),
-        (New-XxmiPlanAsset $a2 'libs' 'SpectrumQT/XXMI-Libs-Package' $lvs @('d3d11.dll', 'd3dcompiler_47.dll')),
-        (New-XxmiPlanAsset $a3 'zzmi' 'leotorrez/ZZMI-Package' $zv @('d3dx.ini', 'Core/ZZMI/help.ini'))
+        (New-XxmiPlanAsset $a2 'libs' 'SpectrumQT/XXMI-Libs-Package' $lvs @('3dmloader.dll', 'd3d11.dll', 'd3dcompiler_47.dll')),
+        (New-XxmiPlanAsset $a3 'zzmi' 'leotorrez/ZZMI-Package' $zv @('d3dx.ini', 'Core/ZZMI/help.ini')),
+        (New-XxmiPlanAsset $a4 'libsmanifest' 'SpectrumQT/XXMI-Libs-Package' $lvs @() 'json' ('Manifest-' + $lvs + '.json'))
     )
     return [pscustomobject]@{ Source = 'online'; LauncherVersion = $lv; LibsVersion = $lvs; ZzmiVersion = $zv; Assets = $assets }
 }
@@ -8310,15 +8464,30 @@ function Test-XxmiOnlineAssetFile([string]$Path, $Asset) {
         try { $h = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLower() } catch {}
         if ($h -ne ([string]$Asset.Sha256).ToLower()) { $res.Code = 'ONLINE_VERIFY_FAILED'; $res.Message = 'SHA-256 校验不一致'; return $res }
     }
-    $ent = Test-XxmiZipEntries $Path @($Asset.Required)
-    if (-not $ent.Ok) {
-        $res.Code = 'ONLINE_VERIFY_FAILED'; $res.Message = ('压缩包缺少关键文件：' + (@($ent.Missing) -join '、')); return $res
+    $isJson = ([string]$Asset.Kind -eq 'json' -or ([IO.Path]::GetExtension($Path) -ieq '.json'))
+    if (-not $isJson) {
+        $ent = Test-XxmiZipEntries $Path @($Asset.Required)
+        if (-not $ent.Ok) {
+            $res.Code = 'ONLINE_VERIFY_FAILED'; $res.Message = ('压缩包缺少关键文件：' + (@($ent.Missing) -join '、')); return $res
+        }
+    } else {
+        try {
+            $mj = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
+            $sig = @($mj.signatures.PSObject.Properties.Name)
+            foreach ($need in @('3dmloader.dll', 'd3d11.dll', 'd3dcompiler_47.dll')) {
+                if ($sig -notcontains $need) { $res.Code = 'ONLINE_VERIFY_FAILED'; $res.Message = ('Manifest.json 缺少签名：' + $need); return $res }
+            }
+        } catch {
+            $res.Code = 'ONLINE_VERIFY_FAILED'; $res.Message = 'Manifest.json 不是有效的 JSON'; return $res
+        }
     }
     $res.Ok = $true; $res.Code = 'OK'; return $res
 }
 
 function Get-XxmiOnlineAssetFile($Asset, [string]$CacheDir, [int]$PctFrom, [int]$PctTo) {
-    $dest = Join-Path $CacheDir ([string]$Asset.Name)
+    $cacheName = [string]$Asset.CacheName
+    if (-not $cacheName) { $cacheName = [string]$Asset.Name }
+    $dest = Join-Path $CacheDir $cacheName
     if (Test-Path -LiteralPath $dest) {
         $v = Test-XxmiOnlineAssetFile $dest $Asset
         if ($v.Ok) {
@@ -8335,7 +8504,7 @@ function Get-XxmiOnlineAssetFile($Asset, [string]$CacheDir, [int]$PctFrom, [int]
     if ([string]$Asset.Sha256) {
         # 有官方 SHA-256：先按既有逻辑走 GitHub 镜像；下载后必须校验通过才算数。
         try {
-            Download-GBFile ([string]$Asset.Url) $part '' $null ([string]$Asset.Name) ([long]$Asset.Size) $PctFrom $PctTo
+            Download-GBFile ([string]$Asset.Url) $part '' $null $cacheName ([long]$Asset.Size) $PctFrom $PctTo
         } catch {
             $lastErr = $_.Exception.Message
             if ($lastErr -like '*已取消*') { throw }
@@ -8351,7 +8520,7 @@ function Get-XxmiOnlineAssetFile($Asset, [string]$CacheDir, [int]$PctFrom, [int]
         if (-not $ok) {
             # 镜像或校验失败：删掉后改用 GitHub 官方直链重新下一次，再校验。
             try {
-                Download-GBFileSingle ([string]$Asset.Url) $part '' $null ([long]$Asset.Size) $PctFrom $PctTo
+                Download-GBFileSingle ([string]$Asset.Url) $part '' $cacheName ([long]$Asset.Size) $PctFrom $PctTo
                 $v = Test-XxmiOnlineAssetFile $part $Asset
                 if ($v.Ok) { $ok = $true }
                 else {
@@ -8366,7 +8535,7 @@ function Get-XxmiOnlineAssetFile($Asset, [string]$CacheDir, [int]$PctFrom, [int]
     } else {
         # API 没给校验值时不敢用第三方镜像，只从官方直链下载，并校验大小与 zip 必需条目。
         try {
-            Download-GBFileSingle ([string]$Asset.Url) $part '' $null ([long]$Asset.Size) $PctFrom $PctTo
+            Download-GBFileSingle ([string]$Asset.Url) $part '' $cacheName ([long]$Asset.Size) $PctFrom $PctTo
             $v = Test-XxmiOnlineAssetFile $part $Asset
             if ($v.Ok) { $ok = $true }
             else {
@@ -8457,8 +8626,11 @@ function Get-XxmiDeployInfo {
     $plugin = ''
     if ($o -and [string]$o.Plugin) { $plugin = [string]$o.Plugin }
     $tree = $null
+    $cacheChk = $null
     if ($s.Launcher -and $s.Root) {
         $tree = Test-XxmiTree (Join-Path ([string]$s.Root) 'ZZMI') 'plugin'
+        $expectedLibs = Get-XxmiExpectedLibsVersion ([string]$s.Root) ([string]$ss.LibsVersion)
+        $cacheChk = Test-XxmiPackageCache ([string]$s.Root) $expectedLibs
     }
     return [pscustomobject]@{
         installed = [bool]$s.Launcher
@@ -8482,7 +8654,8 @@ function Get-XxmiDeployInfo {
         manifestError = [string]$m.Error
         assetPortable = (Get-XxmiAssetQuickCode $portable 'portable')
         assetPlugin = (Get-XxmiAssetQuickCode $plugin 'plugin')
-        offlineReady = [bool]($m.Ok -and $portable -and $plugin -and ((Get-XxmiAssetQuickCode $portable 'portable') -eq 'OK') -and ((Get-XxmiAssetQuickCode $plugin 'plugin') -eq 'OK'))
+        assetLibsManifest = $(if ($o -and [string]$o.LibsManifest) { Get-XxmiAssetQuickCode ([string]$o.LibsManifest) 'libsmanifest' } else { 'ASSET_MISSING' })
+        offlineReady = [bool]($m.Ok -and $portable -and $plugin -and $o.LibsManifest -and ((Get-XxmiAssetQuickCode $portable 'portable') -eq 'OK') -and ((Get-XxmiAssetQuickCode $plugin 'plugin') -eq 'OK') -and ((Get-XxmiAssetQuickCode ([string]$o.LibsManifest) 'libsmanifest') -eq 'OK'))
         offlineVersions = [pscustomobject]@{
             launcher = (ConvertTo-XxmiVersion ([string]$o.LauncherVersion))
             libs = (ConvertTo-XxmiVersion ([string]$o.LibsVersion))
@@ -8490,6 +8663,9 @@ function Get-XxmiDeployInfo {
         }
         treeOk = $(if (-not $s.Launcher) { $true } elseif ($tree) { [bool]$tree.Ok } else { $false })
         treeMissing = $(if ($tree) { @($tree.Missing) } else { @() })
+        packageCacheOk = $(if (-not $s.Launcher) { $true } elseif ($cacheChk) { [bool]$cacheChk.Ok } else { $false })
+        packageCacheMissing = $(if ($cacheChk) { @($cacheChk.Missing) } else { @() })
+        packageCacheVersion = $(if ($cacheChk) { [string]$cacheChk.ManifestVersion } else { '' })
         antivirus = $false
         avHint = ''
         diagChecked = $false
@@ -8608,6 +8784,11 @@ function Set-XxmiConfig([string]$importerFolder, [string]$TargetRoot = '', [stri
         $j = Get-Content -LiteralPath $cfg -Raw -Encoding UTF8 | ConvertFrom-Json
         try { $j.Launcher.active_importer = 'ZZMI' } catch {}
         try {
+            # 关闭 XXMI Launcher 自带的 GitHub 自动下载：它走 Python requests 不走系统代理，国内经常超时；更新统一由管理器负责。
+            if ($j.Launcher.PSObject.Properties['auto_update']) { $j.Launcher.auto_update = $false }
+            else { $j.Launcher | Add-Member -NotePropertyName 'auto_update' -NotePropertyValue $false }
+        } catch { Write-Log ('XXMI: 关闭自动更新开关失败 ' + $_.Exception.Message) }
+        try {
             $en = @($j.Launcher.enabled_importers | Where-Object { $_ })
             if (-not ($en -contains 'ZZMI')) { $j.Launcher.enabled_importers = @($en + 'ZZMI') }
         } catch {}
@@ -8680,6 +8861,52 @@ function Test-XxmiBundleFiles([string]$Base, [string[]]$Required) {
     return [pscustomobject]@{ Ok = ($missing.Count -eq 0); Missing = @($missing) }
 }
 
+function Repair-XxmiPackageCache {
+    # 1.4.7：不重新部署，只补齐 XXMI Launcher 启动时检查的 Resources\Packages\XXMI 缓存。
+    $st = Get-XxmiState
+    if (-not $st.Launcher -or -not $st.Root) { throw 'NOT_INSTALLED|XXMI 尚未安装' }
+    $root = [string]$st.Root
+    $zzmiDir = Join-Path $root 'ZZMI'
+    $ss = Read-XxmiSourceState -Root $root -Launcher ([string]$st.Launcher)
+    $expected = Get-XxmiExpectedLibsVersion $root ([string]$ss.LibsVersion)
+    if (-not $expected) { throw 'CACHE_REPAIR_UNAVAILABLE|无法确定已安装的运行库版本，请点击「更新 Launcher + ZZMI」重新部署 XXMI' }
+    $manifest = ''
+    $fallback = @()
+    $o = Get-XxmiOfflineAssets
+    if ($o) {
+        if ([string]$o.LibsManifest -and (Test-Path -LiteralPath ([string]$o.LibsManifest))) { $manifest = [string]$o.LibsManifest }
+        if ([string]$o.Plugin -and (Test-Path -LiteralPath ([string]$o.Plugin))) { $fallback += [string]$o.Plugin }
+    }
+    $cacheDir = Get-XxmiOnlineCacheDir
+    $onlineZip = Join-Path $cacheDir ('XXMI-PACKAGE-v' + $expected + '.zip')
+    if (Test-Path -LiteralPath $onlineZip) { $fallback += $onlineZip }
+    if (-not $manifest) {
+        foreach ($n in @(('Manifest-' + $expected + '.json'), 'Manifest.json')) {
+            $p = Join-Path $cacheDir $n
+            if (Test-Path -LiteralPath $p) {
+                try {
+                    $mj = Get-Content -LiteralPath $p -Raw -Encoding UTF8 | ConvertFrom-Json
+                    $mv = ConvertTo-XxmiVersion ([string]$mj.version)
+                    if (-not $mv -or ((ConvertTo-VersionKey $mv) -eq (ConvertTo-VersionKey $expected))) { $manifest = $p; break }
+                } catch {}
+            }
+        }
+    }
+    if (-not $manifest) { throw 'CACHE_REPAIR_UNAVAILABLE|找不到与已安装版本对应的 Manifest.json，请点击「更新 Launcher + ZZMI」重新部署 XXMI' }
+    try { $w = Write-XxmiPackageCache -TargetRoot $root -ZzmiDir $zzmiDir -ManifestPath $manifest -LibsVersion $expected -FallbackZips $fallback } catch { throw ('INSTALL_FAILED|修复运行库缓存失败：' + $_.Exception.Message) }
+    $cfg = Join-Path $root 'XXMI Launcher Config.json'
+    if (Test-Path -LiteralPath $cfg) {
+        try {
+            $j = Get-Content -LiteralPath $cfg -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($j.Launcher.PSObject.Properties['auto_update']) { $j.Launcher.auto_update = $false } else { $j.Launcher | Add-Member -NotePropertyName 'auto_update' -NotePropertyValue $false }
+            $json = $j | ConvertTo-Json -Depth 40
+            [IO.File]::WriteAllText($cfg, $json, (New-Object Text.UTF8Encoding($false)))
+        } catch {}
+    }
+    $pc = Test-XxmiPackageCache $root $expected
+    return [pscustomobject]@{ Ok = [bool]$pc.Ok; packageCache = $pc; packageCacheOk = [bool]$pc.Ok; packageCacheMissing = @($pc.Missing); packageCacheVersion = [string]$pc.ManifestVersion; Extracted = @($w.Extracted); Path = [string]$w.Path }
+}
+
 function Install-XxmiBundle {
     # 离线/在线统一安装引擎：先完整校验/下载，失败不动现有安装；切换时强制覆盖并清掉上一来源多出来的文件。
     param(
@@ -8730,9 +8957,10 @@ function Install-XxmiBundle {
         }
 
         $portableZip = ''; $libsZip = ''; $zzmiZip = ''; $pluginZip = ''
+        $libsManifest = ''
         $lv = ''; $lvs = ''; $zv = ''
         $newManaged = @(); $requiredPortable = @(); $requiredZzmi = @()
-        $cacheDir = ''; $aPortable = $null; $aLibs = $null; $aZzmi = $null
+        $cacheDir = ''; $aPortable = $null; $aLibs = $null; $aZzmi = $null; $aManifest = $null
 
         if ($Source -eq 'offline') {
             Write-JobProgress 3 '检查内置离线包'
@@ -8744,8 +8972,12 @@ function Install-XxmiBundle {
             if (-not $chk1.Ok) { throw ([string]$chk1.Code + '|' + [string]$chk1.Message) }
             $chk2 = Test-XxmiPackageIntegrity ([string]$o.Plugin) 'plugin'
             if (-not $chk2.Ok) { throw ([string]$chk2.Code + '|' + [string]$chk2.Message) }
+            if (-not [string]$o.LibsManifest) { throw 'ASSET_MISSING|离线包里缺少运行库清单 Manifest.json，请重新下载安装包' }
+            $chk3 = Test-XxmiPackageIntegrity ([string]$o.LibsManifest) 'libsmanifest'
+            if (-not $chk3.Ok) { throw ([string]$chk3.Code + '|' + [string]$chk3.Message) }
             $portableZip = [string]$o.Portable
             $pluginZip = [string]$o.Plugin
+            $libsManifest = [string]$o.LibsManifest
             $lv = ([string]$o.LauncherVersion).TrimStart('v')
             $lvs = [string]$o.LibsVersion
             $zv = [string]$o.ZzmiVersion
@@ -8761,20 +8993,20 @@ function Install-XxmiBundle {
             if (-not $Plan) { $Plan = Get-XxmiOnlinePlan }
             $byId = @{}
             foreach ($a in @($Plan.Assets)) { if ($a -and $a.Id) { $byId[[string]$a.Id] = $a } }
-            $aPortable = $byId['portable']; $aLibs = $byId['libs']; $aZzmi = $byId['zzmi']
-            if (-not $aPortable -or -not $aLibs -or -not $aZzmi) { throw 'GH_ASSET_MISSING|在线安装计划不完整（缺少 Launcher / 运行库 / ZZMI 包）' }
+            $aPortable = $byId['portable']; $aLibs = $byId['libs']; $aZzmi = $byId['zzmi']; $aManifest = $byId['libsmanifest']
+            if (-not $aPortable -or -not $aLibs -or -not $aZzmi -or -not $aManifest) { throw 'GH_ASSET_MISSING|在线安装计划不完整（缺少 Launcher / 运行库 / Manifest / ZZMI 包）' }
             $lv = [string]$Plan.LauncherVersion
             $lvs = [string]$Plan.LibsVersion
             $zv = [string]$Plan.ZzmiVersion
             $cacheDir = Get-XxmiOnlineCacheDir
             $totalBytes = 0L
-            foreach ($a in @($aPortable, $aLibs, $aZzmi)) { $totalBytes += [long]$a.Size }
+            foreach ($a in @($aPortable, $aLibs, $aZzmi, $aManifest)) { $totalBytes += [long]$a.Size }
             $cur = 5.0
             $zipPaths = @{}
-            foreach ($pair in @(@('portable', $aPortable), @('libs', $aLibs), @('zzmi', $aZzmi))) {
+            foreach ($pair in @(@('portable', $aPortable), @('libs', $aLibs), @('zzmi', $aZzmi), @('libsmanifest', $aManifest))) {
                 $id = [string]$pair[0]
                 $aNew = $pair[1]
-                $share = if ($totalBytes -gt 0) { 70.0 * ([double]$aNew.Size / [double]$totalBytes) } else { 70.0 / 3.0 }
+                $share = if ($totalBytes -gt 0) { 70.0 * ([double]$aNew.Size / [double]$totalBytes) } else { 70.0 / 4.0 }
                 $from = [int][Math]::Floor($cur)
                 $to = [int][Math]::Min(75, [Math]::Ceiling($cur + $share))
                 if ($to -le $from) { $to = [Math]::Min(75, $from + 1) }
@@ -8786,6 +9018,7 @@ function Install-XxmiBundle {
             $portableZip = [string]$zipPaths['portable']
             $libsZip = [string]$zipPaths['libs']
             $zzmiZip = [string]$zipPaths['zzmi']
+            $libsManifest = [string]$zipPaths['libsmanifest']
             $newManaged = @(Get-XxmiZipManagedList $portableZip '') + @(Get-XxmiZipManagedList $libsZip 'ZZMI') + @(Get-XxmiZipManagedList $zzmiZip 'ZZMI')
             $requiredPortable = @($aPortable.Required)
             $requiredZzmi = @($aLibs.Required) + @($aZzmi.Required)
@@ -8818,6 +9051,18 @@ function Install-XxmiBundle {
             throw ('MISSING_FILES|解压后缺少关键文件：' + $miss)
         }
         if (-not (Test-Path -LiteralPath $targetExe)) { throw 'MISSING_FILES|没有找到 Resources\Bin\XXMI Launcher.exe' }
+
+        Write-JobProgress 91 '写入运行库包缓存'
+        try {
+            $fallback = if ($Source -eq 'online') { @($libsZip) } else { @($pluginZip) }
+            $null = Write-XxmiPackageCache -TargetRoot $targetRoot -ZzmiDir $zzmiDir -ManifestPath $libsManifest -LibsVersion $lvs -FallbackZips $fallback
+        } catch { throw ('INSTALL_FAILED|写入 XXMI 运行库缓存失败：' + $_.Exception.Message) }
+        $newManaged += @(
+            'Resources\Packages\XXMI\3dmloader.dll',
+            'Resources\Packages\XXMI\d3d11.dll',
+            'Resources\Packages\XXMI\d3dcompiler_47.dll',
+            'Resources\Packages\XXMI\Manifest.json'
+        )
 
         Write-JobProgress 92 '写入 XXMI 配置'
         $cfgOk = $false
@@ -8855,7 +9100,7 @@ function Install-XxmiBundle {
 
         if ($Source -eq 'online' -and $cacheDir -and (Test-Path -LiteralPath $cacheDir)) {
             try {
-                $keepNames = @([string]$aPortable.Name, [string]$aLibs.Name, [string]$aZzmi.Name)
+                $keepNames = @([string]$aPortable.Name, [string]$aLibs.Name, [string]$aZzmi.Name, [string]$aManifest.CacheName, [string]$aManifest.Name)
                 Get-ChildItem -LiteralPath $cacheDir -File -Force -ErrorAction SilentlyContinue | Where-Object { $keepNames -notcontains $_.Name } | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
             } catch {}
         }
@@ -13841,6 +14086,587 @@ function Send-UiReply($obj) {
 # 1.4.0 异步作业 / 翻译 worker / 自检诊断
 # ============================================================================
 
+# ============================================================================
+# 1.4.7 应用自动更新（追踪 GitHub 发布 -> 后台下载 -> 静默覆盖 -> 启动显示更新说明）
+# ============================================================================
+
+function ConvertTo-VersionKey([string]$Version) {
+    $v = [string]$Version
+    if (-not $v) { return '' }
+    $m = [regex]::Match($v, '\d+(\.\d+)+')
+    if (-not $m.Success) { return '' }
+    $parts = @()
+    foreach ($p in ($m.Value -split '\.')) {
+        $n = 0
+        if ([int]::TryParse($p, [ref]$n)) { $parts += $n } else { $parts += 0 }
+    }
+    while ($parts.Count -gt 1 -and $parts[$parts.Count - 1] -eq 0) { $parts = @($parts[0..($parts.Count - 2)]) }
+    return ($parts -join '.')
+}
+
+function Test-VersionNewer([string]$A, [string]$B) {
+    $ka = ConvertTo-VersionKey $A
+    $kb = ConvertTo-VersionKey $B
+    if (-not $ka) { return $false }
+    if (-not $kb) { return $true }
+    $pa = @($ka -split '\.' | ForEach-Object { [int]$_ })
+    $pb = @($kb -split '\.' | ForEach-Object { [int]$_ })
+    $n = [Math]::Max($pa.Count, $pb.Count)
+    for ($i = 0; $i -lt $n; $i++) {
+        $x = 0; $y = 0
+        if ($i -lt $pa.Count) { $x = $pa[$i] }
+        if ($i -lt $pb.Count) { $y = $pb[$i] }
+        if ($x -gt $y) { return $true }
+        if ($x -lt $y) { return $false }
+    }
+    return $false
+}
+
+function Select-AppReleaseNotes([string]$Body, [string]$Version) {
+    if (-not $Body) { return '' }
+    $text = ([string]$Body) -replace "`r`n", "`n"
+    $v = [regex]::Escape([string]$Version)
+    $m = [regex]::Match($text, '(?im)^##\s*v?' + $v + '\b[^\n]*\n')
+    if (-not $m.Success) { return '' }
+    $rest = $text.Substring($m.Index + $m.Length)
+    $next = [regex]::Match($rest, '(?im)^##\s+v?\d+(\.\d+)+')
+    if ($next.Success) { $rest = $rest.Substring(0, $next.Index) }
+    $rest = $rest.Trim()
+    if ($rest.Length -gt 20000) { $rest = $rest.Substring(0, 20000) + '...' }
+    return $rest
+}
+
+function ConvertTo-AppUpdateRelease($Release, [string]$Current = '') {
+    if (-not $Release) { throw 'APP_UPDATE_CHECK_FAILED|GitHub 返回的发布信息为空' }
+    $tag = [string]$Release.tag_name
+    $version = $tag.TrimStart('v', 'V')
+    if (-not (ConvertTo-VersionKey $version)) { throw 'APP_UPDATE_CHECK_FAILED|无法识别发布版本号：' + $tag }
+    $asset = $null
+    foreach ($a in @($Release.assets)) {
+        $nm = [string]$a.name
+        if ($nm -match '^ZZZModManager-Setup-\d+(\.\d+)+\.exe$') { $asset = $a; break }
+    }
+    if (-not $asset) { throw 'APP_UPDATE_ASSET_MISSING|最新发布里没有找到 ZZZModManager-Setup-*.exe 安装包' }
+    $digest = [string]$asset.digest
+    $m = [regex]::Match($digest, '^sha256:([0-9a-fA-F]{64})$')
+    if (-not $m.Success) { throw 'APP_UPDATE_NO_DIGEST|GitHub 没有提供安装包的 SHA-256 校验值' }
+    $sha = $m.Groups[1].Value.ToLower()
+    $size = [long]$asset.size
+    if ($size -le 0) { throw 'APP_UPDATE_CHECK_FAILED|安装包大小异常' }
+    $body = [string]$Release.body
+    $notes = Select-AppReleaseNotes $body $version
+    $title = [string]$Release.name
+    if (-not $title) { $title = '绝区零 MOD 管理器 v' + $version }
+    return [pscustomobject]@{
+        version = $version; tag = $tag; title = $title; publishedAt = [string]$Release.published_at
+        body = $body; notes = $notes; pageUrl = [string]$Release.html_url
+        assetName = [string]$asset.name; assetUrl = [string]$asset.browser_download_url
+        assetSize = $size; assetSha256 = $sha
+    }
+}
+
+function Get-AppUpdateCacheDir {
+    $dir = Join-Path (Get-ZzzCacheDir) 'update'
+    try { if (-not (Test-Path -LiteralPath $dir)) { $null = New-Item -ItemType Directory -Path $dir -Force } } catch {}
+    return $dir
+}
+
+function Get-AppUpdateDefaults {
+    return [pscustomobject]@{
+        schema = 1
+        lastCheckAt = ''
+        lastCheckError = ''
+        latest = $null
+        downloaded = $null
+        autoCheck = $true
+        autoDownload = $true
+        pending = $null
+        lastApply = $null
+        lastShownVersion = ''
+        lastDownloadError = ''
+        lastDownloadErrorAt = ''
+    }
+}
+
+function Get-AppUpdateState {
+    $s = Get-AppUpdateDefaults
+    $f = Join-Path $script:AppDir 'update-state.json'
+    if (Test-Path -LiteralPath $f) {
+        try {
+            $j = Get-Content -LiteralPath $f -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($j) {
+                foreach ($p in $s.PSObject.Properties) {
+                    $jp = $j.PSObject.Properties[$p.Name]
+                    if ($jp -and ($null -ne $jp.Value)) { $p.Value = $jp.Value }
+                }
+            }
+        } catch {}
+    }
+    $s.schema = 1
+    $s.autoCheck = [bool]$s.autoCheck
+    $s.autoDownload = [bool]$s.autoDownload
+    return $s
+}
+
+function Save-AppUpdateState($State) {
+    $f = Join-Path $script:AppDir 'update-state.json'
+    $tmp = $f + '.tmp'
+    $enc = New-Object System.Text.UTF8Encoding($false)
+    [IO.File]::WriteAllText($tmp, ($State | ConvertTo-Json -Depth 12), $enc)
+    Move-Item -LiteralPath $tmp -Destination $f -Force
+}
+
+function Get-AppUpdateRunningJob([string[]]$Commands = @()) {
+    $found = $null
+    try {
+        if (-not $script:UiJobs) { return $null }
+        foreach ($j in @($script:UiJobs.Values)) {
+            if ($j.done -or -not $j.hidden) { continue }
+            if ($Commands.Count -gt 0 -and ($Commands -notcontains [string]$j.cmd)) { continue }
+            $found = $j
+            break
+        }
+    } catch {}
+    return $found
+}
+
+function Invoke-AppUpdateDownloadAsset($A) {
+    $version = [string]$A.version
+    $url = [string]$A.url
+    $size = [long]$A.size
+    $sha = ([string]$A.sha256).ToLower()
+    $assetName = [string]$A.assetName
+    if (-not $assetName) { throw 'APP_UPDATE_DOWNLOAD_FAILED|下载参数不完整，请重新检查更新' }
+    if (-not $version -or -not $url -or $size -le 0 -or -not ($sha -match '^[0-9a-f]{64}$')) { throw 'APP_UPDATE_DOWNLOAD_FAILED|下载参数不完整，请重新检查更新' }
+    $dir = Join-Path (Get-AppUpdateCacheDir) $version
+    try { if (-not (Test-Path -LiteralPath $dir)) { $null = New-Item -ItemType Directory -Path $dir -Force } } catch { throw ('APP_UPDATE_DOWNLOAD_FAILED|无法创建下载目录：' + $_.Exception.Message) }
+    $dest = Join-Path $dir $assetName
+    if (Test-Path -LiteralPath $dest) {
+        try {
+            $fi = Get-Item -LiteralPath $dest
+            if ([long]$fi.Length -eq $size -and (Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash.ToLower() -eq $sha) {
+                return [pscustomobject]@{ version = $version; path = $dest; size = $size; sha256 = $sha; at = (Get-Date).ToString('o') }
+            }
+        } catch {}
+    }
+    $part = $dest + '.part'
+    try { if (Test-Path -LiteralPath $part) { Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue } } catch {}
+    $free = -1
+    try {
+        $root = [IO.Path]::GetPathRoot($dir)
+        if ($root) { $free = [long](New-Object IO.DriveInfo($root)).AvailableFreeSpace }
+    } catch {}
+    $need = $size + (50 * 1024 * 1024)
+    if ($free -ge 0 -and $free -lt $need) {
+        throw ('APP_UPDATE_DISK_FULL|磁盘剩余空间不足：需要约 ' + [Math]::Round($need / 1MB) + ' MB，可用 ' + [Math]::Round($free / 1MB) + ' MB')
+    }
+    Write-JobProgress 3 '准备下载' 0 $size 0
+    try {
+        Download-GBFile $url $part '' $null $assetName $size 5 95
+    } catch {
+        $msg = $_.Exception.Message
+        if ($msg -match '^APP_UPDATE_') { throw }
+        throw ('APP_UPDATE_DOWNLOAD_FAILED|下载安装包失败：' + $msg)
+    }
+    if (-not (Test-Path -LiteralPath $part)) { throw 'APP_UPDATE_DOWNLOAD_FAILED|下载完成但没有找到安装包文件' }
+    $fi = Get-Item -LiteralPath $part
+    if ([long]$fi.Length -ne $size) {
+        try { Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue } catch {}
+        throw ('APP_UPDATE_VERIFY_FAILED|安装包大小不对（' + $fi.Length + ' / ' + $size + '）')
+    }
+    $actual = (Get-FileHash -LiteralPath $part -Algorithm SHA256).Hash.ToLower()
+    if ($actual -ne $sha) {
+        try { Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue } catch {}
+        throw 'APP_UPDATE_VERIFY_FAILED|安装包 SHA-256 校验失败，请重试'
+    }
+    try { Move-Item -LiteralPath $part -Destination $dest -Force } catch { throw ('APP_UPDATE_DOWNLOAD_FAILED|无法保存安装包：' + $_.Exception.Message) }
+    Write-JobProgress 96 '下载完成' $size $size 0
+    return [pscustomobject]@{ version = $version; path = $dest; size = $size; sha256 = $sha; at = (Get-Date).ToString('o') }
+}
+
+function Get-AppUpdateInfo {
+    $s = Get-AppUpdateState
+    $current = [string]$script:AppVersion
+    $chk = Get-AppUpdateRunningJob @('appUpdateCheck')
+    $dl = Get-AppUpdateRunningJob @('appUpdateDownload')
+    $latest = $s.latest
+    if ($latest -and (-not (Test-VersionNewer ([string]$latest.version) $current))) { $latest = $null }
+    $downloaded = $s.downloaded
+    if ($downloaded) {
+        $dp = [string]$downloaded.path
+        if (-not $dp -or -not (Test-Path -LiteralPath $dp)) { $downloaded = $null }
+        elseif ($latest -and ([string]$downloaded.version -ne [string]$latest.version)) { $downloaded = $null }
+    }
+    $latestView = $null
+    $latestNotes = ''
+    if ($latest) {
+        $latestView = [pscustomobject]@{
+            version = [string]$latest.version; tag = [string]$latest.tag; title = [string]$latest.title
+            publishedAt = [string]$latest.publishedAt; assetName = [string]$latest.assetName
+            assetUrl = [string]$latest.assetUrl; assetSize = [long]$latest.assetSize
+            assetSha256 = [string]$latest.assetSha256; pageUrl = [string]$latest.pageUrl
+        }
+        $latestNotes = [string]$latest.notes
+        if (-not $latestNotes) { $latestNotes = Select-AppReleaseNotes ([string]$latest.body) ([string]$latest.version) }
+    }
+    $should = $false
+    if ([bool]$s.autoCheck -and -not $chk) {
+        if (-not $s.lastCheckAt) { $should = $true }
+        else {
+            try { $dt = [datetime]::Parse([string]$s.lastCheckAt); if (((Get-Date) - $dt).TotalMinutes -ge 30) { $should = $true } } catch { $should = $true }
+        }
+    }
+    $job = $chk
+    if (-not $job) { $job = $dl }
+    $progress = $null
+    if ($job -and $job.last) {
+        $progress = [pscustomobject]@{
+            pct = [int]$job.last.pct; stage = [string]$job.last.stage; message = [string]$job.last.message
+            bytes = [long]$job.last.bytes; total = [long]$job.last.total; speed = [long]$job.last.speed
+            updatedAt = [string]$job.last.updatedAt; cmd = [string]$job.cmd
+        }
+    }
+    $currentNotes = ''
+    try {
+        $np = Join-Path (Get-AppUpdateCacheDir) ('notes-' + $current + '.json')
+        if (Test-Path -LiteralPath $np) {
+            $nj = Get-Content -LiteralPath $np -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($nj.notes) { $currentNotes = [string]$nj.notes }
+        }
+    } catch {}
+    return [pscustomobject]@{
+        current = $current
+        repo = [string]$script:AppUpdateRepo
+        pageUrl = 'https://github.com/' + [string]$script:AppUpdateRepo + '/releases'
+        autoCheck = [bool]$s.autoCheck
+        autoDownload = [bool]$s.autoDownload
+        latest = $latestView
+        latestNotes = $latestNotes
+        downloaded = $downloaded
+        pending = $s.pending
+        lastApply = $s.lastApply
+        lastCheckAt = [string]$s.lastCheckAt
+        lastCheckError = [string]$s.lastCheckError
+        lastDownloadError = [string]$s.lastDownloadError
+        lastDownloadErrorAt = [string]$s.lastDownloadErrorAt
+        lastShownVersion = [string]$s.lastShownVersion
+        currentNotes = $currentNotes
+        shouldAutoCheck = $should
+        checkRunning = [bool]$chk
+        downloadRunning = [bool]$dl
+        progress = $progress
+    }
+}
+
+function Complete-AppUpdateJob($job, $res) {
+    $s = Get-AppUpdateState
+    $now = (Get-Date).ToString('o')
+    $cmd = [string]$job.cmd
+    if ($cmd -eq 'appUpdateCheck') {
+        $s.lastCheckAt = $now
+        if ($res.ok) {
+            $s.lastCheckError = ''
+            $latest = $null
+            if ($res.data -and $res.data.latest) { $latest = $res.data.latest }
+            if ($latest -and (-not (Test-VersionNewer ([string]$latest.version) $script:AppVersion))) { $latest = $null }
+            $s.latest = $latest
+            if ($latest) {
+                $notes = [string]$latest.notes
+                if (-not $notes) { $notes = Select-AppReleaseNotes ([string]$latest.body) ([string]$latest.version) }
+                try {
+                    $np = Join-Path (Get-AppUpdateCacheDir) ('notes-' + [string]$latest.version + '.json')
+                    $nj = [pscustomobject]@{ version = [string]$latest.version; title = [string]$latest.title; notes = $notes; savedAt = $now } | ConvertTo-Json -Depth 5
+                    Write-Utf8NoBom $np $nj
+                } catch {}
+                $dl = $null
+                if ($res.data -and $res.data.downloaded) { $dl = $res.data.downloaded }
+                if ($dl) {
+                    $s.downloaded = $dl
+                    $s.lastDownloadError = ''
+                    $s.lastDownloadErrorAt = ''
+                } elseif ($res.data -and $res.data.downloadError) {
+                    $s.lastDownloadError = [string]$res.data.downloadError
+                    $s.lastDownloadErrorAt = $now
+                    if (-not ($s.downloaded -and ([string]$s.downloaded.version -eq [string]$latest.version) -and (Test-Path -LiteralPath ([string]$s.downloaded.path)))) { $s.downloaded = $null }
+                } elseif (-not ($s.downloaded -and ([string]$s.downloaded.version -eq [string]$latest.version) -and (Test-Path -LiteralPath ([string]$s.downloaded.path)))) {
+                    $s.downloaded = $null
+                }
+            } else {
+                $s.downloaded = $null
+                $s.lastDownloadError = ''
+                $s.lastDownloadErrorAt = ''
+            }
+        } else {
+            $s.lastCheckError = [string]$res.error
+        }
+    } elseif ($cmd -eq 'appUpdateDownload') {
+        if ($res.ok -and $res.data -and $res.data.downloaded) {
+            $s.downloaded = $res.data.downloaded
+            $s.lastDownloadError = ''
+            $s.lastDownloadErrorAt = ''
+        } else {
+            $s.lastDownloadError = [string]$res.error
+            $s.lastDownloadErrorAt = $now
+        }
+    }
+    Save-AppUpdateState $s
+    return (Get-AppUpdateInfo)
+}
+
+function Resolve-StaleAppUpdate {
+    $dir = Get-AppUpdateCacheDir
+    $af = Join-Path $dir 'apply.json'
+    if (-not (Test-Path -LiteralPath $af)) { return }
+    try { if (((Get-Date) - (Get-Item -LiteralPath $af).LastWriteTime).TotalSeconds -lt 120) { return } } catch {}
+    $pidFile = $af + '.helper.pid'
+    $alive = $false
+    try {
+        if (Test-Path -LiteralPath $pidFile) {
+            $raw = (Get-Content -LiteralPath $pidFile -Raw -ErrorAction Stop).Trim()
+            $n = 0
+            if ([int]::TryParse($raw, [ref]$n) -and $n -gt 0) { if (Get-Process -Id $n -ErrorAction SilentlyContinue) { $alive = $true } }
+        }
+    } catch {}
+    if ($alive) { return }
+    $apply = $null
+    try { $apply = Get-Content -LiteralPath $af -Raw -Encoding UTF8 | ConvertFrom-Json } catch {}
+    try { Remove-Item -LiteralPath $af -Force -ErrorAction SilentlyContinue } catch {}
+    try { Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue } catch {}
+    if ($apply) {
+        try {
+            $s = Get-AppUpdateState
+            $s.lastApply = [pscustomobject]@{ version = [string]$apply.newVersion; ok = $false; error = '上次更新没有完成（更新程序提前退出），已保留当前版本'; at = (Get-Date).ToString('o') }
+            Save-AppUpdateState $s
+            Write-BridgeLog ('stale app update cleaned ' + [string]$apply.newVersion)
+        } catch {}
+    }
+}
+
+function Invoke-AppUpdateApply {
+    if (Get-AppUpdateRunningJob) { throw 'APP_UPDATE_BUSY|还有后台任务正在进行，请等几秒再试' }
+    $activeVisible = @()
+    try { if ($script:UiJobs) { $activeVisible = @($script:UiJobs.Values | Where-Object { -not $_.done -and -not $_.hidden }) } } catch {}
+    if ($activeVisible.Count -gt 0) { throw 'APP_UPDATE_BUSY|还有安装/部署任务正在进行，请等它完成后再更新' }
+    $s = Get-AppUpdateState
+    $d = $s.downloaded
+    if (-not $d -or -not $d.path -or -not (Test-Path -LiteralPath ([string]$d.path))) { throw 'APP_UPDATE_NOT_DOWNLOADED|还没有下载更新安装包，请先点「检查更新」或「下载更新」' }
+    if (-not (Test-VersionNewer ([string]$d.version) $script:AppVersion)) { throw 'APP_UPDATE_UP_TO_DATE|当前已经是最新版本，无需更新' }
+    $instPath = [string]$d.path
+    $fi = Get-Item -LiteralPath $instPath
+    if ([long]$fi.Length -ne [long]$d.size) { throw 'APP_UPDATE_VERIFY_FAILED|更新安装包大小不对，请重新下载' }
+    $sha = (Get-FileHash -LiteralPath $instPath -Algorithm SHA256).Hash.ToLower()
+    if ($sha -ne ([string]$d.sha256).ToLower()) { throw 'APP_UPDATE_VERIFY_FAILED|更新安装包校验失败，请重新下载' }
+    $dir = Get-AppUpdateCacheDir
+    $shellPid = 0
+    $launcherPid = 0
+    try { $raw = (Get-Content -LiteralPath (Join-Path $script:AppDir 'instance.pid') -Raw -ErrorAction Stop).Trim(); $null = [int]::TryParse($raw, [ref]$shellPid) } catch {}
+    try { $raw = (Get-Content -LiteralPath (Join-Path $script:AppDir 'helper.pid') -Raw -ErrorAction Stop).Trim(); $null = [int]::TryParse($raw, [ref]$launcherPid) } catch {}
+    $title = ''
+    $notes = ''
+    if ($s.latest) { $title = [string]$s.latest.title; $notes = [string]$s.latest.notes }
+    if (-not $notes -or -not $title) {
+        try {
+            $npath = Join-Path $dir ('notes-' + [string]$d.version + '.json')
+            if (Test-Path -LiteralPath $npath) {
+                $nj = Get-Content -LiteralPath $npath -Raw -Encoding UTF8 | ConvertFrom-Json
+                if (-not $notes -and $nj.notes) { $notes = [string]$nj.notes }
+                if (-not $title -and $nj.title) { $title = [string]$nj.title }
+            }
+        } catch {}
+    }
+    if (-not $title) { $title = '绝区零 MOD 管理器 v' + [string]$d.version }
+    $restartExe = Join-Path $script:AppDir '绝区零MOD管理器.exe'
+    $apply = [pscustomobject]@{
+        appDir = [string]$script:AppDir; installer = $instPath; sha256 = [string]$d.sha256; size = [long]$d.size
+        oldVersion = [string]$script:AppVersion; newVersion = [string]$d.version; title = $title; notes = $notes
+        restartExe = $restartExe; shellPid = $shellPid; launcherPid = $launcherPid; bridgePid = $PID; createdAt = (Get-Date).ToString('o')
+    }
+    $scriptPath = Join-Path $dir 'apply-update.ps1'
+    [IO.File]::WriteAllText($scriptPath, [string]$script:AppUpdateApplyScript, (New-Object System.Text.ASCIIEncoding))
+    $applyFile = Join-Path $dir 'apply.json'
+    [IO.File]::WriteAllText($applyFile, ($apply | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
+    $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $argLine = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $scriptPath + '" -ApplyFile "' + $applyFile + '"'
+    $elevated = $false
+    try {
+        $wid = [Security.Principal.WindowsIdentity]::GetCurrent()
+        $wpr = New-Object Security.Principal.WindowsPrincipal($wid)
+        $elevated = $wpr.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    } catch {}
+    try {
+        # 安装包 manifest 要求管理员；没提权时由这里发起 UAC，让更新助手整体以管理员运行。
+        if ($elevated) {
+            Start-Process -FilePath $psExe -ArgumentList $argLine -WindowStyle Hidden | Out-Null
+        } else {
+            Start-Process -FilePath $psExe -ArgumentList $argLine -WindowStyle Hidden -Verb RunAs | Out-Null
+        }
+    } catch {
+        try { Remove-Item -LiteralPath $applyFile -Force } catch {}
+        throw ('APP_UPDATE_APPLY_FAILED|无法启动更新程序：' + $_.Exception.Message)
+    }
+    Write-BridgeLog ('app update apply spawn ' + [string]$d.version)
+    return [pscustomobject]@{ ok = $true; closing = $true; version = [string]$d.version; applyFile = $applyFile }
+}
+
+$script:AppUpdateApplyScript = @'
+param([Parameter(Mandatory=$true)][string]$ApplyFile)
+
+$ErrorActionPreference = 'Stop'
+$logFile = Join-Path (Split-Path -Parent $ApplyFile) 'apply.log'
+$pidFile = $ApplyFile + '.helper.pid'
+
+function Write-ApplyLog([string]$Message) {
+    try { Add-Content -LiteralPath $logFile -Value ((Get-Date).ToString('yyyy-MM-dd HH:mm:ss') + ' ' + $Message) -Encoding ASCII } catch {}
+}
+function Set-JsonProperty($Object, [string]$Name, $Value) {
+    $prop = $Object.PSObject.Properties[$Name]
+    if ($prop) { $prop.Value = $Value } else { $Object | Add-Member -NotePropertyName $Name -NotePropertyValue $Value }
+}
+function Read-UpdateState([string]$File) {
+    $def = [pscustomobject]@{
+        schema = 1; lastCheckAt = ''; lastCheckError = ''; latest = $null; downloaded = $null
+        autoCheck = $true; autoDownload = $true; pending = $null; lastApply = $null
+        lastShownVersion = ''; lastDownloadError = ''; lastDownloadErrorAt = ''
+    }
+    if (Test-Path -LiteralPath $File) {
+        try {
+            $j = Get-Content -LiteralPath $File -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($j) {
+                foreach ($p in $def.PSObject.Properties) {
+                    $jp = $j.PSObject.Properties[$p.Name]
+                    if ($jp) { $p.Value = $jp.Value }
+                }
+            }
+        } catch {}
+    }
+    return $def
+}
+function Save-UpdateState([string]$File, $State) {
+    $enc = New-Object System.Text.UTF8Encoding($false)
+    $tmp = $File + '.tmp'
+    [IO.File]::WriteAllText($tmp, ($State | ConvertTo-Json -Depth 12), $enc)
+    Move-Item -LiteralPath $tmp -Destination $File -Force
+}
+
+$af = $null
+try { $af = Get-Content -LiteralPath $ApplyFile -Raw -Encoding UTF8 | ConvertFrom-Json } catch { Write-ApplyLog ('cannot read apply file: ' + $_.Exception.Message); exit 1 }
+try { [IO.File]::WriteAllText($pidFile, [string]$PID, (New-Object System.Text.UTF8Encoding($false))) } catch {}
+
+$appDir = [string]$af.appDir
+$stateFile = Join-Path $appDir 'update-state.json'
+$installer = [string]$af.installer
+$newVersion = [string]$af.newVersion
+$oldVersion = [string]$af.oldVersion
+$ok = $false
+$err = ''
+
+Write-ApplyLog ('helper start pid=' + $PID + ' ' + $oldVersion + ' -> ' + $newVersion)
+try {
+    if (-not (Test-Path -LiteralPath $installer)) { throw 'installer file is missing' }
+    $fi = Get-Item -LiteralPath $installer
+    if ([long]$fi.Length -ne [long]$af.size) { throw ('installer size mismatch: ' + [string]$fi.Length + ' vs ' + [string]$af.size) }
+    $sha = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLower()
+    if ($sha -ne ([string]$af.sha256).ToLower()) { throw 'installer SHA-256 mismatch' }
+    Write-ApplyLog 'installer verified'
+
+    $pids = @()
+    foreach ($v in @($af.launcherPid, $af.shellPid, $af.bridgePid)) {
+        $n = 0
+        if ([int]::TryParse([string]$v, [ref]$n) -and $n -gt 0 -and $n -ne $PID) {
+            if ($pids -notcontains $n) { $pids += $n }
+        }
+    }
+    $deadline = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $deadline) {
+        $alive = $false
+        foreach ($id in $pids) { if (Get-Process -Id $id -ErrorAction SilentlyContinue) { $alive = $true } }
+        if (-not $alive) { break }
+        Start-Sleep -Milliseconds 300
+    }
+    foreach ($id in $pids) {
+        try {
+            if (Get-Process -Id $id -ErrorAction SilentlyContinue) {
+                Write-ApplyLog ('force stop pid ' + $id)
+                Stop-Process -Id $id -Force -ErrorAction SilentlyContinue
+            }
+        } catch {}
+    }
+    Start-Sleep -Milliseconds 800
+
+    $psElevated = $false
+    try {
+        $dwid = [Security.Principal.WindowsIdentity]::GetCurrent()
+        $dwpr = New-Object Security.Principal.WindowsPrincipal($dwid)
+        $psElevated = $dwpr.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    } catch {}
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $installer
+    $psi.Arguments = '--silent="' + $appDir + '"'
+    if ($psElevated) {
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+    } else {
+        $psi.UseShellExecute = $true
+        $psi.Verb = 'runas'
+        $psi.WindowStyle = 'Hidden'
+    }
+    $psi.WorkingDirectory = Split-Path -Parent $ApplyFile
+    Write-ApplyLog 'run installer silent'
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    if (-not $proc.WaitForExit(300000)) {
+        try { $proc.Kill() } catch {}
+        throw 'installer timeout'
+    }
+    $code = $proc.ExitCode
+    Write-ApplyLog ('installer exit=' + $code)
+    if ($code -ne 0) { throw ('installer exit code ' + $code) }
+    $restartExe = [string]$af.restartExe
+    if (-not $restartExe -or -not (Test-Path -LiteralPath $restartExe)) { throw 'launcher exe missing after install' }
+    $ok = $true
+} catch {
+    $err = $_.Exception.Message
+    Write-ApplyLog ('update failed: ' + $err)
+}
+
+try {
+    $st = Read-UpdateState $stateFile
+    $now = (Get-Date).ToString('o')
+    if ($ok) {
+        $title = [string]$af.title
+        if (-not $title) { $title = 'ZZZ Mod Manager v' + $newVersion }
+        $pending = [pscustomobject]@{ version = $newVersion; title = $title; notes = [string]$af.notes; appliedAt = $now }
+        Set-JsonProperty $st 'pending' $pending
+        Set-JsonProperty $st 'lastApply' ([pscustomobject]@{ version = $newVersion; ok = $true; error = ''; at = $now })
+        Set-JsonProperty $st 'downloaded' $null
+        Set-JsonProperty $st 'latest' $null
+        Set-JsonProperty $st 'lastCheckError' ''
+        Set-JsonProperty $st 'lastDownloadError' ''
+    } else {
+        Set-JsonProperty $st 'lastApply' ([pscustomobject]@{ version = $newVersion; ok = $false; error = $err; at = $now })
+    }
+    Save-UpdateState $stateFile $st
+} catch { Write-ApplyLog ('state write failed: ' + $_.Exception.Message) }
+
+try { Remove-Item -LiteralPath $ApplyFile -Force -ErrorAction SilentlyContinue } catch {}
+try { Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue } catch {}
+if ($ok) {
+    try {
+        $instDir = Split-Path -Parent $installer
+        if ($instDir -and (($instDir -replace '/', '\') -like '*\cache\update\*')) {
+            Remove-Item -LiteralPath $instDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    } catch {}
+}
+try {
+    $restartExe = [string]$af.restartExe
+    if ($restartExe -and (Test-Path -LiteralPath $restartExe)) {
+        Start-Process -FilePath $restartExe -WorkingDirectory $appDir | Out-Null
+        Write-ApplyLog 'restart launched'
+    }
+} catch { Write-ApplyLog ('restart failed: ' + $_.Exception.Message) }
+if ($ok) { exit 0 } else { exit 1 }
+'@
+
 function Get-ZzzJobRoot {
     $root = Join-Path $env:TEMP 'zzz-jobs'
     try { if (-not (Test-Path -LiteralPath $root)) { $null = New-Item -ItemType Directory -Path $root -Force } } catch {}
@@ -13855,7 +14681,7 @@ function Get-ZzzJobRoot {
 function Send-UiEvent($evt) { Send-UiReply $evt }
 
 # 注意：不要把这个参数命名为 $args；PowerShell 的自动 $args 会吞掉作业负载。
-function Start-UiJob([string]$cmd, $jobArgs) {
+function Start-UiJob([string]$cmd, $jobArgs, [switch]$Hidden) {
     $root = Get-ZzzJobRoot
     $jobId = 'job-' + (Get-Date -Format 'yyyyMMddHHmmss') + '-' + (Get-Random -Minimum 1000 -Maximum 9999)
     $dir = Join-Path $root $jobId
@@ -13868,11 +14694,13 @@ function Start-UiJob([string]$cmd, $jobArgs) {
     $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $argLine -WindowStyle Hidden -PassThru
     $job = [pscustomobject]@{
         id = $jobId; cmd = $cmd; dir = $dir; proc = $p; started = (Get-Date)
-        timeoutSec = 1500; offset = 0L; done = $false
+        timeoutSec = 1500; offset = 0L; done = $false; hidden = [bool]$Hidden
         last = [pscustomobject]@{ pct = 0; stage = '准备中'; message = '已开始'; bytes = 0L; total = 0L; speed = 0L; updatedAt = (Get-Date).ToString('HH:mm:ss') }
     }
     $script:UiJobs[$jobId] = $job
-    Send-UiEvent ([pscustomobject]@{ event = 'job'; jobId = $jobId; cmd = $cmd; phase = 'accepted'; active = $true; pct = 0; stage = '准备中'; message = '已开始' })
+    if (-not $Hidden) {
+        Send-UiEvent ([pscustomobject]@{ event = 'job'; jobId = $jobId; cmd = $cmd; phase = 'accepted'; active = $true; pct = 0; stage = '准备中'; message = '已开始' })
+    }
     Write-BridgeLog ('job start ' + $jobId + ' ' + $cmd)
     return $jobId
 }
@@ -13908,11 +14736,19 @@ function Read-UiJobProgress($job) {
             try {
                 $o = $ln | ConvertFrom-Json
                 Set-UiJobSnapshot $job ([int]$o.pct) ([string]$o.stage) ([string]$o.message) ([long]$o.bytes) ([long]$o.total) ([long]$o.speed)
-                Send-UiEvent ([pscustomobject]@{
-                    event = 'job'; jobId = $job.id; cmd = $job.cmd; phase = 'progress'; active = $true
-                    pct = [int]$o.pct; stage = [string]$o.stage; message = [string]$o.message
-                    bytes = [long]$o.bytes; total = [long]$o.total; speed = [long]$o.speed
-                })
+                if ($job.hidden) {
+                    Send-UiEvent ([pscustomobject]@{
+                        event = 'appUpdate'; kind = 'progress'; cmd = $job.cmd; jobId = $job.id
+                        pct = [int]$o.pct; stage = [string]$o.stage; message = [string]$o.message
+                        bytes = [long]$o.bytes; total = [long]$o.total; speed = [long]$o.speed
+                    })
+                } else {
+                    Send-UiEvent ([pscustomobject]@{
+                        event = 'job'; jobId = $job.id; cmd = $job.cmd; phase = 'progress'; active = $true
+                        pct = [int]$o.pct; stage = [string]$o.stage; message = [string]$o.message
+                        bytes = [long]$o.bytes; total = [long]$o.total; speed = [long]$o.speed
+                    })
+                }
             } catch {}
         }
     } catch {}
@@ -13931,6 +14767,12 @@ function Update-UiJobs {
                 if ($res.ok) {
                     Set-UiJobSnapshot $job 100 '完成' '' ([long]$job.last.bytes) ([long]$job.last.total) 0
                     $job.done = $true
+                    if ($job.hidden) {
+                        $data = $null
+                        try { $data = Complete-AppUpdateJob $job $res } catch { Write-BridgeLog ('app update state fail ' + $_.Exception.Message) }
+                        Send-UiEvent ([pscustomobject]@{ event = 'appUpdate'; kind = 'done'; cmd = $job.cmd; jobId = $job.id; phase = 'done'; data = $data })
+                        continue
+                    }
                     if ($job.cmd -eq 'xxmiInstall') {
                         $script:XxmiRootCache = $null
                         try {
@@ -13946,6 +14788,12 @@ function Update-UiJobs {
                 } else {
                     Set-UiJobSnapshot $job ([int]$res.pct) ([string]$res.stage) ([string]$res.error) ([long]$job.last.bytes) ([long]$job.last.total) 0
                     $job.done = $true
+                    if ($job.hidden) {
+                        $data = $null
+                        try { $data = Complete-AppUpdateJob $job $res } catch { Write-BridgeLog ('app update state fail ' + $_.Exception.Message) }
+                        Send-UiEvent ([pscustomobject]@{ event = 'appUpdate'; kind = 'done'; cmd = $job.cmd; jobId = $job.id; phase = 'error'; pct = [int]$res.pct; stage = [string]$res.stage; message = [string]$res.error; code = [string]$res.code; data = $data })
+                        continue
+                    }
                     if ($job.cmd -eq 'xxmiInstall') { $script:XxmiRootCache = $null }
                     Send-UiEvent ([pscustomobject]@{ event = 'job'; jobId = $job.id; cmd = $job.cmd; phase = 'error'; active = $false; pct = [int]$res.pct; stage = [string]$res.stage; message = [string]$res.error; code = [string]$res.code; data = $res.data })
                 }
@@ -13957,6 +14805,12 @@ function Update-UiJobs {
             if (-not (Test-Path -LiteralPath $rf)) {
                 Set-UiJobSnapshot $job 0 '退出' '下载进程提前退出（可能被杀毒软件拦截）' ([long]$job.last.bytes) ([long]$job.last.total) 0
                 $job.done = $true
+                if ($job.hidden) {
+                    $data = $null
+                    try { $data = Complete-AppUpdateJob $job ([pscustomobject]@{ ok = $false; error = '后台更新进程提前退出（可能被杀毒软件拦截）'; data = $null }) } catch { Write-BridgeLog ('app update state fail ' + $_.Exception.Message) }
+                    Send-UiEvent ([pscustomobject]@{ event = 'appUpdate'; kind = 'done'; cmd = $job.cmd; jobId = $job.id; phase = 'error'; message = '后台更新进程提前退出（可能被杀毒软件拦截）'; code = 'PROCESS_EXITED'; data = $data })
+                    continue
+                }
                 if ($job.cmd -eq 'xxmiInstall') { $script:XxmiRootCache = $null }
                 Send-UiEvent ([pscustomobject]@{ event = 'job'; jobId = $job.id; cmd = $job.cmd; phase = 'error'; active = $false; pct = 0; stage = '退出'; message = '下载进程提前退出（可能被杀毒软件拦截）'; code = $(if ($job.cmd -eq 'xxmiInstall') { 'PROCESS_EXITED' } else { '' }); data = $null })
             }
@@ -13972,7 +14826,7 @@ function Stop-UiJob([string]$jobId, [string]$reason = '已取消') {
     $job = $script:UiJobs[$jobId]
     if (-not $job) { return $false }
     if ($job.done) {
-        Send-UiEvent ([pscustomobject]@{ event = 'job'; jobId = $job.id; cmd = $job.cmd; phase = 'error'; active = $false; pct = 0; stage = '已取消'; message = $reason; cancelled = $true })
+        if (-not $job.hidden) { Send-UiEvent ([pscustomobject]@{ event = 'job'; jobId = $job.id; cmd = $job.cmd; phase = 'error'; active = $false; pct = 0; stage = '已取消'; message = $reason; cancelled = $true }) }
         return $true
     }
     try { [IO.File]::WriteAllText((Join-Path $job.dir 'cancel.flag'), '1') } catch {}
@@ -13984,7 +14838,13 @@ function Stop-UiJob([string]$jobId, [string]$reason = '已取消') {
     } catch {}
     $job.done = $true
     Set-UiJobSnapshot $job 0 '已取消' $reason ([long]$job.last.bytes) ([long]$job.last.total) 0
-    Send-UiEvent ([pscustomobject]@{ event = 'job'; jobId = $job.id; cmd = $job.cmd; phase = 'error'; active = $false; pct = 0; stage = '已取消'; message = $reason; cancelled = $true })
+    if ($job.hidden) {
+        $data = $null
+        try { $data = Complete-AppUpdateJob $job ([pscustomobject]@{ ok = $false; error = $reason; data = $null }) } catch {}
+        Send-UiEvent ([pscustomobject]@{ event = 'appUpdate'; kind = 'done'; cmd = $job.cmd; jobId = $job.id; phase = 'error'; message = $reason; cancelled = $true; data = $data })
+    } else {
+        Send-UiEvent ([pscustomobject]@{ event = 'job'; jobId = $job.id; cmd = $job.cmd; phase = 'error'; active = $false; pct = 0; stage = '已取消'; message = $reason; cancelled = $true })
+    }
     return $true
 }
 
@@ -14042,6 +14902,40 @@ function Invoke-JobChild([string]$dir) {
                 Download-GBFile $url $out '' $null ''
                 $result = [pscustomobject]@{ ok = $true; data = ([pscustomobject]@{ bytes = [long](Get-Item -LiteralPath $out).Length }) }
             }
+            'appUpdateCheck' {
+                $current = [string]$req.args.current
+                if (-not $current) { $current = [string]$script:AppVersion }
+                $autoDownload = [bool]$req.args.autoDownload
+                Write-JobProgress 5 '检查更新' 0 0 0
+                $release = Get-GitHubLatestRelease ([string]$script:AppUpdateRepo)
+                $latest = ConvertTo-AppUpdateRelease $release $current
+                $ret = [pscustomobject]@{ latest = $null; downloaded = $null; downloadError = '' }
+                if (Test-VersionNewer ([string]$latest.version) $current) {
+                    $ret.latest = $latest
+                    if ($autoDownload) {
+                        Write-JobProgress 10 ('发现新版本 v' + [string]$latest.version) ([long]$latest.assetSize) 0
+                        try {
+                            $asset = [pscustomobject]@{
+                                version = [string]$latest.version; url = [string]$latest.assetUrl
+                                size = [long]$latest.assetSize; sha256 = [string]$latest.assetSha256; assetName = [string]$latest.assetName
+                            }
+                            $ret.downloaded = Invoke-AppUpdateDownloadAsset $asset
+                        } catch {
+                            $ret.downloadError = [string]$_.Exception.Message
+                        }
+                    }
+                }
+                $result = [pscustomobject]@{ ok = $true; data = $ret }
+            }
+            'appUpdateDownload' {
+                Write-JobProgress 1 '准备下载' 0 0 0
+                $asset = [pscustomobject]@{
+                    version = [string]$req.args.version; url = [string]$req.args.url
+                    size = [long]$req.args.size; sha256 = [string]$req.args.sha256; assetName = [string]$req.args.assetName
+                }
+                $dl = Invoke-AppUpdateDownloadAsset $asset
+                $result = [pscustomobject]@{ ok = $true; data = ([pscustomobject]@{ downloaded = $dl }) }
+            }
             'xxmiInstall' {
                 $src = [string]$req.args.source
                 if (-not $src) { $src = 'offline' }
@@ -14074,7 +14968,10 @@ function Invoke-JobChild([string]$dir) {
                 $result = [pscustomobject]@{ ok = $false; error = $_.Exception.Message; stage = [string]$script:JobStage; pct = [int]$script:JobPct; code = 'INSTALL_FAILED'; data = $null }
             }
         } else {
-            $result = [pscustomobject]@{ ok = $false; error = $_.Exception.Message; stage = [string]$script:JobStage; pct = [int]$script:JobPct }
+            $code = ''
+            $msg = [string]$_.Exception.Message
+            if ($msg -match '^([A-Z][A-Z0-9_]+)\|') { $code = $Matches[1] }
+            $result = [pscustomobject]@{ ok = $false; error = $msg; stage = [string]$script:JobStage; pct = [int]$script:JobPct; code = $code }
         }
     }
     try {
@@ -14473,7 +15370,7 @@ function Export-ZzzDiag {
     } catch {}
     try {
         $info = [pscustomobject]@{
-    version = '1.4.6'
+    version = [string]$script:AppVersion
             appDir = [string]$script:AppDir
             ps = [string]$PSVersionTable.PSVersion
             os = [string][Environment]::OSVersion.Version
@@ -14529,6 +15426,7 @@ function Start-UiBridge {
     # 网页壳没有走 WinForms 的启动修复流程，这里补上：快捷方式、ZZMI 启动路径、Mods 目录。
     Write-BridgeLog 'bridge starting'
     Repair-XxmiEnvironment
+    try { Resolve-StaleAppUpdate } catch {}
     Write-BridgeLog 'bridge repair done'
     Send-UiReply ([pscustomobject]@{ id = 0; ok = $true; ready = $true })
     $script:UiJobs = @{}
@@ -14647,6 +15545,18 @@ function Start-UiBridge {
                 'xxmiDiag' {
                     $dg = Get-XxmiDiagnostics
                     Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = $dg })
+                }
+                'xxmiFixCache' {
+                    # 1.4.7：只补运行库包缓存（Resources\Packages\XXMI）并关掉 XXMI 自带自动下载，不重装文件。
+                    try {
+                        $fx = Repair-XxmiPackageCache
+                        Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ ok = $true; packageCacheOk = [bool]$fx.packageCacheOk; packageCacheMissing = @($fx.packageCacheMissing); packageCacheVersion = [string]$fx.packageCacheVersion; path = [string]$fx.Path; extracted = @($fx.Extracted); info = (Get-XxmiDeployInfo) }) })
+                    } catch {
+                        $raw = [string]$_.Exception.Message
+                        $code = 'INSTALL_FAILED'; $msg = $raw
+                        if ($raw -match '^([A-Z][A-Z0-9_]+)\|(.*)$') { $code = $Matches[1]; $msg = $Matches[2] }
+                        Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ ok = $false; code = $code; message = $msg }) })
+                    }
                 }
                 'xxmiInstall' {
                     # 1.4.6：离线/在线双模式部署交给后台作业（下载 60MB+ 不阻塞桥），进度经 job 事件推送。
@@ -14877,6 +15787,7 @@ function Start-UiBridge {
                 'jobList' {
                     $list = @()
                     foreach ($j in @($script:UiJobs.Values)) {
+                        if ($j.hidden) { continue }
                         $l = $j.last
                         $list += [pscustomobject]@{
                             id = $j.id; cmd = $j.cmd; done = [bool]$j.done; active = (-not $j.done)
@@ -14887,6 +15798,70 @@ function Start-UiBridge {
                     }
                     $list = @($list | Sort-Object -Property @{ Expression = { if ($_.active) { 0 } else { 1 } } }, @{ Expression = { $_.id }; Descending = $true })
                     Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ jobs = $list; count = $list.Count }) })
+                }
+                'appUpdateInfo' {
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = (Get-AppUpdateInfo) })
+                }
+                'appUpdateCheck' {
+                    $force = [bool]$req.force
+                    $running = Get-AppUpdateRunningJob @('appUpdateCheck')
+                    if ($running) {
+                        Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ started = $false; running = $true; data = (Get-AppUpdateInfo) }) })
+                    } else {
+                        $info = Get-AppUpdateInfo
+                        if ((-not $force) -and (-not $info.shouldAutoCheck)) {
+                            Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ started = $false; skipped = $true; data = $info }) })
+                        } else {
+                            $s = Get-AppUpdateState
+                            $jobId = Start-UiJob 'appUpdateCheck' ([pscustomobject]@{ current = [string]$script:AppVersion; autoDownload = [bool]$s.autoDownload; auto = (-not $force) }) -Hidden
+                            Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ started = $true; jobId = $jobId; data = (Get-AppUpdateInfo) }) })
+                        }
+                    }
+                }
+                'appUpdateDownload' {
+                    $info = Get-AppUpdateInfo
+                    if ($info.downloaded) {
+                        Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ started = $false; done = $true; data = $info }) })
+                    } elseif ($info.downloadRunning) {
+                        Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ started = $false; running = $true; data = $info }) })
+                    } elseif (-not $info.latest) {
+                        Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ started = $false; upToDate = $true; data = $info }) })
+                    } else {
+                        $lat = $info.latest
+                        $jobId = Start-UiJob 'appUpdateDownload' ([pscustomobject]@{
+                            version = [string]$lat.version; url = [string]$lat.assetUrl; size = [long]$lat.assetSize
+                            sha256 = [string]$lat.assetSha256; assetName = [string]$lat.assetName; current = [string]$script:AppVersion
+                        }) -Hidden
+                        Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{ started = $true; jobId = $jobId; data = (Get-AppUpdateInfo) }) })
+                    }
+                }
+                'appUpdateApply' {
+                    $r = $null
+                    try {
+                        $r = Invoke-AppUpdateApply
+                    } catch {
+                        $msg = [string]$_.Exception.Message
+                        $code = ''
+                        if ($msg -match '^([A-Z][A-Z0-9_]+)\|') { $code = $Matches[1]; $msg = $msg.Substring($Matches[0].Length) }
+                        $r = [pscustomobject]@{ ok = $false; code = $code; message = $msg }
+                    }
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = $r })
+                }
+                'appUpdateAck' {
+                    $s = Get-AppUpdateState
+                    $ver = [string]$req.version
+                    if ($s.pending) { $ver = [string]$s.pending.version }
+                    if ($ver) { $s.lastShownVersion = $ver }
+                    $s.pending = $null
+                    Save-AppUpdateState $s
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = (Get-AppUpdateInfo) })
+                }
+                'appUpdateConfig' {
+                    $s = Get-AppUpdateState
+                    if ($req.PSObject.Properties['autoCheck'] -and ($null -ne $req.autoCheck)) { $s.autoCheck = [bool]$req.autoCheck }
+                    if ($req.PSObject.Properties['autoDownload'] -and ($null -ne $req.autoDownload)) { $s.autoDownload = [bool]$req.autoDownload }
+                    Save-AppUpdateState $s
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = (Get-AppUpdateInfo) })
                 }
                 'envCheck' {
                     Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = (Get-EnvCheck) })

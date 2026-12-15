@@ -1,6 +1,6 @@
 {
     "schema":  1,
-    "generatedAt":  "2026-12-15T10:34:58+08:00",
+    "generatedAt":  "2026-12-15T12:29:31+08:00",
     "note":  "内置离线包的完整性基线。sha256 与 size 由发布构建生成，运行时用于判断「下载/解压损坏」还是「杀软隔离」。",
     "components":  {
                        "launcher":  "2.5.0",
@@ -30,13 +30,25 @@
                          "kind":  "zzmi-plugin",
                          "file":  "ZZMI-Plugin-1.5.3.zip",
                          "version":  "1.5.3",
-                         "size":  3813086,
-                         "sha256":  "d0a1bd5609b9a5d2bcebe0caf486ff175aa98b017b5303d7c0e61d8c193cb88f",
+                         "size":  4267267,
+                         "sha256":  "1283a9afd47308296dbe95a41b82262db7f0e9f28580101208e22af9fd6e7399",
                          "required":  [
+                                          "3dmloader.dll",
                                           "d3d11.dll",
                                           "d3dcompiler_47.dll",
                                           "d3dx.ini",
                                           "Core/ZZMI/help.ini"
+                                      ]
+                     },
+                     {
+                         "id":  "libsmanifest",
+                         "kind":  "json",
+                         "file":  "Manifest.json",
+                         "version":  "1.4.6",
+                         "size":  567,
+                         "sha256":  "480fd0a39863cdb749f252b7ff6cf507dda5590b09c80290a50d70b9a83174ce",
+                         "required":  [
+
                                       ]
                      }
                  ]

@@ -615,7 +615,7 @@ body.glass-on .app:before{background:linear-gradient(180deg,rgba(var(--g-rgb),ca
     </div>
   </div>
   <div class="top">
-<div class="brand"><button class="mark" id="btnOneDragon" title="绝区零一条龙 · 仅提供安装包 / 自动识别 / 一键打开"><img src="onedragon-icon.png" alt="绝区零一条龙"><span class="markArrow">▾</span></button><b>ZZZ</b><span>MOD MANAGER · V1.4.6</span></div>
+<div class="brand"><button class="mark" id="btnOneDragon" title="绝区零一条龙 · 仅提供安装包 / 自动识别 / 一键打开"><img src="onedragon-icon.png" alt="绝区零一条龙"><span class="markArrow">▾</span></button><b>ZZZ</b><span>MOD MANAGER · V1.4.7</span></div>
     <div class="search">
       <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" stroke-width="2"/><path d="M20 20l-3.5-3.5" stroke-width="2"/></svg>
       <input id="q" placeholder="搜索 MOD 名称 / 作者 / 文件夹…">
@@ -1130,7 +1130,7 @@ let lastLaunchAnim = '';
 })();
 
 /* ---------------- 后端调用（1.4.0）：按命令设超时 + 事件订阅 ---------------- */
-const API_TIMEOUT = { iconSync: 60000, gbDetail: 30000, gbFeed: 45000, gbCategories: 25000, gbList: 60000, wallpapers: 60000, envCheck: 60000, diagExport: 90000, settingsInfo: 20000, gbTranslate: 20000, gbSiteCheck: 90000, jobList: 15000, jobCancel: 15000, xxmiInfo: 10000, xxmiDiag: 20000, xxmiInstall: 20000, xxmiShortcut: 10000 };
+const API_TIMEOUT = { iconSync: 60000, gbDetail: 30000, gbFeed: 45000, gbCategories: 25000, gbList: 60000, wallpapers: 60000, envCheck: 60000, diagExport: 90000, settingsInfo: 20000, gbTranslate: 20000, gbSiteCheck: 90000, jobList: 15000, jobCancel: 15000, xxmiInfo: 10000, xxmiDiag: 20000, xxmiInstall: 20000, xxmiShortcut: 10000, appUpdateInfo: 10000, appUpdateCheck: 15000, appUpdateDownload: 15000, appUpdateApply: 30000 };
 const apiSubs = new Map();
 function apiOn(name, fn){
   if(!apiSubs.has(name)) apiSubs.set(name, new Set());
@@ -1153,7 +1153,7 @@ function api(cmd, args, opt){
 
 window.__zzzApi = function(o){
   if(!o) return;
-  if(o.ready){ setLive(true,'后端已连接 · PowerShell'); requestList(); reconcileJobs(); return; }
+  if(o.ready){ setLive(true,'后端已连接 · PowerShell'); requestList(); reconcileJobs(); setTimeout(()=>{ try{ loadAppUpdate(true, true); }catch(e){} }, 300); return; }
   if(o.event){
     if(o.event==='job' && o.jobId) rememberJobEvent(o);
     apiEmit(o.event, o);
@@ -3099,6 +3099,15 @@ function xxmiWarnHtml(info){
         + '<div style="margin-top:6px;font-size:12px;color:#e3d8c8">在下面选离线版或在线版重新部署一次即可补齐（不会动 MOD）。</div>'
         + '</div>';
   }
+  if(info.installed !== false && info.packageCacheOk === false){
+    const miss = (info.packageCacheMissing||[]).filter(Boolean);
+    h += '<div style="margin-top:12px;padding:10px 12px;border:1px solid #8a6b20;background:rgba(138,107,32,.14);border-radius:8px">'
+      + '<b style="color:#f0c860">启动缓存不完整（XXMI 会自己去 GitHub 下载，容易超时）</b>'
+      + (miss.length ? '<div style="margin-top:6px;font-size:12px">缺：'+miss.slice(0,8).map(esc).join('、')+(miss.length>8?' 等':'')+'</div>' : '')
+      + '<div style="margin-top:6px;font-size:12px;color:#e3d8c8">点一下「修复启动缓存」即可从本地离线包或已下载的缓存补齐，不需要重新下载整个 XXMI，也不会动 MOD。</div>'
+      + '<div style="margin-top:8px"><button class="btn ghost" id="xfixcache">🛠 修复启动缓存</button></div>'
+      + '</div>';
+  }
   if(info.manifest === false){
     h += '<div style="margin-top:12px;font-size:12px;color:#f0c860">开发版缺少内置清单 xxmi.manifest.json，已跳过哈希与文件清单校验。</div>';
   }
@@ -3118,6 +3127,7 @@ function xxmiDiagHtml(d){
   };
   addAsset('XXMI 便携包', d.portable);
   addAsset('ZZMI 插件包', d.plugin);
+  addAsset('运行库清单', d.libsManifest);
   if(d.manifest === false){
     h += '<div style="margin-top:10px;font-size:12px;color:#f0c860">完整性清单缺失或无法读取'
       + (d.manifestError ? '：'+esc(d.manifestError) : '') + '，无法核对离线包哈希与文件清单。</div>';
@@ -3128,6 +3138,13 @@ function xxmiDiagHtml(d){
       + '<b style="color:#f0c860">安装目录缺少关键文件</b>'
       + (miss.length ? '<div style="margin-top:4px;font-size:12px">缺：'+miss.slice(0,8).map(esc).join('、')+(miss.length>8?' 等':'')+'</div>' : '')
       + '<div style="margin-top:6px;font-size:12px">关掉本面板后，选离线版或在线版重新部署一次即可补齐。</div></div>';
+  }
+  if(d.installed && d.packageCacheOk === false){
+    const miss = (d.packageCacheMissing||[]).filter(Boolean);
+    h += '<div style="margin-top:10px;padding:8px 10px;border:1px solid #8a6b20;background:rgba(138,107,32,.14);border-radius:8px">'
+      + '<b style="color:#f0c860">启动缓存不完整</b>'
+      + (miss.length ? '<div style="margin-top:4px;font-size:12px">缺：'+miss.slice(0,8).map(esc).join('、')+(miss.length>8?' 等':'')+'</div>' : '')
+      + '<div style="margin-top:6px;font-size:12px">关掉本面板后点「修复启动缓存」即可补齐，不需要重新下载。</div></div>';
   }
   const av = d.antivirus || {};
   if(av.Detected){
@@ -3140,7 +3157,9 @@ function xxmiDiagHtml(d){
   }
   if(!h){
     h = '<div style="margin-top:10px;font-size:12px;color:#b7f04a">离线包校验通过'
-      + (d.installed ? '，安装目录关键文件齐全' : '') + '，未发现内置包损坏或文件缺失。</div>';
+      + (d.installed ? '，安装目录关键文件齐全' : '')
+      + (d.installed && d.packageCacheOk !== false ? '，启动缓存完整' : '')
+      + '，未发现内置包损坏或文件缺失。</div>';
   }
   return h;
 }
@@ -3329,6 +3348,19 @@ async function openXxmiPanel(opt){
   });
   const xpick = $('#xpick');
   if(xpick) xpick.addEventListener('click', ()=>chooseFolder('xpath','选择 XXMI 安装目录'));
+  const xfix = $('#xfixcache');
+  if(xfix) xfix.addEventListener('click', async ()=>{
+    if(xfix.disabled) return;
+    xfix.disabled = true; xfix.textContent = '正在修复…';
+    try{
+      const rr = await api('xxmiFixCache');
+      toast('已修复 XXMI 启动缓存'+(rr && rr.packageCacheVersion ? '（运行库 '+rr.packageCacheVersion+'）' : ''));
+      await openXxmiPanel({quiet:true});
+    }catch(err){
+      toast('修复启动缓存失败：'+String((err&&err.message)||err).replace(/^[A-Z][A-Z0-9_]+\|/, ''), true);
+      xfix.disabled = false; xfix.textContent = '🛠 修复启动缓存';
+    }
+  });
   const xmk = $('#xmkSc');
   if(xmk) xmk.addEventListener('click', async ()=>{
     if(xmk.disabled) return;
@@ -3371,6 +3403,201 @@ async function openXxmiPanel(opt){
   });
 }
 $('#btnXxmi').addEventListener('click', ()=>{ openXxmiPanel(); });
+
+/* ---------------- 软件更新：实时追踪 GitHub 发布（1.4.7） ---------------- */
+let appUpd = { info:null, progress:null, checking:false, downloading:false, applying:false, loading:false, notesShown:false };
+function appUpdateError(e){ return String((e && e.message) || e || '').replace(/^[A-Z][A-Z0-9_]+\|/, ''); }
+function appUpdateProgressHtml(){
+  const p = appUpd.progress || (appUpd.info && appUpd.info.progress);
+  if(!p && !(appUpd.info && (appUpd.info.checkRunning || appUpd.info.downloadRunning || appUpd.checking || appUpd.downloading))) return '';
+  const pct = p ? Number(p.pct) : 0;
+  const indet = !p || !(pct >= 0 && pct <= 100);
+  let line = (p && (p.message || p.stage)) || (appUpd.info && appUpd.info.checkRunning ? '正在查询 GitHub 最新发布…' : '准备中…');
+  if(p && p.bytes > 0){ line += ' · ' + fmtSize(p.bytes); if(p.total > 0) line += ' / ' + fmtSize(p.total); if(p.speed > 0) line += ' · ' + fmtSpeed(p.speed); }
+  return '<div style="margin-top:8px"><div style="font-size:12px;color:#c9c2b2">'+esc(line)+'</div>'
+    + '<div style="height:7px;background:rgba(255,255,255,.08);border-radius:99px;overflow:hidden;margin-top:6px"><div id="updBarFill" style="height:100%;width:'+(indet?'36%':Math.max(0,Math.min(100,pct))+'%')+';background:#67DCE7;transition:width .2s"></div></div></div>';
+}
+function appUpdateStatusText(info){
+  const i = info || appUpd.info; if(!i) return '读取中…';
+  if(i.checkRunning || appUpd.checking) return '正在检查更新…';
+  if(i.downloadRunning || appUpd.downloading) return '正在下载新版本…';
+  if(i.downloaded) return '新版本 v' + i.downloaded.version + ' 已下载，可安装';
+  if(i.latest) return '发现新版本 v' + i.latest.version;
+  if(i.lastCheckError) return '检查失败';
+  if(i.lastCheckAt) return '已是最新版本';
+  return '尚未检查';
+}
+function renderMarkdownSafe(text){
+  const inline = t => t.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code style="padding:0 4px;border-radius:4px;background:rgba(255,255,255,.1)">$1</code>');
+  const lines = esc(String(text || '')).split(/\r?\n/);
+  let html = '', inList = false;
+  for(const raw of lines){
+    const line = raw.replace(/\s+$/, '');
+    const lm = line.match(/^\s*[-*]\s+(.*)$/);
+    if(lm){ if(!inList){ html += '<ul style="margin:6px 0 6px 18px;padding:0">'; inList = true; } html += '<li style="margin:3px 0">' + inline(lm[1]) + '</li>'; continue; }
+    if(inList){ html += '</ul>'; inList = false; }
+    const hm = line.match(/^(#{1,4})\s+(.*)$/);
+    if(hm){ html += '<div style="margin:10px 0 4px;font-weight:700;font-size:' + (hm[1].length <= 2 ? '14' : '13') + 'px">' + inline(hm[2]) + '</div>'; continue; }
+    if(!line.trim()){ html += '<div style="height:6px"></div>'; continue; }
+    html += '<div style="margin:3px 0;line-height:1.65">' + inline(line) + '</div>';
+  }
+  if(inList) html += '</ul>';
+  return html;
+}
+function renderAppUpdatePanelHtml(){
+  const i = appUpd.info;
+  if(!i) return '<div style="font-size:12px;color:#9a9488">正在读取更新状态…</div>';
+  const busy = !!(i.checkRunning || i.downloadRunning || appUpd.checking || appUpd.downloading || appUpd.applying);
+  let h = '<div style="font-size:12px;line-height:1.75">';
+  h += '<div>当前版本：<b>v' + esc(i.current) + '</b>　<span style="color:#9a9488">仓库：</span><a href="javascript:void(0)" id="updOpenPage" style="color:#67DCE7;text-decoration:underline">' + esc(i.repo) + '</a></div>';
+  h += '<div>状态：<b style="color:' + (i.latest ? '#f0c860' : '#c9c2b2') + '">' + esc(appUpdateStatusText(i)) + '</b></div>';
+  if(i.lastCheckAt) h += '<div style="color:#9a9488">上次检查：' + esc(String(i.lastCheckAt).replace('T',' ').replace(/\.\d+.*$/, '')) + '</div>';
+  h += '<div id="updProg">' + appUpdateProgressHtml() + '</div>';
+  if(i.lastCheckError) h += '<div style="margin-top:8px;color:#ff9b8f">检查更新失败：' + esc(appUpdateError(i.lastCheckError)) + '</div>';
+  if(i.lastDownloadError) h += '<div style="margin-top:8px;color:#ff9b8f">下载失败：' + esc(appUpdateError(i.lastDownloadError)) + '</div>';
+  if(i.lastApply && i.lastApply.ok === false && i.lastApply.error) h += '<div style="margin-top:8px;color:#ff9b8f">上次更新未完成：' + esc(i.lastApply.error) + '</div>';
+  if(i.latest){
+    const L = i.latest;
+    h += '<div style="margin-top:12px;padding:10px 12px;border:1px solid rgba(240,200,96,.35);background:rgba(240,200,96,.08);border-radius:8px">'
+      + '<div><b style="color:#f0c860">新版本 v' + esc(L.version) + '</b><span style="color:#9a9488">　' + esc(String(L.publishedAt || '').replace('T',' ').replace('Z','')) + '　安装包 ' + esc(fmtSize(L.assetSize)) + '</span></div>'
+      + '<div style="margin-top:6px;font-size:12px;color:#9a9488">安装包：' + esc(L.assetName) + '（下载后会校验大小与 SHA-256）</div>';
+    if(i.latestNotes) h += '<div style="margin-top:8px;max-height:240px;overflow:auto;padding:8px 10px;border:1px solid rgba(255,255,255,.1);border-radius:8px;background:rgba(0,0,0,.18)">' + renderMarkdownSafe(i.latestNotes) + '</div>';
+    h += '</div>';
+  }
+  if(i.downloaded){
+    h += '<div style="margin-top:10px;padding:8px 10px;border:1px solid rgba(103,220,231,.35);background:rgba(103,220,231,.08);border-radius:8px">'
+      + '<b style="color:#67DCE7">v' + esc(i.downloaded.version) + ' 已下载并通过校验</b>'
+      + '<div style="margin-top:4px;color:#9a9488">点「立即更新」会关闭管理器、静默覆盖安装并自动重新打开；MOD、设置和壁纸都会保留。</div></div>';
+  }
+  if(!i.latest && i.currentNotes){
+    h += '<details style="margin-top:12px"><summary style="cursor:pointer;color:#67DCE7">查看 v' + esc(i.current) + ' 更新说明</summary>'
+      + '<div style="margin-top:6px;max-height:220px;overflow:auto;padding:8px 10px;border:1px solid rgba(255,255,255,.1);border-radius:8px;background:rgba(0,0,0,.18)">' + renderMarkdownSafe(i.currentNotes) + '</div></details>';
+  }
+  h += '<div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">';
+  h += '<button class="btn" id="updCheck"' + (busy ? ' disabled' : '') + '>' + ((i.checkRunning || appUpd.checking) ? '正在检查…' : '检查更新') + '</button>';
+  if(i.latest && !i.downloaded) h += '<button class="btn" id="updDownload"' + (busy ? ' disabled' : '') + '>' + ((i.downloadRunning || appUpd.downloading) ? '正在下载…' : ('下载 v' + esc(i.latest.version))) + '</button>';
+  if(i.downloaded) h += '<button class="btn" id="updApply" style="background:#1f5a63;border-color:#67DCE7;color:#dffbff"' + (busy ? ' disabled' : '') + '>' + (appUpd.applying ? '正在启动更新…' : ('立即更新到 v' + esc(i.downloaded.version) + ' 并重启')) + '</button>';
+  h += '</div>';
+  h += '<div style="margin-top:12px;padding-top:10px;border-top:1px solid rgba(255,255,255,.1);display:flex;flex-direction:column;gap:6px">'
+    + '<label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="updAutoCheck"' + (i.autoCheck ? ' checked' : '') + '> 启动后自动检查 GitHub 最新版本（每 30 分钟最多一次）</label>'
+    + '<label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="updAutoDownload"' + (i.autoDownload ? ' checked' : '') + '> 发现新版本后在后台自动下载（不会自动安装）</label>'
+    + '</div>';
+  h += '<div style="margin-top:8px;color:#9a9488">更新包来自 GitHub 发布页的 ZZZModManager-Setup-*.exe，下载走镜像加速并校验 SHA-256；安装时如果管理器装在需要管理员权限的目录，会提示你手动运行安装包。</div>';
+  h += '</div>';
+  return h;
+}
+function appUpdatePanelOpen(){
+  const m = $('#modal'); const t = $('#mTitle');
+  return !!(m && m.classList.contains('open') && t && t.textContent === '软件更新');
+}
+function bindAppUpdatePanel(){
+  const i = appUpd.info; if(!i) return;
+  const on = (id, fn)=>{ const el = $('#' + id); if(el) el.addEventListener('click', fn); };
+  on('updCheck', ()=>runAppUpdateCheck(true));
+  on('updDownload', ()=>runAppUpdateDownload());
+  on('updApply', ()=>runAppUpdateApply());
+  on('updOpenPage', ()=>post({cmd:'openUrl', url:i.pageUrl}));
+  const ac = $('#updAutoCheck'); if(ac) ac.addEventListener('change', ()=>saveAppUpdateConfig({autoCheck: ac.checked}));
+  const ad = $('#updAutoDownload'); if(ad) ad.addEventListener('change', ()=>saveAppUpdateConfig({autoDownload: ad.checked}));
+}
+function refreshAppUpdatePanel(soft){
+  if(!appUpdatePanelOpen()) return;
+  if(soft){ const cur = $('#updProg'); if(cur){ cur.innerHTML = appUpdateProgressHtml(); return; } }
+  const body = $('#mBody'); if(!body) return;
+  body.innerHTML = renderAppUpdatePanelHtml();
+  bindAppUpdatePanel();
+}
+function openAppUpdatePanel(){
+  if(!appUpd.info) openModal('软件更新', '<div style="font-size:12px;color:#9a9488">正在读取更新状态…</div>', false);
+  else openModal('软件更新', renderAppUpdatePanelHtml(), false);
+  bindAppUpdatePanel();
+  loadAppUpdate(false, true);
+}
+function showAppUpdateNotes(p){
+  if(!p) return;
+  const body = '<div style="font-size:12px;line-height:1.6"><div style="margin-bottom:8px;color:#b7f04a">已更新到 <b>v' + esc(p.version) + '</b>，以下是本次更新内容：</div>'
+    + '<div style="max-height:320px;overflow:auto;padding:10px;border:1px solid rgba(255,255,255,.12);border-radius:8px;background:rgba(0,0,0,.18)">' + renderMarkdownSafe(p.notes || '（本次发布没有附带说明）') + '</div>'
+    + '<div style="margin-top:8px;color:#9a9488">以后也可以在「更多功能 → 软件更新」里补看版本说明。</div></div>';
+  openModal('已更新到 v' + p.version, body, '知道了', async ()=>{
+    try{ const info = await api('appUpdateAck', {version:p.version}); if(info) appUpd.info = info; }catch(e){}
+    closeModal();
+    refreshAppUpdatePanel(false);
+  });
+}
+async function loadAppUpdate(silent, allowAutoCheck){
+  if(appUpd.loading) return null;
+  appUpd.loading = true;
+  try{
+    const info = await api('appUpdateInfo');
+    if(!info) return null;
+    appUpd.info = info;
+    refreshAppUpdatePanel(false);
+    if(info.pending && !appUpd.notesShown && !appUpdatePanelOpen()){ appUpd.notesShown = true; showAppUpdateNotes(info.pending); }
+    else if(info.pending && !appUpd.notesShown && appUpdatePanelOpen()){ appUpd.notesShown = true; }
+    if(info.shouldAutoCheck && allowAutoCheck && !appUpd.checking){ runAppUpdateCheck(false); }
+    return info;
+  }catch(e){ if(!silent) toast('读取更新状态失败：' + appUpdateError(e), true); return null; }
+  finally{ appUpd.loading = false; }
+}
+async function runAppUpdateCheck(force){
+  if(appUpd.checking) return;
+  appUpd.checking = true; refreshAppUpdatePanel(false);
+  try{
+    const r = await api('appUpdateCheck', {force: !!force});
+    if(r && r.data) appUpd.info = r.data;
+    if(r && r.started) toast('正在检查 GitHub 最新版本…');
+    else if(r && r.skipped) toast('刚刚检查过，当前已经是最新版本');
+    refreshAppUpdatePanel(false);
+  }catch(e){ toast('检查更新失败：' + appUpdateError(e), true); }
+  finally{ appUpd.checking = false; refreshAppUpdatePanel(false); }
+}
+async function runAppUpdateDownload(){
+  if(appUpd.downloading) return;
+  appUpd.downloading = true; refreshAppUpdatePanel(false);
+  try{
+    const r = await api('appUpdateDownload');
+    if(r && r.data) appUpd.info = r.data;
+    if(r && r.started) toast('开始下载更新安装包…');
+    refreshAppUpdatePanel(false);
+  }catch(e){ toast('下载更新失败：' + appUpdateError(e), true); }
+  finally{ appUpd.downloading = false; refreshAppUpdatePanel(false); }
+}
+async function runAppUpdateApply(){
+  if(appUpd.applying) return;
+  const i = appUpd.info; if(!i || !i.downloaded) return;
+  appUpd.applying = true; refreshAppUpdatePanel(false);
+  try{
+    const r = await api('appUpdateApply');
+    if(r && r.ok){
+      toast('正在关闭管理器并更新到 v' + (r.version || i.downloaded.version) + '…');
+      setTimeout(()=>{ try{ post({cmd:'winClose'}); }catch(e){} }, 900);
+      return;
+    }
+    appUpd.applying = false;
+    toast('更新失败：' + ((r && r.message) ? r.message : '未知错误'), true);
+    refreshAppUpdatePanel(false);
+  }catch(e){ appUpd.applying = false; toast('更新失败：' + appUpdateError(e), true); refreshAppUpdatePanel(false); }
+}
+async function saveAppUpdateConfig(patch){
+  try{
+    const info = await api('appUpdateConfig', patch);
+    if(info) appUpd.info = info;
+    refreshAppUpdatePanel(false);
+  }catch(e){ toast('保存更新设置失败：' + appUpdateError(e), true); loadAppUpdate(true, false); }
+}
+apiOn('appUpdate', o=>{
+  if(!o) return;
+  if(o.kind === 'progress'){ appUpd.progress = o; refreshAppUpdatePanel(true); return; }
+  if(o.kind === 'done'){
+    appUpd.progress = null; appUpd.checking = false; appUpd.downloading = false;
+    if(o.data) appUpd.info = o.data;
+    if(o.phase === 'error' && o.message) toast('软件更新失败：' + appUpdateError(o.message), true);
+    else if(o.cmd === 'appUpdateCheck' && appUpd.info && appUpd.info.latest) toast('发现新版本 v' + appUpd.info.latest.version);
+    else if(o.cmd === 'appUpdateDownload' && appUpd.info && appUpd.info.downloaded) toast('v' + appUpd.info.downloaded.version + ' 已下载并通过校验');
+    refreshAppUpdatePanel(false);
+  }
+});
+
 
 /* ---------------- 首页：GameBanana 浏览 ---------------- */
 let homePage=1, homeCat=0, homeR18='sfw', homeCatsLoaded=false, currentView='browse';
@@ -3816,6 +4043,7 @@ document.querySelectorAll('#navTabs button').forEach(b=>b.onclick=()=>setView(b.
 $('#btnMore').addEventListener('click', ()=>{
   openModal('更多功能', `
     <div class="menuRows" style="display:flex;flex-direction:column;gap:6px">
+      <button class="menuRow" data-appupd="1"><b>软件更新</b><span id="mbUpd">实时追踪 GitHub 发布，下载校验后一键更新</span></button>
       <button class="menuRow" data-target="btnXxmi"><b>部署 XXMI</b><span>离线内置包或在线下载最新版，可随时互相切换</span></button>
       <button class="menuRow" data-target="btnSettings"><b>设置</b><span>Mods / 临时 / 备份目录，备份保留天数</span></button>
       <button class="menuRow" data-anim="1"><b>开场与启动动画</b><span>开场动画、启动游戏动画分开设置；选 1 个固定，选多个随机</span></button>
@@ -3827,7 +4055,9 @@ $('#btnMore').addEventListener('click', ()=>{
       <button class="menuRow" data-diag="1"><b>导出诊断包</b><span>把环境信息、设置（已脱敏）和最近日志打包，反馈问题时附上</span></button>
     </div>`, false);
   api('backupInfo').then(d=>{ const el=$('#mbk'); if(el) el.textContent=d.count+' 个 / '+d.totalMB+' MB'; }).catch(()=>{});
+  const apSub = $('#mbUpd'); if(apSub && appUpd.info) apSub.textContent = appUpdateStatusText(appUpd.info);
   document.querySelectorAll('.menuRow').forEach(b=>b.onclick=()=>{
+    if(b.dataset.appupd){ closeModal(); openAppUpdatePanel(); return; }
     if(b.dataset.anim){ closeModal(); openAnimationSettings(); return; }
     if(b.dataset.env){ closeModal(); showEnvCheck(); return; }
     if(b.dataset.diag){ closeModal(); exportDiag(); return; }
@@ -4086,6 +4316,9 @@ function requestList(){ if(requested) return; requested = true; loadList(); reco
 setLive(false,'等待后端…');
 /* 后端起来后会推 ready；万一没收到，8 秒兜底自己拉一次 */
 setTimeout(requestList, 8000);
+setTimeout(()=>{ try{ loadAppUpdate(true, true); }catch(e){} }, 3500);
+setInterval(()=>{ if(!document.hidden && backendReady) loadAppUpdate(true, true); }, 15*60*1000);
+document.addEventListener('visibilitychange', ()=>{ if(!document.hidden && backendReady) loadAppUpdate(true, true); });
 setInterval(()=>{ if(!document.hidden && backendReady) reconcileJobs(); }, 4000);
 document.addEventListener('visibilitychange', ()=>{ if(!document.hidden && backendReady) reconcileJobs(); });
 </script>

@@ -1,0 +1,8 @@
+{
+    "version": "1.4.6",
+    "signatures": {
+        "3dmloader.dll": "MGUCMQCnH4nf/YsQk7rP+I/enUa5/2rycHLyUmLaj3y1AEFLwbltmxD+6Wsa76ZuwzlChxsCMEMk9yDLIGW20RNd08cVFlFHfEfnfCiVvDXUBgB3oC0KXscFPIlRqBHnPK/hlNUJ1w==",
+        "d3d11.dll": "MGUCMH8zMpmq09mxuXMTsHQdDRvZ9gyEgwvx/tdUY6vAja45LWAi5Wrbs5Z9nsyaA4iyzgIxAIKPWWcj9Sdg105qxgJeUoywtblixtS9lhmXna7RXP055t2sU1HRf4O7p1TKRRVVEg==",
+        "d3dcompiler_47.dll": "MGYCMQDPDWwdEJAphmZDeJw2zCxTIAQ11mPeqitU6lDacdvjV1wrJZdF7rnEwKO+Mzt357UCMQCdN//SWzq8ElH3IISuRmDch1IceKNrZXhl0/d0Duz/ME+C+eprX0vXZriTqvy6TqU="
+    }
+}

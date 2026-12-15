@@ -12,7 +12,7 @@ $Build = Join-Path $Root 'build'
 $Stage = Join-Path $Build 'stage'
 $Dist = Join-Path $Root 'dist'
 $Payload = Join-Path $Build 'payload.zip'
-$Setup = Join-Path $Dist '绝区零MOD管理器-安装程序-v1.4.6.exe'
+$Setup = Join-Path $Dist '绝区零MOD管理器-安装程序-v1.4.7.exe'
 $Csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 
 function Invoke-Csc([string[]]$Arguments) {
@@ -63,6 +63,8 @@ $portable = $xxmiFiles | Where-Object { $_.Name -like 'XXMI-Launcher-Portable-*.
 if (-not $portable) { throw "缺少 XXMI 便携包（需大于 20MB）：$XxmiDir" }
 $plugin = $xxmiFiles | Where-Object { $_.Name -like 'ZZMI-Plugin-*.zip' -and $_.Length -gt 1MB } | Select-Object -First 1
 if (-not $plugin) { throw "缺少 ZZMI 插件包（需大于 1MB）：$XxmiDir" }
+$libsManifestFile = Get-Item -LiteralPath (Join-Path $XxmiDir 'Manifest.json') -ErrorAction SilentlyContinue
+if (-not $libsManifestFile) { throw "缺少 XXMI 运行库清单 Manifest.json：$XxmiDir" }
 
 # 完整性清单：按实际随包的 zip 现算 size / sha256，运行时用它区分「包损坏」与「被杀软隔离」
 $xxmiManifest = Join-Path $XxmiDir 'xxmi.manifest.json'
@@ -84,28 +86,40 @@ if (Test-Path -LiteralPath $xxmiManifest) {
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $xxmiPackages = @()
 foreach ($spec in @(
-        [pscustomobject]@{ Id = 'portable'; Kind = 'xxmi-launcher'; Zip = $portable },
-        [pscustomobject]@{ Id = 'plugin'; Kind = 'zzmi-plugin'; Zip = $plugin })) {
+        [pscustomobject]@{ Id = 'portable'; Kind = 'xxmi-launcher'; Zip = $portable; Json = $null },
+        [pscustomobject]@{ Id = 'plugin'; Kind = 'zzmi-plugin'; Zip = $plugin; Json = $null },
+        [pscustomobject]@{ Id = 'libsmanifest'; Kind = 'json'; Zip = $libsManifestFile; Json = $true })) {
     $required = @($xxmiRequired[$spec.Id])
-    if ($required.Count -eq 0) { throw ("完整性清单缺少 " + $spec.Id + " 的 required 列表：" + $xxmiManifest) }
-    $entries = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-    $zip = [IO.Compression.ZipFile]::OpenRead($spec.Zip.FullName)
-    try {
-        # 目录条目在 zip 里带结尾斜杠（Locale/Strings/），清单里写的是不带斜杠的路径
-        foreach ($en in $zip.Entries) { [void]$entries.Add((([string]$en.FullName -replace '\\', '/').TrimEnd('/'))) }
-    } finally { $zip.Dispose() }
-    $missing = @()
-    foreach ($r in $required) {
-        $want = (([string]$r) -replace '\\', '/').TrimEnd('/')
-        if (-not $entries.Contains($want)) { $missing += [string]$r }
-    }
-    if ($missing.Count -gt 0) {
-        throw ("离线包 " + $spec.Zip.Name + " 缺少清单要求的关键文件：" + ($missing -join '、'))
-    }
     $ver = ''
-    if ($spec.Zip.Name -match '(?i)v?(\d+(?:\.\d+){1,3})\.zip$') { $ver = $Matches[1] }
-    if ($spec.Id -eq 'portable') { $portableVer = $ver }
-    if ($spec.Id -eq 'plugin') { $pluginVer = $ver }
+    if ($spec.Json) {
+        # 官方 XXMI-Libs-Package 的 Manifest.json：不是压缩包，只校验 JSON 版本与 SHA-256
+        try { $jm = Get-Content -LiteralPath $spec.Zip.FullName -Raw -Encoding UTF8 | ConvertFrom-Json } catch { throw ("Manifest.json 无法解析：" + $_.Exception.Message) }
+        if ($spec.Zip.Name -match '(?i)v?(\d+(?:\.\d+){1,3})\.json$') { $ver = $Matches[1] }
+        if (-not $ver) { if ($jm.version -match '(\d+(?:\.\d+){1,3})') { $ver = $Matches[1] } }
+        foreach ($need in @('3dmloader.dll', 'd3d11.dll', 'd3dcompiler_47.dll')) {
+            $sigKeys = @($jm.signatures.PSObject.Properties.Name)
+            if ($sigKeys -notcontains $need) { throw ("Manifest.json 缺少运行库签名：" + $need) }
+        }
+    } else {
+        if ($required.Count -eq 0) { throw ("完整性清单缺少 " + $spec.Id + " 的 required 列表：" + $xxmiManifest) }
+        $entries = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        $zip = [IO.Compression.ZipFile]::OpenRead($spec.Zip.FullName)
+        try {
+            # 目录条目在 zip 里带结尾斜杠（Locale/Strings/），清单里写的是不带斜杠的路径
+            foreach ($en in $zip.Entries) { [void]$entries.Add((([string]$en.FullName -replace '\\', '/').TrimEnd('/'))) }
+        } finally { $zip.Dispose() }
+        $missing = @()
+        foreach ($r in $required) {
+            $want = (([string]$r) -replace '\\', '/').TrimEnd('/')
+            if (-not $entries.Contains($want)) { $missing += [string]$r }
+        }
+        if ($missing.Count -gt 0) {
+            throw ("离线包 " + $spec.Zip.Name + " 缺少清单要求的关键文件：" + ($missing -join '、'))
+        }
+        if ($spec.Zip.Name -match '(?i)v?(\d+(?:\.\d+){1,3})\.zip$') { $ver = $Matches[1] }
+        if ($spec.Id -eq 'portable') { $portableVer = $ver }
+        if ($spec.Id -eq 'plugin') { $pluginVer = $ver }
+    }
     $xxmiPackages += [pscustomobject]@{
         id       = $spec.Id
         kind     = $spec.Kind
@@ -116,6 +130,7 @@ foreach ($spec in @(
         required = $required
     }
 }
+$libsManifestVer = [string](($xxmiPackages | Where-Object { $_.id -eq 'libsmanifest' } | Select-Object -First 1).version)
 if ($xxmiComponents) {
     $compLauncher = [string]$xxmiComponents.launcher
     $compLibs = [string]$xxmiComponents.libs
@@ -123,6 +138,7 @@ if ($xxmiComponents) {
     if (-not $compLauncher -or -not $compLibs -or -not $compZzmi) { throw '完整性清单 components 必须包含 launcher、libs、zzmi 三个版本。' }
     if ($compLauncher -ne $portableVer) { throw ("完整性清单 components.launcher=" + $compLauncher + " 与便携包版本 " + $portableVer + " 不一致。") }
     if ($compZzmi -ne $pluginVer) { throw ("完整性清单 components.zzmi=" + $compZzmi + " 与插件包版本 " + $pluginVer + " 不一致。") }
+    if ($compLibs -ne $libsManifestVer) { throw ("完整性清单 components.libs=" + $compLibs + " 与 Manifest.json 版本 " + $libsManifestVer + " 不一致。") }
 }
 $manifestFields = [ordered]@{
     schema      = 1
@@ -285,7 +301,7 @@ $installerArgs += Join-Path $Src 'installer.cs'
 Invoke-Csc $installerArgs
 
 $stageCount = @(Get-ChildItem -LiteralPath $Stage -Recurse -File).Count
-$expectCount = 33 + $rgcCount
+$expectCount = 29 + $xxmiFiles.Count + $rgcCount
 if ($stageCount -ne $expectCount) { throw "安装载荷应为 $expectCount 个文件（含网页壳、RGC 扩展与离线资源），实际为 $stageCount 个。" }
 $setupSize = (Get-Item -LiteralPath $Setup).Length
 if ($setupSize -lt 150MB) { throw "安装包只有 $([math]::Round($setupSize/1MB,1)) MB，离线资源没打进去。" }

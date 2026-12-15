@@ -185,12 +185,30 @@ foreach ($f in 'd3d11.dll','d3dcompiler_47.dll','d3dx.ini','Core\ZZMI\help.ini')
 - 内置离线包是纯静态 zip，不联网、不写系统目录；部署只动 `%LOCALAPPDATA%\Programs\XXMI Launcher`，删掉该目录即可完全还原。
 - MOD 位于 `ZZMI\Mods`，重新部署不会覆盖；卸载插件时管理器会把它们保留下来。
 
-## 八、v1.4.6：离线 / 在线双模式部署与切换（2026-12-15）
+## 八、v1.4.7：XXMI 启动缓存（Resources\\Packages\\XXMI）与启动自动下载超时修复（2026-12-15）
+
+**现象**：XXMI Launcher 启动后弹出「XXMI 软件包下载失败」，报 `HTTPSConnectionPool(host='github.com', port=443): Max retries exceeded ... Connection to github.com timed out. (connect timeout=10)`，目标是 `SpectrumQT/XXMI-Libs-Package/releases/download/v1.4.6/XXMI-PACKAGE-v1.4.6.zip`；即使本地已经装好运行库 1.4.6，每次启动仍会重试下载。
+
+**根因**：
+- XXMI Launcher 判断运行库是否已安装，看的是自己缓存的包目录 `<XXMI 根>\\Resources\\Packages\\XXMI\\d3d11.dll`，并读取同目录的 `Manifest.json` 校验签名；它不会查看 `ZZMI\\d3d11.dll`。管理器之前只把运行库 DLL 解压到 `ZZMI`，`Resources\\Packages\\XXMI` 和 `Manifest.json` 都不存在，所以已装版本始终为空，每次启动都认为需要下载。
+- `XXMI Launcher Config.json` 里 `Launcher.auto_update` 默认是 `true`，而 XXMI Launcher 用的是 Python requests，不遵循系统代理；网络访问 GitHub 受限时就会卡在 10 秒超时后报错。
+
+**修复**：
+- 管理器离线/在线部署 XXMI 时，都把 `3dmloader.dll`、`d3d11.dll`、`d3dcompiler_47.dll` 和官方 `Manifest.json` 写入 `<XXMI 根>\\Resources\\Packages\\XXMI\\`（新增 `Write-XxmiPackageCache`）；写入前校验 `Manifest.json` 的 version 与运行库版本一致、且包含三个 DLL 的签名。这四个文件纳入托管清单与「检查文件与杀软记录」。
+- `Set-XxmiConfig` 把 `Launcher.auto_update` 设为 `false`，由管理器统一负责更新；在线重装/切换时依然会更新 Launcher 与运行库。
+- 内置离线 `ZZMI-Plugin-1.5.3.zip` 重新由官方 `XXMI-PACKAGE-v1.4.6.zip`（3 个 DLL）与官方 `ZZMI-PACKAGE-v1.5.3.zip` 合并，补上之前缺失的 `3dmloader.dll`；`assets\\xxmi\\Manifest.json` 随安装包内置（v1.4.6，sha256 `480fd0a39863cdb749f252b7ff6cf507dda5590b09c80290a50d70b9a83174ce`），`xxmi.manifest.json` 新增 `libsmanifest` 包。
+- 在线计划新增 Libs 发布里的 `Manifest.json` 资产，缓存为 `Manifest-<版本>.json`，并按 API digest 校验。
+- `Get-XxmiDeployInfo` / `Get-XxmiDiagnostics` 新增 `packageCacheOk`、`packageCacheMissing`；部署面板若发现已安装但启动缓存不完整，会给出黄色提示与「🛠 修复启动缓存」（`xxmiFixCache`），从本地离线包或在线缓存补齐四个文件，不重新下载整个 XXMI。
+- 修复来源状态误报：Launcher 2.5.0 与状态记录的 2.5.0.0 改用版本号数值比较，不再提示「来源过期」。
+
+**验证**：部署后 `<XXMI 根>\\Resources\\Packages\\XXMI\\` 应同时存在 3 个 DLL 和 `Manifest.json`，其中 `Manifest.json` 的 `version` 为 `1.4.6`；`XXMI Launcher Config.json` 中 `Launcher.auto_update` 为 `false`；启动 XXMI Launcher 后 `XXMI Launcher Log.txt` 不再出现下载 XXMI-PACKAGE 的记录，`ZZMI\\Mods` 数量不变。
+
+## 九、v1.4.6：离线 / 在线双模式部署与切换（2026-12-15）
 
 **需求**：安装包继续内置离线资源（离线可用），同时支持联网下载最新版 XXMI；一键部署时二选一，装完自动显示已安装，桌面快捷方式必须生成，两种方式共用同一安装目录且不冲突，装好后随时可以切换离线版/在线版。
 
 **实现**：
-- 内置离线包保持不变：`assets\xxmiXXMI-Launcher-Portable-2.5.0.zip` + `ZZMI-Plugin-1.5.3.zip`（含 1.4.6 运行库）+ 配置模板 + `xxmi.manifest.json`。清单新增 `components`（launcher 2.5.0 / libs 1.4.6 / zzmi 1.5.3），构建时与实际 zip 版本交叉校验；离线版仍按原清单做大小、SHA-256 与必需条目校验。
+- 内置离线包保持不变：`assets\xxmi\XXMI-Launcher-Portable-2.5.0.zip` + `ZZMI-Plugin-1.5.3.zip`（含 1.4.6 运行库）+ 配置模板 + `xxmi.manifest.json`。清单新增 `components`（launcher 2.5.0 / libs 1.4.6 / zzmi 1.5.3），构建时与实际 zip 版本交叉校验；离线版仍按原清单做大小、SHA-256 与必需条目校验。
 - 在线版从 GitHub 取三个最新发布：`SpectrumQT/XXMI-Launcher` 的 Portable zip、`SpectrumQT/XXMI-Libs-Package` 的 `XXMI-PACKAGE-*.zip`、`leotorrez/ZZMI-Package` 的 `ZZMI-PACKAGE-*.zip`。解析 `releases/latest` 的版本与资产，优先使用 API 给出的 `digest`（sha256）与 `size`；下载后逐个校验，哈希不符会删除并从官方地址直连重下一次。API 未给哈希时只走官方直连，仅校验大小与 zip 必需条目。在线版与离线版不同，运行库与 ZZMI 分两个包，安装时分别合入。
 - 下载缓存放在 `%LOCALAPPDATA%\ZZZModManager\cache\xxmi\`（不放进 `assets\xxmi`，避免被离线扫描器误认）。同一版本缓存校验通过会直接复用；在线部署成功后清理不属于本次三个包的文件；切回离线不动缓存。
 - 新增安装来源状态文件 `xxmi-install-state.json`（在程序目录，UTF-8 无 BOM、原子写）：记录 `root`、`source`（offline/online）、`launcherVersion`、`libsVersion`、`zzmiVersion`、`installedAt`、`shortcut` 与 `managed`（本次托管的 Launcher/ZZMI 文件相对路径，不含 Mods 和 `XXMI Launcher Config.json`）。状态只在其 root 与实际 Launcher 根一致时有效，否则来源显示「未知」；实际 ProductVersion 与记录不一致时界面提示来源状态过期（例如 XXMI 自己更新过），重新部署即可恢复记录。
@@ -199,7 +217,7 @@ foreach ($f in 'd3d11.dll','d3dcompiler_47.dll','d3dx.ini','Core\ZZMI\help.ini')
   2. 安装前检查：`XXMI Launcher` 正在运行 → `XXMI_RUNNING`；安装锁 `xxmi-install.lock`（jobId/PID/时间，超过 30 分钟视为陈旧）阻止并发部署 → `BUSY`；目标不可写会被拒绝。
   3. 先准备并校验全部输入（离线：manifest 大小+哈希+条目；在线：API+下载+哈希+条目），任何失败都发生在写入现目录之前，现有安装不受影响。
   4. 先解压到 `.xxmi-stage-<guid>` 再合入，跳过 `XXMI Launcher Config.json`，不碰 Mods；随后按新旧 `managed` 差集删除上一来源多出来的托管文件（限制在安装根与 `ZZMI` 内、不删 Mods/config），所以切换不会留下两套混在一起的 DLL/shader。
-  5. 配置：配置不存在时用内置模板（替换 `__IMPORTER_FOLDER__`）；已存在先备份 `.bak-before-switch`，只更新 `Launcher.active_importer`、`enabled_importers`、`Importers.ZZMI.Importer.importer_folder`、`Packages.packages.Launcher/XXMI/ZZMI` 的 deployed/latest 版本，保留其他设置且不改 `auto_update`。失败为 `CONFIG_FAILED`。
+  5. 配置：配置不存在时用内置模板（替换 `__IMPORTER_FOLDER__`）；已存在先备份 `.bak-before-switch`，只更新 `Launcher.active_importer`、`enabled_importers`、`Importers.ZZMI.Importer.importer_folder`、`Packages.packages.Launcher/XXMI/ZZMI` 的 deployed/latest 版本，保留其他设置；v1.4.7 起把 `Launcher.auto_update` 设为 `false`。失败为 `CONFIG_FAILED`。
   6. 写状态、创建 `ZZMI\Mods`，创建并校验桌面快捷方式 `XXMI 启动器.lnk`（运行目录优先程序目录，不可写则回退 `%LOCALAPPDATA%\ZZMI Launcher`）。快捷方式创建失败为 `SHORTCUT_FAILED`：文件与状态已经写好，面板保留黄色提示与「创建桌面快捷方式」按钮（`xxmiShortcut`）供重试。
 - 界面：面板同时列出「离线版」「在线版」两张卡片（显示各自版本；离线包缺失/损坏时离线不可选），默认当前来源，来源未知时优先离线（离线不可用则在线）。主按钮随状态显示「开始离线部署 / 下载并部署在线版 / 切换到离线版 / 切换到在线版 / 更新 Launcher + ZZMI」。部署改成后台作业（`xxmiInstall` 返回 jobId），右下角进度条显示阶段与下载进度，可取消；成功或失败都会自动重新读取 `xxmiInfo` 并重开面板，显示已安装、来源、三组件版本、路径与快捷方式状态，不用手动刷新。
 - `xxmiInfo` 保持秒开：只查状态、来源、离线包存在/大小，不做哈希、不查 Defender、不发网络。完整离线包/在线缓存/Defender 检查放在「检查文件与杀软记录」（`xxmiDiag`，按需）。
@@ -214,7 +232,7 @@ foreach ($f in 'd3d11.dll','d3dcompiler_47.dll','d3dx.ini','Core\ZZMI\help.ini')
 
 **排查命令**：查看当前来源与版本 `Get-Content "<管理器安装目录>\xxmi-install-state.json"`；查看 Mods 是否还在：`Test-Path "<XXMI 安装目录>\ZZMI\Mods"`；快捷方式：`Test-Path "$env:USERPROFILE\Desktop\XXMI 启动器.lnk"`，必要时到面板点「创建桌面快捷方式」。
 
-## 九、v1.4.5：部署面板秒开（2026-12-15）
+## 十、v1.4.5：部署面板秒开（2026-12-15）
 
 **现象**：v1.4.4 点「更多功能 → 部署 XXMI」后要等一阵面板才出现，慢的机器像完全没反应；退回 v1.4.3 则秒开。
 
@@ -233,7 +251,7 @@ foreach ($f in 'd3d11.dll','d3dcompiler_47.dll','d3dx.ini','Core\ZZMI\help.ini')
 
 **实测（2026-12-15，stage 构建）**：`cmd=xxmiInfo` 冷启动 654 ms、热态 8–55 ms（v1.4.4 旧路径 1314 ms）；点检查后 `cmd=xxmiDiag` 746 ms 返回绿色「离线包校验通过，安装目录关键文件齐全，未发现内置包损坏或文件缺失。」；部署 `cmd=xxmiInstall` 855 ms。
 
-## 十、v1.4.4 自测记录（2026-12-14）
+## 十一、v1.4.4 自测记录（2026-12-14）
 
 | 项 | 结果 |
 | --- | --- |
