@@ -7853,28 +7853,67 @@ function Get-XxmiAntivirusEvidence {
     # 只读、尽力而为：拿不到就是空，不能因为它失败而中断安装
     # Get-MpThreatDetection 在装了 Defender 的机器上要 300ms 起步，网页端每次打开 XXMI 面板都会查一遍：
     # 缓存 60 秒，既保证刚被隔离能立刻看到，又不会把面板拖慢。
-    if ($script:XxmiAvCache -and $script:XxmiAvCache.At -gt (Get-Date).AddSeconds(-60)) { return $script:XxmiAvCache.Data }
-    $out = [pscustomobject]@{ Detected = $false; Sources = @(); Hint = '' }
-    $src = @()
-    try {
-        $q = @(Get-MpThreatDetection -ErrorAction Stop | Where-Object { (($_.Resources) -join ' ') -match '(?i)xxmi|zzmi|d3d11' } | Select-Object -First 5)
-        foreach ($t in $q) {
-            $out.Detected = $true
-            $src += ('Defender 检测记录：' + (($t.Resources | Select-Object -First 1) -join '') + ' 处理成功=' + [string]$t.ActionSuccess)
-        }
-    } catch {}
-    try {
-        $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-Windows Defender/Operational'; Id = 1116, 1117, 1118, 1119 } -MaxEvents 40 -ErrorAction Stop |
-            Where-Object { $_.Message -match '(?i)xxmi|zzmi|d3d11' } | Select-Object -First 3)
-        foreach ($e in $ev) {
-            $out.Detected = $true
-            $m = ($e.Message -replace '\s+', ' ')
-            $src += ('Defender 事件 ' + $e.Id + '：' + $m.Substring(0, [Math]::Min(180, $m.Length)))
-        }
-    } catch {}
-    $out.Sources = $src
+    if ($script:XxmiAvCache) {
+        $ttl = if ($script:XxmiAvCache.Data -and $script:XxmiAvCache.Data.TimedOut) { 15 } else { 60 }
+        if ($script:XxmiAvCache.At -gt (Get-Date).AddSeconds(-$ttl)) { return $script:XxmiAvCache.Data }
+    }
+    # 1.4.5：Defender 查询放到带超时的子 runspace。某些机器上 Get-MpThreatDetection /
+    # Get-WinEvent 会卡很久，绝不能让「打开部署面板」跟着一起卡住。
+    $probe = {
+        $detected = $false
+        $src = @()
+        try {
+            $q = @(Get-MpThreatDetection -ErrorAction Stop | Where-Object { (($_.Resources) -join ' ') -match '(?i)xxmi|zzmi|d3d11' } | Select-Object -First 5)
+            foreach ($t in $q) {
+                $detected = $true
+                $src += ('Defender 检测记录：' + (($t.Resources | Select-Object -First 1) -join '') + ' 处理成功=' + [string]$t.ActionSuccess)
+            }
+        } catch {}
+        try {
+            $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-Windows Defender/Operational'; Id = 1116, 1117, 1118, 1119 } -MaxEvents 40 -ErrorAction Stop |
+                Where-Object { $_.Message -match '(?i)xxmi|zzmi|d3d11' } | Select-Object -First 3)
+            foreach ($e in $ev) {
+                $detected = $true
+                $m = ($e.Message -replace '\s+', ' ')
+                $src += ('Defender 事件 ' + $e.Id + '：' + $m.Substring(0, [Math]::Min(180, $m.Length)))
+            }
+        } catch {}
+        [pscustomobject]@{ Detected = $detected; Sources = $src }
+    }
+    $r = Invoke-XxmiTimedProbe -Script $probe -TimeoutMs 3000
+    $out = [pscustomobject]@{ Detected = $false; Sources = @(); Hint = ''; TimedOut = [bool]$r.TimedOut }
+    if (-not $r.TimedOut -and $r.Result) {
+        $out.Detected = [bool]$r.Result.Detected
+        if ($r.Result.Sources) { $out.Sources = @($r.Result.Sources) }
+    }
     if ($out.Detected) { $out.Hint = 'Defender 动过 XXMI 相关文件：先去「保护历史记录」还原，再把 XXMI 目录与安装包目录都加进排除项。' }
     $script:XxmiAvCache = [pscustomobject]@{ At = (Get-Date); Data = $out }
+    return $out
+}
+
+function Invoke-XxmiTimedProbe {
+    # 用独立 runspace 跑可能卡住的 WMI/CIM/事件日志查询，最多等 TimeoutMs 毫秒。
+    param([scriptblock]$Script, [int]$TimeoutMs = 3000)
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $out = [pscustomobject]@{ TimedOut = $false; Error = ''; Result = $null; Ms = 0 }
+    $ps = $null
+    try {
+        $ps = [powershell]::Create()
+        $null = $ps.AddScript($Script.ToString())
+        $ar = $ps.BeginInvoke()
+        if (-not $ar.AsyncWaitHandle.WaitOne($TimeoutMs)) {
+            $out.TimedOut = $true
+            try { $ps.Stop() } catch {}
+        } else {
+            $res = @($ps.EndInvoke($ar))
+            if ($res.Count -gt 0) { $out.Result = $res[0] }
+        }
+    } catch {
+        $out.Error = $_.Exception.Message
+    } finally {
+        if ($ps) { try { $ps.Dispose() } catch {} }
+    }
+    $out.Ms = [int]$sw.ElapsedMilliseconds
     return $out
 }
 
@@ -7929,20 +7968,69 @@ function Get-XxmiDiagnostics {
     $pl = if ([string]$o.Plugin) { Test-XxmiPackageIntegrity ([string]$o.Plugin) 'plugin' } else { $null }
     $st = Get-XxmiState
     $tree = $null
-    if ($st.Root -and (Test-Path -LiteralPath ([string]$st.Root))) {
+    if ($st.Launcher -and $st.Root -and (Test-Path -LiteralPath ([string]$st.Root))) {
         $zzmi = Join-Path ([string]$st.Root) 'ZZMI'
         $tree = Test-XxmiTree $zzmi 'plugin'
     }
     $av = Get-XxmiAntivirusEvidence
     return [pscustomobject]@{
+        installed     = [bool]$st.Launcher
         manifest      = [bool]$m.Ok
         manifestError = [string]$m.Error
         portable      = $pc
         plugin        = $pl
         installedRoot = [string]$st.Root
-        treeOk        = $(if ($tree) { [bool]$tree.Ok } else { $false })
+        treeOk        = $(if (-not $st.Launcher) { $true } elseif ($tree) { [bool]$tree.Ok } else { $false })
         treeMissing   = $(if ($tree) { @($tree.Missing) } else { @() })
         antivirus     = $av
+    }
+}
+
+function Get-XxmiAssetQuickCode([string]$Path, [string]$Id) {
+    # 部署面板只做「文件在不在 / 大小对不对」的毫秒级检查；SHA-256 与解压由「检查」按钮按需做。
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return 'ASSET_MISSING' }
+    try {
+        $pkg = Get-XxmiManifestPackage $Id
+        if ($pkg) {
+            $len = [long](Get-Item -LiteralPath $Path).Length
+            if ([long]$pkg.Size -gt 0 -and $len -ne [long]$pkg.Size) { return 'ASSET_CORRUPT' }
+        }
+    } catch {}
+    return 'OK'
+}
+
+function Get-XxmiDeployInfo {
+    # 1.4.5：打开「部署 XXMI」面板用的轻量信息。绝不做哈希、不查 Defender、不解 zip，
+    # 否则慢机器上点菜单后十几秒没反应（用户以为按钮没生效）。
+    $s = Get-XxmiState
+    $o = Get-XxmiOfflineAssets
+    $m = Get-XxmiManifest
+    $portable = ''
+    if ($o -and [string]$o.Portable) { $portable = [string]$o.Portable }
+    $plugin = ''
+    if ($o -and [string]$o.Plugin) { $plugin = [string]$o.Plugin }
+    $tree = $null
+    if ($s.Launcher -and $s.Root) {
+        $tree = Test-XxmiTree (Join-Path ([string]$s.Root) 'ZZMI') 'plugin'
+    }
+    return [pscustomobject]@{
+        installed = [bool]$s.Launcher
+        launcher = [string]$s.Launcher
+        root = [string]$s.Root
+        zzmi = [bool]$s.Zzmi
+        modsPath = $(if ($s.Root) { Join-Path ([string]$s.Root) 'ZZMI\Mods' } else { '' })
+        shortcut = (Join-Path ([Environment]::GetFolderPath('Desktop')) 'XXMI 启动器.lnk')
+        hasOffline = [bool]($portable -or $plugin)
+        portableSize = $(if ($portable -and (Test-Path -LiteralPath $portable)) { [long](Get-Item -LiteralPath $portable).Length } else { 0 })
+        manifest = [bool]$m.Ok
+        manifestError = [string]$m.Error
+        assetPortable = (Get-XxmiAssetQuickCode $portable 'portable')
+        assetPlugin = (Get-XxmiAssetQuickCode $plugin 'plugin')
+        treeOk = $(if (-not $s.Launcher) { $true } elseif ($tree) { [bool]$tree.Ok } else { $false })
+        treeMissing = $(if ($tree) { @($tree.Missing) } else { @() })
+        antivirus = $false
+        avHint = ''
+        diagChecked = $false
     }
 }
 
@@ -13673,7 +13761,7 @@ function Export-ZzzDiag {
     } catch {}
     try {
         $info = [pscustomobject]@{
-    version = '1.4.4'
+    version = '1.4.5'
             appDir = [string]$script:AppDir
             ps = [string]$PSVersionTable.PSVersion
             os = [string][Environment]::OSVersion.Version
@@ -13839,27 +13927,14 @@ function Start-UiBridge {
                                     }) })
                 }
                 'xxmiInfo' {
-                    $s = Get-XxmiState
-                    $o = Get-XxmiOfflineAssets
-                    $dg = $null
-                    try { $dg = Get-XxmiDiagnostics } catch {}
-                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{
-                                    installed = [bool]$s.Launcher
-                                    launcher = [string]$s.Launcher
-                                    root = [string]$s.Root
-                                    zzmi = [bool]$s.Zzmi
-                                    modsPath = if ($s.Root) { Join-Path ([string]$s.Root) 'ZZMI\Mods' } else { '' }
-                                    shortcut = (Join-Path ([Environment]::GetFolderPath('Desktop')) 'XXMI 启动器.lnk')
-                                    hasOffline = [bool]($o -and ([string]$o.Portable -or [string]$o.Plugin))
-                                    portableSize = if ($o -and $o.Portable) { [long](Get-Item -LiteralPath ([string]$o.Portable)).Length } else { 0 }
-                                    manifest = $(if ($dg) { [bool]$dg.manifest } else { $false })
-                                    assetPortable = $(if ($dg -and $dg.portable) { [string]$dg.portable.Code } else { 'ASSET_MISSING' })
-                                    assetPlugin = $(if ($dg -and $dg.plugin) { [string]$dg.plugin.Code } else { 'ASSET_MISSING' })
-                                    treeOk = $(if ($dg) { [bool]$dg.treeOk } else { $false })
-                                    treeMissing = $(if ($dg) { @($dg.treeMissing) } else { @() })
-                                    antivirus = $(if ($dg) { [bool]$dg.antivirus.Detected } else { $false })
-                                    avHint = $(if ($dg) { [string]$dg.antivirus.Hint } else { '' })
-                                }) })
+                    # 1.4.5：只回轻量状态，保证点「部署 XXMI」后面板立刻出来；
+                    # 完整哈希 + 杀软记录由面板里的「检查」按钮调用 xxmiDiag 按需执行。
+                    $data = Get-XxmiDeployInfo
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = $data })
+                }
+                'xxmiDiag' {
+                    $dg = Get-XxmiDiagnostics
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = $dg })
                 }
                 'xxmiInstall' {
                     # 1.4.4：把「包坏了 / 被杀软吃了 / 解压失败」变成结构化回包，

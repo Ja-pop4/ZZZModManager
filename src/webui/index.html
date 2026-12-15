@@ -615,7 +615,7 @@ body.glass-on .app:before{background:linear-gradient(180deg,rgba(var(--g-rgb),ca
     </div>
   </div>
   <div class="top">
-<div class="brand"><button class="mark" id="btnOneDragon" title="绝区零一条龙 · 仅提供安装包 / 自动识别 / 一键打开"><img src="onedragon-icon.png" alt="绝区零一条龙"><span class="markArrow">▾</span></button><b>ZZZ</b><span>MOD MANAGER · V1.4.4</span></div>
+<div class="brand"><button class="mark" id="btnOneDragon" title="绝区零一条龙 · 仅提供安装包 / 自动识别 / 一键打开"><img src="onedragon-icon.png" alt="绝区零一条龙"><span class="markArrow">▾</span></button><b>ZZZ</b><span>MOD MANAGER · V1.4.5</span></div>
     <div class="search">
       <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" stroke-width="2"/><path d="M20 20l-3.5-3.5" stroke-width="2"/></svg>
       <input id="q" placeholder="搜索 MOD 名称 / 作者 / 文件夹…">
@@ -1130,7 +1130,7 @@ let lastLaunchAnim = '';
 })();
 
 /* ---------------- 后端调用（1.4.0）：按命令设超时 + 事件订阅 ---------------- */
-const API_TIMEOUT = { iconSync: 60000, gbDetail: 30000, gbFeed: 45000, gbCategories: 25000, gbList: 60000, wallpapers: 60000, envCheck: 60000, diagExport: 90000, settingsInfo: 20000, gbTranslate: 20000, gbSiteCheck: 90000, jobList: 15000, jobCancel: 15000, xxmiInstall: 180000, xxmiRepair: 180000 };
+const API_TIMEOUT = { iconSync: 60000, gbDetail: 30000, gbFeed: 45000, gbCategories: 25000, gbList: 60000, wallpapers: 60000, envCheck: 60000, diagExport: 90000, settingsInfo: 20000, gbTranslate: 20000, gbSiteCheck: 90000, jobList: 15000, jobCancel: 15000, xxmiInfo: 10000, xxmiDiag: 20000, xxmiInstall: 180000, xxmiRepair: 180000 };
 const apiSubs = new Map();
 function apiOn(name, fn){
   if(!apiSubs.has(name)) apiSubs.set(name, new Set());
@@ -3077,7 +3077,7 @@ function xxmiWarnHtml(info){
       + xxmiAvStepsHtml()
       + '</div>';
   }
-  if(info.treeOk === false){
+  if(info.installed !== false && info.treeOk === false){
     const miss = (info.treeMissing||[]).filter(Boolean);
     h += '<div style="margin-top:12px;padding:10px 12px;border:1px solid #8a6b20;background:rgba(138,107,32,.14);border-radius:8px">'
       + '<b style="color:#f0c860">安装目录缺少关键文件</b>'
@@ -3087,6 +3087,46 @@ function xxmiWarnHtml(info){
   }
   if(info.manifest === false){
     h += '<div style="margin-top:12px;font-size:12px;color:#f0c860">开发版缺少内置清单 xxmi.manifest.json，已跳过哈希与文件清单校验。</div>';
+  }
+  return h;
+}
+function xxmiDiagHtml(d){
+  if(!d) return '';
+  let h = '';
+  const addAsset = (label, p)=>{
+    if(!p) return;
+    const code = String(p.Code||'');
+    if(!code || code === 'OK') return;
+    const msg = p.Message || xxmiCodeHint(code);
+    h += '<div style="margin-top:10px;padding:8px 10px;border:1px solid #a34a42;background:rgba(163,74,66,.12);border-radius:8px">'
+      + '<b style="color:#ff9b8f">'+esc(label)+'：'+esc(code)+'</b>'
+      + '<div style="margin-top:4px;font-size:12px;color:#e3d8c8">'+esc(msg)+'</div></div>';
+  };
+  addAsset('XXMI 便携包', d.portable);
+  addAsset('ZZMI 插件包', d.plugin);
+  if(d.manifest === false){
+    h += '<div style="margin-top:10px;font-size:12px;color:#f0c860">完整性清单缺失或无法读取'
+      + (d.manifestError ? '：'+esc(d.manifestError) : '') + '，无法核对离线包哈希与文件清单。</div>';
+  }
+  if(d.installed && d.treeOk === false){
+    const miss = (d.treeMissing||[]).filter(Boolean);
+    h += '<div style="margin-top:10px;padding:8px 10px;border:1px solid #8a6b20;background:rgba(138,107,32,.14);border-radius:8px">'
+      + '<b style="color:#f0c860">安装目录缺少关键文件</b>'
+      + (miss.length ? '<div style="margin-top:4px;font-size:12px">缺：'+miss.slice(0,8).map(esc).join('、')+(miss.length>8?' 等':'')+'</div>' : '')
+      + '<div style="margin-top:6px;font-size:12px"><button class="btn" id="xrepair2">🛠 一键修复（重新解压内置包）</button></div></div>';
+  }
+  const av = d.antivirus || {};
+  if(av.Detected){
+    h += '<div style="margin-top:10px;padding:8px 10px;border:1px solid #a34a42;background:rgba(163,74,66,.14);border-radius:8px">'
+      + '<b style="color:#ff9b8f">检测到关键文件被杀毒软件动过</b>'
+      + '<div style="margin-top:4px;font-size:12px;color:#e3d8c8">XXMI 依赖 d3d11.dll 做注入，Defender 的启发式经常误报；不先加白名单，装完还会被删一次。</div>'
+      + xxmiAvStepsHtml() + '</div>';
+  } else if(av.TimedOut){
+    h += '<div style="margin-top:10px;font-size:12px;color:#9a9488">读取杀软记录超时，已跳过（不影响部署）。</div>';
+  }
+  if(!h){
+    h = '<div style="margin-top:10px;font-size:12px;color:#b7f04a">离线包校验通过'
+      + (d.installed ? '，安装目录关键文件齐全' : '') + '，未发现内置包损坏或文件缺失。</div>';
   }
   return h;
 }
@@ -3154,9 +3194,16 @@ window.__zzzPickDir = function(p){
   const fallback = document.getElementById('xpath') || document.getElementById('ipath') || document.getElementById('spath');
   if(fallback){ fallback.value = p; if(fallback.id === 'ipath') installFolder = p; }
 };
+let xxmiOpening = false;
 $('#btnXxmi').addEventListener('click', async ()=>{
-  let info={};
-  try{ info = await api('xxmiInfo'); }catch(e){ toast('读取 XXMI 状态失败：'+e.message, true); }
+  if(xxmiOpening) return;
+  xxmiOpening = true;
+  toast('正在读取 XXMI 状态…');
+  let info = null;
+  try{ info = await api('xxmiInfo'); }
+  catch(e){ toast('读取 XXMI 状态失败：'+e.message, true); }
+  finally{ xxmiOpening = false; }
+  if(!info) return;
   const st = info.installed
     ? `已检测到 Launcher：<b>${esc(info.launcher)}</b><br>ZZMI 插件：<b style="color:${info.zzmi?'#b7f04a':'#ff6b5e'}">${info.zzmi?'已就位':'未检测到'}</b><br>MOD 目录：<b>${esc(info.modsPath||'未识别')}</b>`
     : `还没装 XXMI。离线包：<b>${info.hasOffline?'已内置（'+Math.round((info.portableSize||0)/1048576)+' MB）':'缺失'}</b>`;
@@ -3167,6 +3214,11 @@ $('#btnXxmi').addEventListener('click', async ()=>{
     <input id="xpath" value="${esc(info.root||'')}" placeholder="例如：E:\\XXMI Launcher">
     <div style="display:flex;gap:8px;margin-top:8px"><button class="btn" id="xpick">选择目录</button></div>
     <div style="margin-top:10px;font-size:11px;color:#8a8475">全程用安装包内置的最新 XXMI-Launcher 2.5.0 + ZZMI 1.5.3，不访问 GitHub；部署完会在桌面复制唯一一个「XXMI 启动器」快捷方式。</div>
+    <div style="margin-top:12px;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+      <button class="btn ghost" id="xcheck">检查离线包与杀软记录</button>
+      <span id="xcheckState" style="font-size:11px;color:#9a9488"></span>
+    </div>
+    <div id="xdiagOut"></div>
     ${info.zzmi ? `<div style="margin-top:14px;padding-top:12px;border-top:1px solid rgba(255,255,255,.12);display:flex;align-items:center;gap:10px"><button class="btn" id="xuninstall" style="background:#5a2020;border-color:#a34a42;color:#ffd9d4">🗑 一键卸载插件</button><span style="font-size:11px;color:#9a9488">只卸载 ZZMI 注入插件，保留 MOD 和 Launcher</span></div>` : ''}`,
     info.installed ? '更新 Launcher + ZZMI' : '开始离线部署', async ()=>{
       const target = ($('#xpath').value||'').trim();
@@ -3190,6 +3242,24 @@ $('#btnXxmi').addEventListener('click', async ()=>{
   $('#xpick').addEventListener('click', ()=>chooseFolder('xpath','选择 XXMI 安装目录'));
   const xrep = $('#xrepair');
   if(xrep) xrep.addEventListener('click', async ()=>{ closeModal(); await xxmiRepairNow(info.root||''); });
+  const xcheck = $('#xcheck');
+  if(xcheck) xcheck.addEventListener('click', async ()=>{
+    if(xcheck.disabled) return;
+    xcheck.disabled = true; xcheck.textContent = '正在检查…';
+    const xst = $('#xcheckState'); if(xst) xst.textContent = '正在核对离线包哈希与 Defender 记录…';
+    const xout = $('#xdiagOut'); if(xout) xout.innerHTML = '';
+    try{
+      const d = await api('xxmiDiag');
+      const cur = $('#xdiagOut'); if(cur) cur.innerHTML = xxmiDiagHtml(d);
+      const r2 = $('#xrepair2');
+      if(r2) r2.addEventListener('click', async ()=>{ closeModal(); await xxmiRepairNow((($('#xpath')&&$('#xpath').value)||info.root||'').trim()); });
+    }catch(e){
+      const cur = $('#xdiagOut'); if(cur) cur.innerHTML = '<div style="margin-top:10px;font-size:12px;color:#ff9b8f">检查失败：'+esc(e.message)+'</div>';
+    }finally{
+      const b = $('#xcheck'); if(b){ b.disabled = false; b.textContent = '检查离线包与杀软记录'; }
+      const s2 = $('#xcheckState'); if(s2) s2.textContent = '';
+    }
+  });
 });
 
 /* ---------------- 首页：GameBanana 浏览 ---------------- */
