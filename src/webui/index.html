@@ -102,6 +102,17 @@ body.glass-on .titlebar{background:linear-gradient(180deg,rgba(var(--g-rgb),calc
 .filter .ic{width:6px;height:6px;border-radius:50%;background:#555046}
 .filter.on .ic{background:var(--yellow);box-shadow:0 0 8px rgba(245,230,0,.6)}
 .filter em{margin-left:auto;font-style:normal;font-size:11px;color:var(--dim);font-family:Consolas,monospace}
+.customGroupHead{display:flex;align-items:center;justify-content:space-between}
+.customGroupHead button{border:1px solid var(--line2);background:rgba(245,230,0,.08);color:var(--yellow);border-radius:7px;padding:2px 8px;cursor:pointer;font-size:11px}
+.filter .gavatar{width:22px;height:22px;flex:0 0 22px;border-radius:7px;object-fit:cover;background:rgba(255,255,255,.06);border:1px solid var(--line)}
+.filter .gletter{width:22px;height:22px;flex:0 0 22px;border-radius:7px;display:grid;place-items:center;background:rgba(245,230,0,.12);color:var(--yellow);font-size:11px;font-weight:800}
+.filter .gname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.filter .gmanage{display:flex;gap:2px;margin-left:2px}
+.filter .gmanage button{width:20px;height:20px;padding:0;border:0;background:transparent;color:var(--dim);cursor:pointer;border-radius:5px;font-size:12px}
+.filter .gmanage button:hover{background:rgba(255,255,255,.09);color:var(--text)}
+.groupIconPick{display:flex;align-items:center;gap:12px;margin:12px 0}
+.groupIconPreview{width:64px;height:64px;border-radius:14px;object-fit:cover;border:1px solid var(--line2);background:rgba(255,255,255,.05)}
+.groupIconEmpty{display:grid;place-items:center;color:var(--dim);font-size:22px}
 .bgcard .name{margin-top:8px;font-size:12px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bgcard .kind{font-size:10px;color:var(--dim);letter-spacing:1px;margin-top:2px}
 .slider{display:flex;align-items:center;gap:9px;margin-top:11px}
@@ -158,7 +169,7 @@ body.glass-on .titlebar{background:linear-gradient(180deg,rgba(var(--g-rgb),calc
 @keyframes pulse{50%{opacity:.35}}
 .swlabel{font-size:10px;color:var(--dim);letter-spacing:.5px}
 .swlabel.on{color:var(--ok)}
-.act{width:76px;flex:0 0 76px;display:flex;justify-content:center;gap:4px;opacity:0;transition:.15s}
+.act{width:108px;flex:0 0 108px;display:flex;justify-content:center;gap:4px;opacity:0;transition:.15s}
 .row:hover .act{opacity:1}
 .mini{width:30px;height:30px;border-radius:9px;border:1px solid var(--line2);background:rgba(0,0,0,.4);color:var(--dim);
   cursor:pointer;display:flex;align-items:center;justify-content:center}
@@ -786,6 +797,11 @@ body.board-alt .odPanel{display:none!important}
         </div>
       </div>
 
+      <div class="sect customGroupHead"><span>自定义分类</span><button id="btnAddModGroup" title="新建自定义分类">＋ 新建</button></div>
+      <div class="card" style="padding:6px">
+        <div class="filters" id="customGroupList"><div style="padding:10px 11px;font-size:12px;color:var(--dim)">还没有自定义分类</div></div>
+      </div>
+
       <div class="sect">背景</div>
       <div class="card bgcard">
         <div class="name" id="bgName">跟随设置（渐变）</div>
@@ -1122,7 +1138,7 @@ const fmtSize = n => { if(!n) return '—'; if(n>=1073741824) return (n/10737418
 const fmtSpeed = n => { if(!(n>0)) return ''; if(n>=1073741824) return (n/1073741824).toFixed(2)+' GB/s'; if(n>=1048576) return (n/1048576).toFixed(n>=10485760?0:1)+' MB/s'; if(n>=1024) return Math.max(1,Math.round(n/1024))+' KB/s'; return Math.round(n)+' B/s'; };
 const hashHue = s => { let h=0; for(let i=0;i<s.length;i++) h=(h*31+s.charCodeAt(i))%360; return h; };
 
-let state = { mods:[], wallpapers:[], wpLoaded:false, wpLoading:false, bg:{kind:'gradient',path:'',scrim:20,title:'跟随设置（渐变）',blur:0,brightness:100,contrast:100,saturation:100,fit:'cover',flip:false,posX:0,posY:0,zoom:100,opacity:100,sound:false,volume:80}, filter:'all', q:'', ready:false, mode:'wall', sub:'lib', lib:{q:'',ratings:new Set(['everyone','pg13','mature','unrated']),types:new Set(['scene','web','video','image','gif']),orient:'all',layout:'card',limit:48}, shop:{items:[],page:1,sort:'trend',days:7,q:'',type:'all',fTypes:new Set(),fAges:new Set(),fCats:new Set(),fSubjects:new Set(),fRes:0}, glass:{enabled:true,preset:'balanced',radius:14,fidelity:80,accent:'#67DCE7',color:'#0D1524',theme:'pure',border:true}, playback:{transition:'fade',transitionMs:1800,rotation:false,rotationMin:10,rate:1,pauseHidden:true,customDir:''} };
+let state = { mods:[], customGroups:[], wallpapers:[], wpLoaded:false, wpLoading:false, bg:{kind:'gradient',path:'',scrim:20,title:'跟随设置（渐变）',blur:0,brightness:100,contrast:100,saturation:100,fit:'cover',flip:false,posX:0,posY:0,zoom:100,opacity:100,sound:false,volume:80}, filter:'all', q:'', ready:false, mode:'wall', sub:'lib', lib:{q:'',ratings:new Set(['everyone','pg13','mature','unrated']),types:new Set(['scene','web','video','image','gif']),orient:'all',layout:'card',limit:48}, shop:{items:[],page:1,sort:'trend',days:7,q:'',type:'all',fTypes:new Set(),fAges:new Set(),fCats:new Set(),fSubjects:new Set(),fRes:0}, glass:{enabled:true,preset:'balanced',radius:14,fidelity:80,accent:'#67DCE7',color:'#0D1524',theme:'pure',border:true}, playback:{transition:'fade',transitionMs:1800,rotation:false,rotationMin:10,rate:1,pauseHidden:true,customDir:''} };
 let view = [], seq = 0, pending = new Map();
 
 function toast(msg, bad){ const t=$('#toast'); t.textContent=msg; t.classList.toggle('bad', !!bad); t.classList.add('show'); clearTimeout(t._h); t._h=setTimeout(()=>t.classList.remove('show'),2400); }
@@ -1688,6 +1704,7 @@ async function loadList(silent){
   try{
     const d = await api(state.ready?'refresh':'list');
     state.mods = d.mods || [];
+    state.customGroups = Array.isArray(d.customModGroups) ? d.customModGroups : [];
     iconSyncSignature = '';
     if(Array.isArray(d.wallpapers)){
       state.wallpapers = dedupeWallpapers(d.wallpapers);
@@ -1762,7 +1779,8 @@ async function loadModSizes(){
 
 let iconSyncSignature = '', iconSyncRunning = false;
 let instGroup = 'all', instChar = '', instCharCn = '';
-function instGroupOf(m){ return (m && m.group) ? m.group : 'unclassified'; }
+function instGroupOf(m){ return (m && m.customGroupId) ? 'custom:'+m.customGroupId : ((m && m.group) ? m.group : 'unclassified'); }
+function customGroupById(id){ return (state.customGroups||[]).find(g=>String(g.id)===String(id)); }
 async function syncLocalModIcons(){
   const signature = state.mods.map(m=>m.folder).sort().join('|');
   if(!signature || signature === iconSyncSignature || iconSyncRunning) return;
@@ -1812,6 +1830,17 @@ async function loadWallpapers(force){
   }
 }
 
+function renderCustomGroupFilters(){
+  const host = $('#customGroupList'); if(!host) return;
+  const groups = state.customGroups||[];
+  if(!groups.length){ host.innerHTML='<div style="padding:10px 11px;font-size:12px;color:var(--dim)">还没有自定义分类，点上方「＋ 新建」</div>'; return; }
+  host.innerHTML = groups.map(g=>{
+    const key='custom:'+g.id, count=state.mods.filter(m=>String(m.customGroupId||'')===String(g.id)).length;
+    const icon=g.icon?`<img class="gavatar" src="${fileUrl(g.icon)}" onerror="this.outerHTML='<span class=&quot;gletter&quot;>＋</span>'">`:`<span class="gletter">${esc(String(g.name||'＋').trim().charAt(0)||'＋')}</span>`;
+    return `<div class="filter${instGroup===key?' on':''}" data-g="${esc(key)}">${icon}<span class="gname">${esc(g.name)}</span><em>${count}</em><span class="gmanage"><button data-group-rename="${esc(g.id)}" title="编辑名称和头像">✎</button><button data-group-delete="${esc(g.id)}" title="删除分类（不删除 MOD）">×</button></span></div>`;
+  }).join('');
+}
+
 function counts(){
   const all = state.mods.length;
   const on = state.mods.filter(m=>m.enabled).length;
@@ -1826,6 +1855,8 @@ function counts(){
   $('#nGAll').textContent = gc.all; $('#nGCharacter').textContent = gc.character;
   $('#nGBangboo').textContent = gc.bangboo; $('#nGUi').textContent = gc.ui;
   $('#nGOther').textContent = gc.other; $('#nGUnclassified').textContent = gc.unclassified;
+  document.querySelectorAll('#instGroups .filter').forEach(x=>x.classList.toggle('on',(x.dataset.g||'all')===instGroup));
+  renderCustomGroupFilters();
   if(currentView==='browse'){ $('#fCount').textContent='GameBanana · '+homeRouteLabel(); $('#fOn').parentElement.style.display='none'; }
   else { $('#fCount').textContent = all + ' 项 MOD'; $('#fOn').parentElement.style.display=''; }
   $('#fOn').textContent = on;
@@ -1839,7 +1870,7 @@ function applyFilter(){
     if(state.filter==='note' && !m.note) return false;
     if(instGroup!=='all' && instGroupOf(m)!==instGroup) return false;
     if(instGroup==='character' && instChar && (m.characterKey||'')!==instChar) return false;
-    if(q){ const hay=(m.name+' '+m.author+' '+m.folder+' '+(m.source||'')+' '+(m.category||'')+' '+(m.character||'')+' '+(m.groupLabel||'')).toLowerCase(); if(!hay.includes(q)) return false; }
+    if(q){ const hay=(m.name+' '+m.author+' '+m.folder+' '+(m.source||'')+' '+(m.category||'')+' '+(m.character||'')+' '+(m.groupLabel||'')+' '+(m.customGroupLabel||'')).toLowerCase(); if(!hay.includes(q)) return false; }
     return true;
   });
   counts();
@@ -1873,14 +1904,16 @@ function render(){
           ${m.source && !/未识别|未知/.test(m.source) ? `<span class="chip ${srcCls}">${esc(m.source)}</span>`:''}
           ${m.note?`<span class="chip note">⚠ ${esc(m.note)}</span>`:''}
         </div>
-        <div class="sub"><b>${esc(m.folder)}</b>${m.author && !/未知/.test(m.author)?' · '+esc(m.author):''}${(m.group==='character'||m.group==='bangboo') ? ([m.character,m.groupLabel].filter(Boolean).length?' · '+esc([m.character,m.groupLabel].filter(Boolean).join(' · ')):'') : ((m.groupLabel||m.category)?' · '+esc(m.groupLabel||m.category):'')}</div>
+        <div class="sub"><b>${esc(m.folder)}</b>${m.author && !/未知/.test(m.author)?' · '+esc(m.author):''}${m.customGroupLabel?' · '+esc(m.customGroupLabel):((m.group==='character'||m.group==='bangboo') ? ([m.character,m.groupLabel].filter(Boolean).length?' · '+esc([m.character,m.groupLabel].filter(Boolean).join(' · ')):'') : ((m.groupLabel||m.category)?' · '+esc(m.groupLabel||m.category):''))}</div>
       </div>
       <div class="size">${fmtSize(m.size)}</div>
       <div class="swcell">
         <div class="sw ${m.enabled?'on':''} ${m._busy?'busy':''}" data-sw="${i}"></div>
         <div class="swlabel ${m.enabled?'on':''}">${m._busy?'处理中…':(m.enabled?'已启用':'已停用')}</div>
       </div>
-      <div class="act"><button class="mini" title="删除（移到备份）" data-del="${esc(m.folder)}" style="color:#ff8a7d">
+      <div class="act"><button class="mini" title="移到自定义分类" data-group="${esc(m.folder)}" style="color:var(--yellow)">
+        <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM12 10v6M9 13h6" stroke-width="1.6"/></svg>
+      </button><button class="mini" title="删除（移到备份）" data-del="${esc(m.folder)}" style="color:#ff8a7d">
         <svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13" stroke-width="1.6"/></svg>
       </button><button class="mini" title="打开这个 MOD 的文件夹" data-open="${esc(m.dir)}">
         <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" stroke-width="1.6"/></svg>
@@ -2969,6 +3002,8 @@ $('#btnRoot').addEventListener('click', ()=>{
 });
 $('#list').addEventListener('scroll', scheduleRender);
 $('#list').addEventListener('click', e=>{
+  const group = e.target.closest('[data-group]');
+  if(group){ const m=view.find(x=>x.folder===group.dataset.group); if(m) openAssignModGroup(m); return; }
   const del = e.target.closest('[data-del]');
   if(del){ const m = view.find(x=>x.folder===del.dataset.del); if(m) confirmDelete(m.folder, m.name); return; }
   const sw = e.target.closest('[data-sw]');
@@ -2992,6 +3027,57 @@ $('#instGroups').addEventListener('click', e=>{
   if(instGroup==='character') showInstCharDrawer(); else hideCharDrawer();
   applyFilter();
 });
+$('#customGroupList').addEventListener('click', e=>{
+  const rename=e.target.closest('[data-group-rename]');
+  if(rename){ e.stopPropagation(); const g=customGroupById(rename.dataset.groupRename); if(g) openCustomGroupEditor(g); return; }
+  const del=e.target.closest('[data-group-delete]');
+  if(del){ e.stopPropagation(); const g=customGroupById(del.dataset.groupDelete); if(g) confirmDeleteCustomGroup(g); return; }
+  const f=e.target.closest('.filter'); if(!f) return;
+  instGroup=f.dataset.g||'all'; instChar=''; instCharCn=''; hideCharDrawer(); $('#list').scrollTop=0; applyFilter();
+});
+$('#btnAddModGroup').addEventListener('click',()=>openCustomGroupEditor(null));
+
+function groupIconHtml(icon){
+  return icon?`<img class="groupIconPreview" id="groupIconPreview" src="${fileUrl(icon)}">`:'<div class="groupIconPreview groupIconEmpty" id="groupIconPreview">＋</div>';
+}
+function openCustomGroupEditor(group){
+  const editing=!!group;
+  openModal(editing?'编辑自定义分类':'新建自定义分类',
+    `<div style="font-size:12px;color:var(--dim);margin-bottom:5px">分类名称</div><input id="customGroupName" maxlength="30" placeholder="例如：常用套装、待整理、特效…" value="${esc(group?group.name:'')}">
+     <div class="groupIconPick">${groupIconHtml(group?group.icon:'')}<div><button class="btn" id="pickGroupIcon">选择头像</button><div style="font-size:11px;color:var(--dim);margin-top:7px">PNG / JPG / WebP / GIF / ICO，最大 10 MB</div></div></div>
+     <input id="customGroupIcon" type="hidden" value="${esc(group?group.icon||'':'')}">`,
+    editing?'保存':'创建',async()=>{
+      const name=$('#customGroupName').value.trim(); if(!name) throw new Error('请输入分类名称');
+      const d=await api('modGroups',{action:editing?'rename':'create',groupId:group?group.id:'',name,icon:$('#customGroupIcon').value});
+      state.customGroups=d.groups||[];
+      if(editing){ state.mods.forEach(m=>{if(String(m.customGroupId)===String(group.id))m.customGroupLabel=name;}); }
+      applyFilter(); toast(editing?'分类已保存':'已创建分类「'+name+'」'); closeModal();
+    });
+  $('#pickGroupIcon').onclick=()=>chooseFile('customGroupIcon','选择分类头像','图片文件|*.png;*.jpg;*.jpeg;*.webp;*.gif;*.ico');
+  $('#customGroupIcon').addEventListener('change',()=>{const p=$('#customGroupIcon').value,old=$('#groupIconPreview');if(old){const wrap=document.createElement('div');wrap.innerHTML=groupIconHtml(p);old.replaceWith(wrap.firstElementChild);}});
+  $('#customGroupName').focus();
+}
+function confirmDeleteCustomGroup(group){
+  const count=state.mods.filter(m=>String(m.customGroupId||'')===String(group.id)).length;
+  openModal('删除自定义分类',`确定删除「${esc(group.name)}」吗？<div style="margin-top:10px;color:var(--dim);font-size:12px">分类中的 ${count} 个 MOD 会回到原来的自动分类，MOD 文件不会被删除。</div>`,'删除分类',async()=>{
+    const d=await api('modGroups',{action:'delete',groupId:group.id}); state.customGroups=d.groups||[];
+    state.mods.forEach(m=>{if(String(m.customGroupId)===String(group.id)){m.customGroupId='';m.customGroupLabel='';}});
+    if(instGroup==='custom:'+group.id) instGroup='all';
+    applyFilter(); closeModal(); toast('分类已删除，MOD 文件未改动');
+  });
+}
+function openAssignModGroup(m){
+  const groups=state.customGroups||[];
+  if(!groups.length){
+    openModal('移到自定义分类','还没有自定义分类。先创建一个分类，再回来分配这个 MOD。','去创建',async()=>{closeModal();openCustomGroupEditor(null);}); return;
+  }
+  openModal('移到自定义分类',`<div style="margin-bottom:12px"><b>${esc(m.name)}</b><div style="font-size:11px;color:var(--dim);margin-top:5px">${esc(m.folder)}</div></div><div class="selrow"><select id="assignGroupSelect"><option value="">不放在自定义分类（恢复自动分类）</option>${groups.map(g=>`<option value="${esc(g.id)}"${String(m.customGroupId||'')===String(g.id)?' selected':''}>${esc(g.name)}</option>`).join('')}</select></div>`,'保存',async()=>{
+    const gid=$('#assignGroupSelect').value;
+    const d=await api('modGroups',{action:'assign',folder:m.folder,groupId:gid});
+    m.customGroupId=d.groupId||'';m.customGroupLabel=d.groupLabel||'';
+    applyFilter();closeModal();toast(gid?'已移到「'+m.customGroupLabel+'」':'已恢复自动分类');
+  });
+}
 let qTimer=0;
 $('#q').addEventListener('input', e=>{ clearTimeout(qTimer); qTimer=setTimeout(()=>{
   if(currentView==='browse'){ loadHome(true); return; }
@@ -3029,6 +3115,7 @@ window.__zzzPick = function(p, target){
   filePickTarget = '';
   if(tid){
     const ti = document.getElementById(tid);
+    if(tid==='customGroupIcon'){ ti.value=p; ti.dispatchEvent(new Event('change')); return; }
     if(ti){ ti.value = p; if(tid === 's7z'){ const st=document.getElementById('s7zState'); if(st){ st.textContent='保存后会验证：'+p; st.style.color='#a39d8c'; } } return; }
   }
   installPath = p;

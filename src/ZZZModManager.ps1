@@ -891,6 +891,8 @@ $script:DefaultSettings = @{
         motion = $true
     }
     # GameBanana 站点：默认自动追踪官方绝区零分区；用户手填后改为 manual，不再自动追踪。
+    customModGroups = @()
+    customModAssignments = @{}
     gbSiteUrl       = 'https://gamebanana.com/games/19567'
     gbSiteMode      = 'auto'
     gbSiteCheckedAt = ''
@@ -13950,6 +13952,57 @@ function Get-ModDirectorySize {
     return $sum
 }
 
+# 玩家自定义 MOD 分组：只保存逻辑归属，不移动 MOD 文件；键统一去掉 DISABLED 前缀。
+function Get-CustomModGroups {
+    if (-not $script:Settings.customModGroups) { $script:Settings.customModGroups = @() }
+    return @($script:Settings.customModGroups | Where-Object { $_ -and $_.id -and $_.name })
+}
+function Get-CustomModGroup([string]$GroupId) {
+    return @(Get-CustomModGroups | Where-Object { [string]$_.id -eq $GroupId } | Select-Object -First 1)
+}
+function Get-CustomModAssignment([string]$FolderName) {
+    $key = (Get-BaseName $FolderName).ToLowerInvariant()
+    $map = $script:Settings.customModAssignments
+    if ($null -eq $map) { return '' }
+    if ($map -is [Collections.IDictionary]) {
+        if ($map.Contains($key)) { return [string]$map[$key] }
+    } else {
+        $p = $map.PSObject.Properties[$key]
+        if ($p) { return [string]$p.Value }
+    }
+    return ''
+}
+function Set-CustomModAssignment([string]$FolderName, [string]$GroupId) {
+    $key = (Get-BaseName $FolderName).ToLowerInvariant()
+    if (-not ($script:Settings.customModAssignments -is [Collections.IDictionary])) { $script:Settings.customModAssignments = @{} }
+    if ($GroupId) { $script:Settings.customModAssignments[$key] = $GroupId }
+    else { $script:Settings.customModAssignments.Remove($key) }
+}
+function Save-CustomModGroupIcon([string]$Source, [string]$GroupId, [string]$Current = '') {
+    if ([string]::IsNullOrWhiteSpace($Source)) { return '' }
+    if ($Current -and $Source -eq $Current) { return $Current }
+    if (-not (Test-Path -LiteralPath $Source -PathType Leaf)) { throw '找不到分类头像图片' }
+    $ext = [IO.Path]::GetExtension($Source).ToLowerInvariant()
+    if ($ext -notin '.png', '.jpg', '.jpeg', '.webp', '.gif', '.ico') { throw '分类头像仅支持 PNG / JPG / WebP / GIF / ICO' }
+    if ((Get-Item -LiteralPath $Source).Length -gt 10485760) { throw '分类头像不能超过 10 MB' }
+    $dir = Join-Path $script:AppDir 'cache\custom-groups'
+    if (-not (Test-Path -LiteralPath $dir)) { $null = New-Item -ItemType Directory -Path $dir -Force }
+    $dest = Join-Path $dir ($GroupId + $ext)
+    Copy-Item -LiteralPath $Source -Destination $dest -Force
+    # 同组换格式时清掉旧扩展名，避免留下无用的头像副本。
+    foreach ($old in @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue | Where-Object { $_.BaseName -eq $GroupId -and $_.FullName -ne $dest })) {
+        Remove-Item -LiteralPath $old.FullName -Force -ErrorAction SilentlyContinue
+    }
+    return $dest
+}
+function Remove-CustomModGroupIcon([string]$GroupId) {
+    $dir = Join-Path $script:AppDir 'cache\custom-groups'
+    if (Test-Path -LiteralPath $dir) {
+        foreach ($f in @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue | Where-Object { $_.BaseName -eq $GroupId })) {
+            Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
 function Get-UiSnapshot {
     param([switch]$IncludeWallpapers)
     # WebView2 网页壳的数据源：已安装 MOD + 当前背景；壁纸库按需单独加载。
@@ -13995,8 +14048,13 @@ function Get-UiSnapshot {
         # 文件大小由 modSizes 命令在首屏显示后再算，避免大 MOD 阻塞列表和图标。
         $size = 0
         $cls = Get-ModClassInfo $meta $d.Name
+        $customGroupId = Get-CustomModAssignment $d.Name
+        $customGroup = if ($customGroupId) { Get-CustomModGroup $customGroupId | Select-Object -First 1 } else { $null }
+        $customGroupLabel = if ($customGroup) { [string]$customGroup.name } else { '' }
         $mods += [pscustomobject]@{
             name = $(if ($meta.name) { [string]$meta.name } else { $d.Name })
+            customGroupId = $customGroupId
+            customGroupLabel = $customGroupLabel
             dir = [string]$d.FullName
             folder = [string]$d.Name
             author = [string]$meta.author
@@ -14044,6 +14102,7 @@ function Get-UiSnapshot {
         generatedAt = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
         background = $bgObj
         animations = Get-AnimationInfo
+        customModGroups = @(Get-CustomModGroups)
         mods = $mods
         hiddenJunk = $hiddenJunk
     }
@@ -15693,6 +15752,61 @@ function Start-UiBridge {
                     Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{
                                     name = $name; size = $size; off = $off; len = $read; b64 = $b64
                                 }) })
+                }
+                'modGroups' {
+                    $action = ([string]$req.action).Trim().ToLowerInvariant()
+                    $groups = @(Get-CustomModGroups)
+                    $resultGroup = $null
+                    $resultFolder = ''
+                    $resultGroupId = ''
+                    $resultGroupLabel = ''
+                    if ($action -eq 'create' -or $action -eq 'rename') {
+                        $name = ([string]$req.name).Trim()
+                        if (-not $name -or $name.Length -gt 30) { throw '分类名称需为 1–30 个字符' }
+                        if (@($groups | Where-Object { $_.name -ieq $name -and ($action -ne 'rename' -or [string]$_.id -ne [string]$req.groupId) }).Count -gt 0) { throw '已经有同名分类' }
+                        if ($action -eq 'create') {
+                            if ($groups.Count -ge 50) { throw '最多可创建 50 个自定义分类' }
+                            $gid = [Guid]::NewGuid().ToString('N').Substring(0, 12)
+                            $icon = Save-CustomModGroupIcon ([string]$req.icon) $gid
+                            $resultGroup = [pscustomobject]@{ id = $gid; name = $name; icon = [string]$icon }
+                            $script:Settings.customModGroups = @($groups + $resultGroup)
+                        } else {
+                            $found = @(Get-CustomModGroup ([string]$req.groupId))
+                            if ($found.Count -eq 0) { throw '找不到这个自定义分类' }
+                            $resultGroup = $found[0]
+                            $newIcon = if ($req.PSObject.Properties['icon']) { [string]$req.icon } else { [string]$resultGroup.icon }
+                            $resultGroup.icon = Save-CustomModGroupIcon $newIcon ([string]$resultGroup.id) ([string]$resultGroup.icon)
+                            $resultGroup.name = $name
+                        }
+                    } elseif ($action -eq 'delete') {
+                        $gid = [string]$req.groupId
+                        if (@(Get-CustomModGroup $gid).Count -eq 0) { throw '找不到这个自定义分类' }
+                        $script:Settings.customModGroups = @($groups | Where-Object { [string]$_.id -ne $gid })
+                        if ($script:Settings.customModAssignments -is [Collections.IDictionary]) {
+                            foreach ($key in @($script:Settings.customModAssignments.Keys)) {
+                                if ([string]$script:Settings.customModAssignments[$key] -eq $gid) { $script:Settings.customModAssignments.Remove($key) }
+                            }
+                        }
+                        Remove-CustomModGroupIcon $gid
+                    } elseif ($action -eq 'assign') {
+                        $folder = [string]$req.folder
+                        $target = @(Get-InstalledMods | Where-Object { $_.Name -eq $folder -or (Get-BaseName $_.Name) -eq (Get-BaseName $folder) } | Select-Object -First 1)
+                        if ($target.Count -eq 0) { throw '找不到这个 MOD 目录' }
+                        $gid = [string]$req.groupId
+                        if ($gid) {
+                            $found = @(Get-CustomModGroup $gid)
+                            if ($found.Count -eq 0) { throw '找不到目标自定义分类' }
+                            $resultGroupLabel = [string]$found[0].name
+                        }
+                        Set-CustomModAssignment $target[0].Name $gid
+                        $resultFolder = [string]$target[0].Name
+                        $resultGroupId = $gid
+                    } else { throw ('未知的分类操作：' + $action) }
+                    Save-Settings
+                    Send-UiReply ([pscustomobject]@{ id = $id; ok = $true; data = ([pscustomobject]@{
+                        groups = @(Get-CustomModGroups); group = $resultGroup; folder = $resultFolder
+                        groupId = $resultGroupId; groupLabel = $resultGroupLabel
+                    }) })
                 }
                 'toggle' {
                     $folder = [string]$req.folder
